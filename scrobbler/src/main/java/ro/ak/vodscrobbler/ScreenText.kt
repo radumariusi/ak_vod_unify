@@ -77,7 +77,7 @@ object ScreenText {
         "on now", "info button", "loading pluto tv", "loading content", "live guide", "guide", "more button",
         "pause button", "play button", "continue watching", "video player view button",
         "ad", "ads", "advertisement", "reclama", "publicitate", "sponsored", "sponsorizat", "commercial",
-        "ad break", "reclame",
+        "ad break", "reclame", "rated",
     )
 
     private val AD_TEXT = Regex(
@@ -88,8 +88,12 @@ object ScreenText {
     fun isAdScreen(items: List<ScreenItem>): Boolean =
         items.any { item ->
             val t = item.text.trim()
-            t.isNotEmpty() && !t.contains('{') && !t.startsWith("ad_marker", ignoreCase = true) && AD_TEXT.containsMatchIn(t)
+            t.isNotEmpty() && !t.contains('{') && !t.startsWith("ad_marker", ignoreCase = true) &&
+                (AD_TEXT.containsMatchIn(t) || item.viewId?.substringAfterLast('/')?.let { AD_VIEW_ID.containsMatchIn(it) } == true)
         }
+
+    /** Tubi: „00:12 #view_ad_remaining_time” rămâne singur la finalul reclamei. Nu „…ad_countdown…” (filmul încă merge). */
+    private val AD_VIEW_ID = Regex("(?i)(?:^|_)ad_(?:remaining|playing|time|progress)")
 
     fun guess(items: List<ScreenItem>, appLabel: String? = null): ScreenGuess? {
         val app = appLabel?.let(::normalize)
@@ -103,7 +107,9 @@ object ScreenText {
         // Un id care se termină în „title” (Pluto: #content_title) bate listele de sugestii de sub
         // player („#content_title_selected” / „_not_selected” = alte filme din carusel).
         val titleLike = { it: ScreenItem -> idHas(it, "title") && !idHas(it, "subtitle") && !idHas(it, "episode") && !EPISODE.containsMatchIn(it.text) }
-        val byIdTitle = clean.firstOrNull { titleLike(it) && idEndsWith(it, "title") }
+        // Tubi: pe pauză #title_info e titlul redat, iar #title e filmul recomandat de dedesubt.
+        val byIdTitle = clean.firstOrNull { titleLike(it) && idEndsWith(it, "title_info") }
+            ?: clean.firstOrNull { titleLike(it) && idEndsWith(it, "title") }
             ?: clean.firstOrNull { titleLike(it) && !idHas(it, "selected") }
             ?: clean.firstOrNull(titleLike)
             // CuriosityStream: „CURRENTLY WATCHING” #styled-text, apoi titlul #styled-heading.

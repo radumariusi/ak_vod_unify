@@ -285,4 +285,45 @@ class SessionTrackerTest {
         t.onMetadata(other, 70_000)
         assertEquals("Chapter Two", t.media?.fields?.get("title"))
     }
+
+    @Test
+    fun screenAdEndsWhenPlayerReturnsWithoutNewMetadata() {
+        // Tubi: reclama apare doar pe ecran, metadatele rămân ale filmului.
+        val movie = MediaInfo(mapOf("title" to "The Imitation Game"), durationMs = 114 * 60_000L)
+        val t = SessionTracker("com.tubitv", "Tubi")
+        t.onMetadata(movie, 0)
+        t.onPlaybackState(PlayState.PLAYING, 100_000, 0, 1f, 0)
+        assertEquals(SendReason.PAUSE, t.onAdDetected(8_000, fromScreen = true).single().reason)
+        t.onAdDetected(40_000, fromScreen = true)
+        assertTrue(t.onTick(70_000).isEmpty())
+        t.onScreenAdEnded(70_000)
+        val tick = t.onTick(140_000).single()
+        assertEquals(SendReason.TICK, tick.reason)
+        assertEquals("The Imitation Game", tick.media.fields["title"])
+        assertEquals(178_000L, tick.positionMs)
+    }
+
+    @Test
+    fun screenAdEndsWhenSessionPositionMovesPastIt() {
+        val movie = MediaInfo(mapOf("title" to "The Imitation Game"), durationMs = 114 * 60_000L)
+        val t = SessionTracker("com.tubitv", "Tubi")
+        t.onMetadata(movie, 0)
+        t.onPlaybackState(PlayState.PLAYING, 100_000, 0, 1f, 0)
+        t.onAdDetected(8_000, fromScreen = true)
+        val pause = t.onPlaybackState(PlayState.PAUSED, 170_000, 120_000, 0f, 120_000)
+        assertEquals(SendReason.PAUSE, pause.single().reason)
+        assertEquals(170_000L, pause.single().positionMs)
+    }
+
+    @Test
+    fun screenAdStillShowingKeepsBreak() {
+        val movie = MediaInfo(mapOf("title" to "The Imitation Game"), durationMs = 114 * 60_000L)
+        val t = SessionTracker("com.tubitv", "Tubi")
+        t.onMetadata(movie, 0)
+        t.onPlaybackState(PlayState.PLAYING, 100_000, 0, 1f, 0)
+        t.onAdDetected(8_000, fromScreen = true)
+        t.onAdDetected(30_000, fromScreen = true)
+        t.onScreenAdEnded(31_000) // o clipă fără eticheta reclamei, între două reclame
+        assertTrue(t.onTick(90_000).isEmpty())
+    }
 }

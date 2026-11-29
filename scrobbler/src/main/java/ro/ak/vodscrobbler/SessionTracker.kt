@@ -82,6 +82,14 @@ class SessionTracker(val packageName: String, val appLabel: String, private val 
     /** Reclama apărută la pauză (Peacock, Xumo): identitatea ei, ca să n-o luăm drept alt titlu. */
     private var adIdentity: String? = null
 
+    /**
+     * Reclama văzută doar pe ecran (Tubi: „Ad 1 of 2” peste același player, metadatele nu se schimbă).
+     * Ea se termină când ecranul playerului nu mai arată reclama, nu la metadate noi.
+     */
+    private var adFromScreen = false
+    private var adLastSeenAt: Long = 0L
+    private var adStartPositionMs: Long? = null
+
     /** Când a intrat pe pauză / a ieșit din pauză (pentru reclamele care apar la pauză). */
     private var pausedAt: Long? = null
     private var resumedFromPauseAt: Long? = null
@@ -143,6 +151,7 @@ class SessionTracker(val packageName: String, val appLabel: String, private val 
                 media = saved.copy(durationMs = cleanInfo.durationMs ?: saved.durationMs)
                 savedPlayId?.let { playId = it }
                 inAdBreak = false
+                adFromScreen = false
                 savedMovieMedia = null
                 savedPlayId = null
                 // Ceasul nu a mers cât a fost reclama: pornim estimarea de acum, de la minutul de la pauză.
@@ -155,6 +164,7 @@ class SessionTracker(val packageName: String, val appLabel: String, private val 
             adIdentity = null
             // A început alt film/episod după reclamă: nu mai emitem STOP pe poziția reclamei (PAUSE pre-reclamă a salvat deja).
             inAdBreak = false
+            adFromScreen = false
             savedMovieMedia = null
             savedPlayId = null
             media = cleanInfo
@@ -226,9 +236,12 @@ class SessionTracker(val packageName: String, val appLabel: String, private val 
     }
 
     /** Reclamă detectată (pe ecran sau în metadate): salvăm poziția reală a filmului și ignorăm restul reclamei. */
-    fun onAdDetected(now: Long): List<Outgoing> {
+    fun onAdDetected(now: Long, fromScreen: Boolean = false): List<Outgoing> {
+        if (fromScreen) adLastSeenAt = now
         if (inAdBreak || state == PlayState.STOPPED) return emptyList()
         inAdBreak = true
+        adFromScreen = fromScreen
+        adStartPositionMs = bestPosition(now)
         if (state == PlayState.PLAYING) {
             playedMs = playedTime(now)
             playingSince = null
@@ -240,6 +253,30 @@ class SessionTracker(val packageName: String, val appLabel: String, private val 
         savedMovieMedia = currentMedia
         savedPlayId = playId
         return out
+    }
+
+    /**
+     * Ecranul playerului nu mai arată reclama văzută pe ecran: filmul a pornit din nou.
+     * Ceasul nu a mers cât a fost reclama, deci continuăm de la minutul de la începutul ei
+     * (următoarea stare din sesiune îl corectează oricum).
+     */
+    fun onScreenAdEnded(now: Long) {
+        if (!inAdBreak || !adFromScreen || now - adLastSeenAt < SCREEN_AD_END_MS) return
+        endScreenAd(now)
+    }
+
+    private fun endScreenAd(now: Long) {
+        savedMovieMedia?.let { media = it }
+        savedPlayId?.let { playId = it }
+        inAdBreak = false
+        adFromScreen = false
+        savedMovieMedia = null
+        savedPlayId = null
+        adIdentity = null
+        adStartPositionMs?.let { basePositionMs = it }
+        adStartPositionMs = null
+        baseUpdateTime = now
+        if (state == PlayState.PLAYING && playingSince == null) playingSince = now
     }
 
     /**
@@ -285,11 +322,18 @@ class SessionTracker(val packageName: String, val appLabel: String, private val 
             pausedAt = null
             resumedFromPauseAt = null
         }
+        if (inAdBreak && adFromScreen && newState != PlayState.STOPPED && positionMs != null &&
+            positionMs > (adStartPositionMs ?: Long.MAX_VALUE) + SCREEN_AD_END_MS
+        ) {
+            // Minutul filmului a trecut de cel de la începutul reclamei: reclama s-a terminat.
+            endScreenAd(now)
+        }
         if (inAdBreak) {
             state = newState
             speed = if (newSpeed > 0f) newSpeed else 1f
             if (newState == PlayState.STOPPED) {
                 inAdBreak = false
+                adFromScreen = false
                 savedMovieMedia = null
                 savedPlayId = null
                 adIdentity = null
@@ -362,6 +406,7 @@ class SessionTracker(val packageName: String, val appLabel: String, private val 
     fun onGone(now: Long): List<Outgoing> {
         if (inAdBreak) {
             inAdBreak = false
+            adFromScreen = false
             adIdentity = null
             savedMovieMedia = null
             savedPlayId = null
@@ -443,6 +488,8 @@ class SessionTracker(val packageName: String, val appLabel: String, private val 
 
         /** Reclama poate porni playerul („redare”) chiar înainte să-și schimbe metadatele. */
         const val PAUSE_AD_RESUME_MS = 4_000L
+        /** Reclama de pe ecran s-a terminat dacă n-a mai apărut de atâtea ms. */
+        const val SCREEN_AD_END_MS = 3_000L
 
         private val AD_TITLE_RE = Regex(
             """(?i)\b(reclam[ăa]|commercial|advertisement|sponsored|ad\s*break|publicitate)\b|^(ads?|pub)(\s+\d+)?$""",
