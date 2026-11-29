@@ -140,6 +140,44 @@ class ScreenTextTest {
     }
 
     @Test
+    fun tubiPausedPlayerTitleBeatsRecommendation() {
+        val g = ScreenText.guess(
+            listOf(
+                ScreenItem("Hide player controls", "com.tubitv:id/player_view"),
+                ScreenItem("Taboo", "com.tubitv:id/title_info"),
+                ScreenItem("S01:E02 - Episode 2", "com.tubitv:id/episode_info"),
+                ScreenItem("Pause", "com.tubitv:id/center_pause_icon"),
+                ScreenItem("07:14", "com.tubitv:id/exo_tv_position"),
+                ScreenItem("-52:25", "com.tubitv:id/exo_countdown_duration"),
+                ScreenItem("Lawless", "com.tubitv:id/title"),
+            ),
+            "Tubi",
+        )
+        assertEquals("Taboo", g?.title)
+        assertEquals("S01:E02 - Episode 2", g?.subtitle)
+    }
+
+    @Test
+    fun tubiAdTailAndRatingBadge() {
+        assertTrue(
+            ScreenText.isAdScreen(
+                listOf(ScreenItem("Show player controls", "com.tubitv:id/player_view"), ScreenItem("00:12", "com.tubitv:id/view_ad_remaining_time")),
+            ),
+        )
+        assertFalse(
+            ScreenText.isAdScreen(
+                listOf(ScreenItem("Ad break starts in", "com.tubitv:id/view_tubi_ad_countdown_label"), ScreenItem("4s", "com.tubitv:id/view_tubi_ad_countdown_time")),
+            ),
+        )
+        assertNull(
+            ScreenText.guess(
+                listOf(ScreenItem("Show player controls", "com.tubitv:id/player_view"), ScreenItem("RATED", "com.tubitv:id/rating_rated"), ScreenItem("PG-13", "com.tubitv:id/rating_text_view")),
+                "Tubi",
+            ),
+        )
+    }
+
+    @Test
     fun plutoPlayerTitleBeatsSuggestionCarousel() {
         val g = ScreenText.guess(
             listOf(

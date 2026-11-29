@@ -414,12 +414,14 @@ class MediaListenerService : NotificationListenerService() {
         if (!isPlayer) return
         if (snap.isAd) {
             for (t in active) {
-                dispatch(t.tracker.onAdDetected(now))
+                dispatch(t.tracker.onAdDetected(now, fromScreen = true))
             }
             publishLive()
             return
         }
         for (t in active) {
+            // Tubi: după „Ad 2 of 2” revine playerul filmului, fără metadate noi.
+            t.tracker.onScreenAdEnded(now)
             val guess = snap.guess
             // Pe pauză titlul nu se schimbă: ce apare atunci pe ecran e reclama de pauză (Peacock, Xumo).
             val pausedWithTitle = t.tracker.state == PlayState.PAUSED && t.screenGuess != null
