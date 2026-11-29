@@ -38,7 +38,8 @@ data class ScreenTimes(
  */
 object ScreenText {
     private val TIME = Regex("""^[-−]?\d{1,2}:\d{2}(:\d{2})?(\s*/\s*[-−]?\d{1,2}:\d{2}(:\d{2})?)?$""")
-    private val SCHEDULE_RANGE = Regex("""^\d{1,2}:\d{2}\s*[–—-]\s*\d{1,2}:\d{2}$""")
+    // „00:00 - 02:00”, Sling: „3:24-5:14PM”, „10:13-10:36PM”.
+    private val SCHEDULE_RANGE = Regex("""(?i)^\d{1,2}:\d{2}\s*(?:[ap]\.?m\.?)?\s*[–—-]\s*\d{1,2}:\d{2}\s*(?:[ap]\.?m\.?)?$""")
     private val BADGE_TEXT = Regex("""(?i)^(?:\d+\s+(?:episodes?|sezoane|episoade|playlists?)|\d+\s*h(?:\s*\d+\s*m)?|\d+\s*min|tv-[a-z0-9]+|pg-?13|nc-?17|age\s*\d+\s*\+?)$""")
     private val REMAINING = Regex("""(?i)^(\d+\s*(h|ore|oră|min|m|s)\b\s*)+(rămase|remaining|left)?$""")
     private val EPISODE = Regex(
