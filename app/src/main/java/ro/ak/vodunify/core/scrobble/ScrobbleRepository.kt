@@ -159,6 +159,15 @@ class ScrobbleRepository @Inject constructor(
         return readUnresolved().any { NetflixActivity.isNetflix(it.pkg) && now - it.at < TimeUnit.DAYS.toMillis(2) }
     }
 
+    /** Ca la Peacock, după dată; dar DATE e ziua apariției pe Sky, deci premiera poate fi cu până la ~un an înainte. */
+    private suspend fun skyEpisode(guesses: List<TitleGuess>, event: ScrobbleEvent, reportedDuration: Long?): ScrobbleMatch? {
+        val name = (guesses.first() as TitleGuess.Movie).title
+        return matcher.episodeOnly(
+            name, reportedDuration, SKYSHOWTIME_PROVIDERS, "RO",
+            airDate = MatchRules.metadataDate(event.fields["date"]), lookbackDays = SKY_LOOKBACK_DAYS,
+        ).also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("SkyShowtime episod fără serial „$name” (data ${event.fields["date"] ?: "-"}) → ${it?.media?.title ?: "negăsit"}") }
+    }
+
     /** Procesează un eveniment (ex. apel direct legacy). */
     suspend fun handle(event: ScrobbleEvent): ScrobbleResult = mutex.withLock {
         ensureLoaded()
@@ -613,6 +622,7 @@ data class AppProof(
     val method: String,
     val title: String? = null,
 ) {
+
     companion object {
         fun method(titleSource: String?, fromServiceCode: Boolean, estimated: Boolean): String {
             val base = when {
@@ -624,15 +634,6 @@ data class AppProof(
             }
             return if (estimated) "$base, minut estimat" else base
         }
-    }
-
-    /** Ca la Peacock, după dată; dar DATE e ziua apariției pe Sky, deci premiera poate fi cu până la ~un an înainte. */
-    private suspend fun skyEpisode(guesses: List<TitleGuess>, event: ScrobbleEvent, reportedDuration: Long?): ScrobbleMatch? {
-        val name = (guesses.first() as TitleGuess.Movie).title
-        return matcher.episodeOnly(
-            name, reportedDuration, SKYSHOWTIME_PROVIDERS, "RO",
-            airDate = MatchRules.metadataDate(event.fields["date"]), lookbackDays = SKY_LOOKBACK_DAYS,
-        ).also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("SkyShowtime episod fără serial „$name” (data ${event.fields["date"] ?: "-"}) → ${it?.media?.title ?: "negăsit"}") }
     }
 }
 
