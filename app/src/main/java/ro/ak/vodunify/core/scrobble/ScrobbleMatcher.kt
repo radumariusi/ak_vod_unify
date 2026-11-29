@@ -279,6 +279,11 @@ class ScrobbleMatcher @Inject constructor(
         memo[key]?.let { return it }
         val now = System.currentTimeMillis()
         misses[key]?.let { at -> if (now - at < MISS_TTL_MS) return null else misses.remove(key) }
+        // Data apariției de la Peacock bate Wikidata: „Talk Dirty to Me” e și Silk Stalkings S6E7 (1997),
+        // dar Ted S2E1 (2026) a apărut la data trimisă (29.11). Wikidata nu știe încă episoadele noi.
+        if (airDate != null) {
+            byAirDate(title, durationMs, providerIds, region, airDate)?.let { memo[key] = it; return it }
+        }
         val candidates = wikidataSeriesForEpisode(title)
         val onService = candidates.filter { c ->
             val providers = runCatching {
@@ -299,7 +304,6 @@ class ScrobbleMatcher @Inject constructor(
             if (MatchRules.compatibleDuration(m.runtimeMs, durationMs)) found += m
         }
         val result = when {
-            found.isEmpty() && airDate != null -> byAirDate(title, durationMs, providerIds, region, airDate)
             found.size <= 1 -> found.firstOrNull()
             durationMs == null -> null
             else -> {
