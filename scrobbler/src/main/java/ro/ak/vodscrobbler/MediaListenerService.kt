@@ -328,6 +328,9 @@ class MediaListenerService : NotificationListenerService() {
         publishLive()
     }
 
+    private fun sameAsNativeTitle(t: Tracked, title: String): Boolean =
+        t.nativeInfo?.fields?.filterKeys { it in TEXT_TITLE_KEYS }?.values?.any { it.trim().equals(title.trim(), ignoreCase = true) } == true
+
     private fun hasTextTitle(t: Tracked) = t.nativeInfo?.fields?.keys?.any { it in TEXT_TITLE_KEYS } == true
 
     /** True când sesiunea nu are serialul separat (ex. Tubi pune doar „S01:E01 - …” în TITLE). */
@@ -428,6 +431,16 @@ class MediaListenerService : NotificationListenerService() {
             // Știm deja serialul + episodul: un text singur, fără episod și fără bara de timp (un buton
             // ca „Skip” la Apple TV), nu e alt titlu.
             val downgrade = t.screenGuess?.subtitle != null && guess?.subtitle == null && snap.times.isEmpty
+            // Sling (TV live): sesiunea dă doar serialul („Ghosts”), ecranul playerului și episodul
+            // („S5 E2: Viking Wedding”). Luăm episodul doar dacă serialul de pe ecran e chiar cel din sesiune.
+            if (guess != null && guess.subtitle != null && !needsScreenShow(t) && guess != t.screenGuess &&
+                !pausedWithTitle && sameAsNativeTitle(t, guess.title) && ScreenPlayback.episodeCode(guess.subtitle) != null
+            ) {
+                val hadEpisode = t.screenGuess != null
+                t.screenGuess = guess
+                DiagLog.add("${t.tag}: episod de pe ecran: ${guess.title} · ${guess.subtitle}")
+                dispatch(t.tracker.onMetadata(merged(t), now, correction = !hadEpisode))
+            }
             if (guess != null && needsScreenShow(t) && guess != t.screenGuess && !pausedWithTitle && !downgrade) {
                 val previous = t.screenGuess
                 val hadNativeTitle = hasTextTitle(t)
@@ -514,6 +527,9 @@ class MediaListenerService : NotificationListenerService() {
             if (g != null && needsScreenShow(t) && fields.values.none { it.equals(g.title, ignoreCase = true) }) {
                 fields["screen_title"] = g.title
                 fields["title_source"] = "screen"
+            } else if (g?.subtitle != null && !needsScreenShow(t) && sameAsNativeTitle(t, g.title) && fields["display_subtitle"].isNullOrBlank()) {
+                // Serialul din sesiune + episodul de pe ecran (Sling).
+                fields["display_subtitle"] = g.subtitle
             }
             return if (t.extraFields.isEmpty() && fields == native?.fields) native else MediaInfo(fields, native?.durationMs)
         }

@@ -134,6 +134,9 @@ class ScreenTextTest {
     @Test
     fun ignoresScheduleRangesAndDetectsDoubleSpaceAds() {
         assertTrue(ScreenText.times(items("Live", "00:00 - 02:00")).isEmpty)
+        // Sling: intervalul programului din ghid, nu minut/durată.
+        assertTrue(ScreenText.times(items("Blitz", "FilmRise Action", "3:24-5:14PM")).isEmpty)
+        assertTrue(ScreenText.times(items("Ghosts", "LIVE", "10:13-10:36PM", "S5 E2: Viking Wedding")).isEmpty)
         assertTrue(ScreenText.isAdScreen(items("AD  1 of 4")))
         assertTrue(ScreenText.hasPlayButton(items("Las Fierbinți", "Redare episod")))
         assertNull(ScreenText.guess(items("6 EPISODES", "58MIN", "TV-MA")))

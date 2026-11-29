@@ -202,6 +202,10 @@ class ScrobbleRepository @Inject constructor(
         // luat ca filmul „Daybreak (2000)” la 28.11). Întâi episodul; doar dacă nu e găsit, film.
         val peacockEpisodeName = event.pkg.startsWith("com.peacocktv.") &&
             guesses.isNotEmpty() && guesses.all { it is TitleGuess.Movie }
+        // SkyShowtime cu dată (DATE): ca la Peacock, întâi episodul. „The Bends” (The Agency S1E1) fusese
+        // luat drept filmul „The Bends” (fără an) la 29.11.
+        val skyEpisodeName = event.pkg.startsWith("com.skyshowtime.") && guesses.isNotEmpty() &&
+            guesses.all { it is TitleGuess.Movie } && MatchRules.metadataDate(event.fields["date"]) != null
         val corrected = if (guesses.isNotEmpty()) correctionFor(event.pkg, ScrobbleRules.rawLabel(event.fields)) else null
         var match = when {
             corrected != null -> ScrobbleMatch(corrected, null)
@@ -212,14 +216,12 @@ class ScrobbleRepository @Inject constructor(
                     .also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("Peacock episod fără serial „$name” (data ${event.fields["date"] ?: "-"}) → ${it?.media?.title ?: "negăsit"}") }
                     ?: matcher.match(guesses, reportedDuration)
             }
+            skyEpisodeName -> skyEpisode(guesses, event, reportedDuration) ?: matcher.match(guesses, reportedDuration)
             else -> matcher.match(guesses, reportedDuration)
                 // SkyShowtime (ca Peacock) trimite la unele episoade doar numele episodului („Piya Wiconi”):
                 // dacă nu e un film, căutăm serialul după numele episodului, printre serialele de pe SkyShowtime RO.
                 ?: if (event.pkg.startsWith("com.skyshowtime.") && guesses.isNotEmpty() && guesses.all { it is TitleGuess.Movie }) {
-                    val name = (guesses.first() as TitleGuess.Movie).title
-                    // Ca la Peacock, după dată; dar DATE e ziua apariției pe Sky, deci premiera poate fi cu până la ~un an înainte.
-                    matcher.episodeOnly(name, reportedDuration, SKYSHOWTIME_PROVIDERS, "RO", airDate = MatchRules.metadataDate(event.fields["date"]), lookbackDays = SKY_LOOKBACK_DAYS)
-                        .also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("SkyShowtime episod fără serial „$name” (data ${event.fields["date"] ?: "-"}) → ${it?.media?.title ?: "negăsit"}") }
+                    skyEpisode(guesses, event, reportedDuration)
                 } else {
                     null
                 }
@@ -622,6 +624,15 @@ data class AppProof(
             }
             return if (estimated) "$base, minut estimat" else base
         }
+    }
+
+    /** Ca la Peacock, după dată; dar DATE e ziua apariției pe Sky, deci premiera poate fi cu până la ~un an înainte. */
+    private suspend fun skyEpisode(guesses: List<TitleGuess>, event: ScrobbleEvent, reportedDuration: Long?): ScrobbleMatch? {
+        val name = (guesses.first() as TitleGuess.Movie).title
+        return matcher.episodeOnly(
+            name, reportedDuration, SKYSHOWTIME_PROVIDERS, "RO",
+            airDate = MatchRules.metadataDate(event.fields["date"]), lookbackDays = SKY_LOOKBACK_DAYS,
+        ).also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("SkyShowtime episod fără serial „$name” (data ${event.fields["date"] ?: "-"}) → ${it?.media?.title ?: "negăsit"}") }
     }
 }
 
