@@ -97,4 +97,27 @@ class ScreenPlaybackTest {
         p.onScreen(ScreenGuess("Departure", "S01 E01 - Vanished"), ScreenTimes(2_541_000, null, null), 27_000)
         assertTrue((p.tracker.position(27_000) ?: 0) < 120_000)
     }
+
+    @Test
+    fun fawesomeMenuAfterPlayerStopsInsteadOfStartingAFakeEpisode() {
+        // Jurnal 29.11 18:13: din Django înapoi în meniu („Recently Watched”), apoi pagina lui McLeod's
+        // Daughters cu durata „43:26”. Înainte: Departure trimis la 42:22 și McLeod's la 43:26 (văzut fals).
+        val p = ScreenPlayback("com.future.moviesByFawesomeAndroidTV", "Fawesome")
+        val django = ScreenGuess("Django Unchained", null)
+        p.onScreen(django, times(1_278_000, 9_924_000), 0)
+        p.onScreen(django, times(1_386_000, 9_924_000), 108_000)
+        val out = p.onScreen(ScreenGuess("Departure", "S01 E01 - Vanished"), ScreenTimes(9_924_000, null, null), 118_000)
+        assertTrue(p.finished)
+        assertEquals(SendReason.STOP, out.single().reason)
+        assertEquals("Django Unchained", out.single().media.fields["title"])
+        assertTrue(p.onScreen(ScreenGuess("McLeod's Daughters", "S01 E02 - Ducks on the Pond"), ScreenTimes(2_606_000, null, null), 146_000).isEmpty())
+    }
+
+    @Test
+    fun sameEpisodeFromAnotherPanelKeepsTracking() {
+        val p = ScreenPlayback("app", "App")
+        p.onScreen(ScreenGuess("Ancient Earth", "S2 E1 · What Killed the Giant Insects?"), times(60_000, 3_051_000), 0)
+        p.onScreen(ScreenGuess("TV-MA", "S2:E1"), ScreenTimes(null, null, null), 5_000)
+        assertFalse(p.finished)
+    }
 }

@@ -56,6 +56,17 @@ class ScreenPlayback(val packageName: String, val appLabel: String) {
         val rawTimes = if (implausible) ScreenTimes(null, null, null) else screenTimes
         val rawPosition = rawTimes.position(duration)
 
+        // Alt titlu cu linie de episod, dar fără bara playerului: e un meniu („Recently Watched:
+        // S01 E01 - Vanished - Departure” la Fawesome), deci utilizatorul a ieșit din player. Oprim aici;
+        // altfel meniul devenea „redarea” următoare, cu durata de pe pagină ca minut (marcat văzut fals).
+        val menuTitle = guess != null && g != null && g != guess && g.subtitle != null &&
+            rawTimes.isEmpty && rawTimes.rawPair == null &&
+            (episodeCode(g.subtitle) == null || episodeCode(g.subtitle) != episodeCode(guess?.subtitle))
+        if (menuTitle) {
+            finished = true
+            return tracker.onGone(now)
+        }
+
         // Titlul: de pe ecranul playerului (cu timpi sau linie de episod), altfel pagina titlului.
         val title = g?.takeIf { !rawTimes.isEmpty || it.subtitle != null } ?: if (guess == null) details else null
         // Același episod (S2E10) citit din alt panou al playerului („TV-MA · S2:E10”): păstrăm serialul știut.
