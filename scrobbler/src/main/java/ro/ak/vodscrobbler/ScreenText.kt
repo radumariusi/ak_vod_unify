@@ -133,6 +133,20 @@ object ScreenText {
             val trailingShow = tail.trim { it in SEPARATORS }
                 .takeIf { tail.trimStart().firstOrNull() in setOf('·', '•') && it.contains(", ") }?.substringAfterLast(", ")?.trim { it in SEPARATORS }
                 ?.takeIf { it.length in 2..60 && it.any(Char::isLetterOrDigit) && !EPISODE.containsMatchIn(it) }
+            // CuriosityStream: „Ancient Earth (Season 2)”, apoi „Episode 1” și numele episodului.
+            val seasonOnly = SEASON_IN_PARENS.matchEntire(ep)
+            if (seasonOnly != null) {
+                val next = clean.getOrNull(epIndex + 1)?.text
+                val epNo = next?.let { EPISODE_ONLY.matchEntire(it) }?.groupValues?.get(1)
+                if (epNo != null) {
+                    val name = clean.getOrNull(epIndex + 2)?.text?.takeUnless { EPISODE.containsMatchIn(it) || it.length > 80 }
+                    return ScreenGuess(seasonOnly.groupValues[1].trim(), "S${seasonOnly.groupValues[2]} E$epNo" + (name?.let { " · $it" } ?: ""))
+                }
+            }
+            // Fawesome: „S01 E01 - Vanished - Departure” (episodul, apoi serialul după ultima liniuță).
+            FAWESOME_EPISODE.matchEntire(ep)?.let { f ->
+                return ScreenGuess(f.groupValues[3].trim(), "${f.groupValues[1]} - ${f.groupValues[2].trim()}")
+            }
             return when {
                 inlineShow.length > 1 -> ScreenGuess(inlineShow, ep.substring(m.range.first).trim())
                 trailingShow != null -> ScreenGuess(trailingShow, ep.substring(0, ep.length - trailingShow.length).trim { it in SEPARATORS })
@@ -149,6 +163,13 @@ object ScreenText {
     }
 
     private val IMAGE_LABEL = Regex("""(?i)^(?:picture|image|img|icon|logo)\s+of\b|\bheader logo\b|\bnavigation img\b""")
+
+    private val SEASON_IN_PARENS = Regex("""(?i)^(.{2,80}?)\s*\((?:season|sezonul)\s*(\d{1,2})\)$""")
+    private val EPISODE_ONLY = Regex("""(?i)^(?:episode|episodul)\s*(\d{1,3})$""")
+    private val FAWESOME_EPISODE = Regex("""^(S\d{1,2}\s*E\d{1,3})\s+-\s+(.{1,80}?)\s+-\s+([^-]{2,60})$""")
+
+    /** Fawesome: „Suspenseful • Mysterious • Intriguing” (etichete de stare), nu un titlu. */
+    private val MOOD_TAGS = Regex("""^[\p{L}-]{3,20}(?:\s*•\s*[\p{L}-]{3,20}){1,4}$""")
 
     private val RATED_LINE = Regex("""^(.{1,100}?),(?:\s[^,]{1,30},)*?\sRated\s[^,]{1,15}(?:,.*)?$""")
 
@@ -341,6 +362,7 @@ object ScreenText {
         if (t.endsWith("%")) return false
         if (RESOURCE_KEY.matches(t)) return false // „ATVE.ScreenReader.Loading”
         if (IMAGE_LABEL.containsMatchIn(t)) return false // Xumo: „Picture of home header logo.”
+        if (MOOD_TAGS.matches(t)) return false
         return normalize(t) !in UI
     }
 

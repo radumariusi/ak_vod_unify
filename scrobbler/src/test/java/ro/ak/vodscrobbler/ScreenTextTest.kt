@@ -224,4 +224,33 @@ class ScreenTextTest {
         assertNull(t.positionMs)
         assertNull(t.durationMs)
     }
+
+    @Test
+    fun fawesomeEpisodeLineAndMoodTags() {
+        val g = ScreenText.guess(
+            listOf(
+                ScreenItem("S01 E01 - Vanished - Departure", "text_view_title"),
+                ScreenItem("Suspenseful  •  Mysterious  •  Intriguing", "text_view_mood_tags"),
+                ScreenItem("2019", "text_view_year"),
+            ),
+            "Fawesome - Movies & TV Shows",
+        )
+        assertEquals("Departure", g?.title)
+        assertEquals("S01 E01 - Vanished", g?.subtitle)
+    }
+
+    @Test
+    fun curiositySeasonInParensWithEpisode() {
+        val g = ScreenText.guess(
+            listOf(
+                ScreenItem("CURRENTLY WATCHING", "styled-text"),
+                ScreenItem("Ancient Earth (Season 2)", "styled-heading"),
+                ScreenItem("Episode 1", "styled-text"),
+                ScreenItem("What Killed the Giant Insects?", "styled-text"),
+            ),
+            "Curiosity Stream",
+        )
+        assertEquals("Ancient Earth", g?.title)
+        assertEquals("S2 E1 · What Killed the Giant Insects?", g?.subtitle)
+    }
 }

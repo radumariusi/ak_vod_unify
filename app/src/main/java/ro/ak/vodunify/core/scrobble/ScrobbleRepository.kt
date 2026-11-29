@@ -213,6 +213,15 @@ class ScrobbleRepository @Inject constructor(
                     ?: matcher.match(guesses, reportedDuration)
             }
             else -> matcher.match(guesses, reportedDuration)
+                // SkyShowtime (ca Peacock) trimite la unele episoade doar numele episodului („Piya Wiconi”):
+                // dacă nu e un film, căutăm serialul după numele episodului, printre serialele de pe SkyShowtime RO.
+                ?: if (event.pkg.startsWith("com.skyshowtime.") && guesses.isNotEmpty() && guesses.all { it is TitleGuess.Movie }) {
+                    val name = (guesses.first() as TitleGuess.Movie).title
+                    matcher.episodeOnly(name, reportedDuration, SKYSHOWTIME_PROVIDERS, "RO")
+                        .also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("SkyShowtime episod fără serial „$name” → ${it?.media?.title ?: "negăsit"}") }
+                } else {
+                    null
+                }
         }
         if (match == null && event.playId.isNotEmpty()) match = byPlay[event.playId]
         // Playerul nu dă niciun titlu: ce a pornit Unify, doar dacă durata redării îl confirmă.
@@ -616,3 +625,4 @@ data class AppProof(
 }
 
 private val PEACOCK_PROVIDERS = setOf(386, 387)
+private val SKYSHOWTIME_PROVIDERS = setOf(1773)
