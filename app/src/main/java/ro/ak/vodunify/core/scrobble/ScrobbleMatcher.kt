@@ -272,6 +272,11 @@ class ScrobbleMatcher @Inject constructor(
         providerIds: Set<Int>,
         region: String,
         airDate: java.time.LocalDate? = null,
+        /**
+         * Câte zile înainte de [airDate] poate fi premiera episodului. Peacock trimite premiera (3 zile);
+         * SkyShowtime trimite ziua apariției pe Sky (The Agency S1E1: premiera 1.12.2024, pe Sky 10.02.2025).
+         */
+        lookbackDays: Long = AIR_DATE_WINDOW_DAYS,
     ): ScrobbleMatch? {
         val title = episodeTitle.trim()
         if (title.length < 2 || providerIds.isEmpty()) return null
@@ -282,7 +287,7 @@ class ScrobbleMatcher @Inject constructor(
         // Data apariției de la Peacock bate Wikidata: „Talk Dirty to Me” e și Silk Stalkings S6E7 (1997),
         // dar Ted S2E1 (2026) a apărut la data trimisă (29.11). Wikidata nu știe încă episoadele noi.
         if (airDate != null) {
-            byAirDate(title, durationMs, providerIds, region, airDate)?.let { memo[key] = it; return it }
+            byAirDate(title, durationMs, providerIds, region, airDate, lookbackDays)?.let { memo[key] = it; return it }
         }
         val candidates = wikidataSeriesForEpisode(title)
         val onService = candidates.filter { c ->
@@ -330,11 +335,13 @@ class ScrobbleMatcher @Inject constructor(
         providerIds: Set<Int>,
         region: String,
         airDate: java.time.LocalDate,
+        lookbackDays: Long = AIR_DATE_WINDOW_DAYS,
     ): ScrobbleMatch? {
-        val from = airDate.minusDays(AIR_DATE_WINDOW_DAYS)
+        val from = airDate.minusDays(lookbackDays)
         val to = airDate.plusDays(AIR_DATE_WINDOW_DAYS)
         val shows = linkedSetOf<Long>()
-        for (page in 1..AIR_DATE_PAGES) {
+        val pages = if (lookbackDays > AIR_DATE_WINDOW_DAYS) AIR_DATE_PAGES_WIDE else AIR_DATE_PAGES
+        for (page in 1..pages) {
             val r = runCatching {
                 tmdb.get(
                     "discover/tv",
@@ -695,6 +702,7 @@ class ScrobbleMatcher @Inject constructor(
         const val MISS_TTL_MS = 10 * 60_000L
         const val AIR_DATE_WINDOW_DAYS = 3L
         const val AIR_DATE_PAGES = 3
+        const val AIR_DATE_PAGES_WIDE = 6
         const val MAX_UNLISTED_AHEAD = 6
     }
 }

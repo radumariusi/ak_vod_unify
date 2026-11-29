@@ -217,8 +217,8 @@ class ScrobbleRepository @Inject constructor(
                 // dacă nu e un film, căutăm serialul după numele episodului, printre serialele de pe SkyShowtime RO.
                 ?: if (event.pkg.startsWith("com.skyshowtime.") && guesses.isNotEmpty() && guesses.all { it is TitleGuess.Movie }) {
                     val name = (guesses.first() as TitleGuess.Movie).title
-                    // Ca la Peacock: SkyShowtime trimite data apariției episodului (DATE = „2025-02-10…”).
-                    matcher.episodeOnly(name, reportedDuration, SKYSHOWTIME_PROVIDERS, "RO", airDate = MatchRules.metadataDate(event.fields["date"]))
+                    // Ca la Peacock, după dată; dar DATE e ziua apariției pe Sky, deci premiera poate fi cu până la ~un an înainte.
+                    matcher.episodeOnly(name, reportedDuration, SKYSHOWTIME_PROVIDERS, "RO", airDate = MatchRules.metadataDate(event.fields["date"]), lookbackDays = SKY_LOOKBACK_DAYS)
                         .also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("SkyShowtime episod fără serial „$name” (data ${event.fields["date"] ?: "-"}) → ${it?.media?.title ?: "negăsit"}") }
                 } else {
                     null
@@ -627,3 +627,6 @@ data class AppProof(
 
 private val PEACOCK_PROVIDERS = setOf(386, 387)
 private val SKYSHOWTIME_PROVIDERS = setOf(1773)
+
+/** SkyShowtime RO primește serialele cu luni după premieră (The Agency: 1.12.2024 → 10.02.2025 pe Sky). */
+private const val SKY_LOOKBACK_DAYS = 400L
