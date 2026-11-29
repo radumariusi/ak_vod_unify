@@ -217,8 +217,9 @@ class ScrobbleRepository @Inject constructor(
                 // dacă nu e un film, căutăm serialul după numele episodului, printre serialele de pe SkyShowtime RO.
                 ?: if (event.pkg.startsWith("com.skyshowtime.") && guesses.isNotEmpty() && guesses.all { it is TitleGuess.Movie }) {
                     val name = (guesses.first() as TitleGuess.Movie).title
-                    matcher.episodeOnly(name, reportedDuration, SKYSHOWTIME_PROVIDERS, "RO")
-                        .also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("SkyShowtime episod fără serial „$name” → ${it?.media?.title ?: "negăsit"}") }
+                    // Ca la Peacock: SkyShowtime trimite data apariției episodului (DATE = „2025-02-10…”).
+                    matcher.episodeOnly(name, reportedDuration, SKYSHOWTIME_PROVIDERS, "RO", airDate = MatchRules.metadataDate(event.fields["date"]))
+                        .also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("SkyShowtime episod fără serial „$name” (data ${event.fields["date"] ?: "-"}) → ${it?.media?.title ?: "negăsit"}") }
                 } else {
                     null
                 }

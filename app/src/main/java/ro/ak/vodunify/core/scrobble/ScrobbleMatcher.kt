@@ -361,12 +361,15 @@ class ScrobbleMatcher @Inject constructor(
             val show = TvShow(details, TmdbListItem(id = details.id, name = details.name))
             // Doar sezoanele care au putut avea episoade în fereastră (ultimele două).
             val seasons = details.seasons.filter { it.seasonNumber > 0 }.sortedByDescending { it.seasonNumber }.take(2)
+            // SkyShowtime RO dă numele episodului în română („Mâna destinului”): căutăm și în ro-RO.
+            val languages = if (region == "RO") listOf("en-US", "ro-RO") else listOf("en-US")
             for (sn in seasons) {
-                val eps = season(id, sn.seasonNumber, "en-US")?.episodes ?: continue
-                val ep = eps.firstOrNull { e ->
-                    MatchRules.sameName(e.name, title) &&
-                        e.airDate?.let { d -> runCatching { java.time.LocalDate.parse(d) }.getOrNull() }
-                            ?.let { d -> !d.isBefore(from) && !d.isAfter(to) } == true
+                val ep = languages.firstNotNullOfOrNull { lang ->
+                    season(id, sn.seasonNumber, lang)?.episodes?.firstOrNull { e ->
+                        MatchRules.sameName(e.name, title) &&
+                            e.airDate?.let { d -> runCatching { java.time.LocalDate.parse(d) }.getOrNull() }
+                                ?.let { d -> !d.isBefore(from) && !d.isAfter(to) } == true
+                    }
                 } ?: continue
                 val m = episodeMatch(show, sn.seasonNumber, ep.episodeNumber, ep.name, ep.runtime)
                 if (MatchRules.compatibleDuration(m.runtimeMs, durationMs)) found += m
