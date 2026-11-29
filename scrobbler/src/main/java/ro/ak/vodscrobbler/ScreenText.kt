@@ -96,6 +96,12 @@ object ScreenText {
     /** Tubi: „00:12 #view_ad_remaining_time” rămâne singur la finalul reclamei. Nu „…ad_countdown…” (filmul încă merge). */
     private val AD_VIEW_ID = Regex("(?i)(?:^|_)ad_(?:remaining|playing|time|progress)")
 
+    /** Un singur an ca text separat („2011 #metaData-0”); mai mulți ani diferiți = nu știm care e. */
+    fun yearOf(items: List<ScreenItem>): Int? =
+        items.mapNotNull { YEAR_ONLY.matchEntire(it.text.trim())?.value?.toIntOrNull() }.distinct().singleOrNull()
+
+    private val YEAR_ONLY = Regex("""(?:19|20)\d{2}""")
+
     fun guess(items: List<ScreenItem>, appLabel: String? = null): ScreenGuess? {
         val app = appLabel?.let(::normalize)
         val clean = items

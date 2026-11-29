@@ -382,6 +382,7 @@ class ScreenReaderService : AccessibilityService() {
             ScreenText.hasPlayButton(items),
             items.size,
             isAd = ScreenText.isAdScreen(items),
+            year = ScreenText.yearOf(items),
         )
         ScreenState.publish(snap)
 
