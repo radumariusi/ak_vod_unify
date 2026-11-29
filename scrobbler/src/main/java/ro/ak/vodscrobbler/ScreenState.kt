@@ -15,6 +15,8 @@ data class ScreenSnapshot(
     val textCount: Int,
     /** Ecranul arată o reclamă / pauză publicitară (nu conținutul principal). */
     val isAd: Boolean = false,
+    /** Anul de pe pagina titlului („Blitz · 2011” la Sling), dacă e unul singur. */
+    val year: Int? = null,
 )
 
 /**

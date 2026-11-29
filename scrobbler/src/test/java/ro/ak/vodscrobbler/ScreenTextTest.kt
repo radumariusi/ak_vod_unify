@@ -294,4 +294,18 @@ class ScreenTextTest {
         assertEquals("Ancient Earth", g?.title)
         assertEquals("S2 E1 · What Killed the Giant Insects?", g?.subtitle)
     }
+
+    @Test
+    fun slingDetailsPageYear() {
+        val page = listOf(
+            ScreenItem("FilmRise Free Movies|Linear|FILRMOV", "channel-logo"),
+            ScreenItem("Blitz", "details-header-title"),
+            ScreenItem("2011", "metaData-0"),
+            ScreenItem("Thriller", "metaData-1"),
+            ScreenItem("Nov 27"),
+        )
+        assertEquals(2011, ScreenText.yearOf(page))
+        assertNull(ScreenText.yearOf(items("Blitz", "2011", "1985")))
+        assertNull(ScreenText.yearOf(items("Blitz", "1:50:00")))
+    }
 }

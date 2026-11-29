@@ -55,6 +55,9 @@ class MediaListenerService : NotificationListenerService() {
 
         /** De unde am luat titlul de pe ecran (pentru rândul „SESIUNE” din jurnal). */
         var titleMethod: String? = null
+
+        /** Anul de pe pagina titlului, ținut pentru titlul din sesiune pentru care l-am găsit (nu dispare după 3 min). */
+        var detailsYear: Pair<String, Int>? = null
         var startedAt: Long = SystemClock.elapsedRealtime()
         var everPlayed = false
 
@@ -331,6 +334,18 @@ class MediaListenerService : NotificationListenerService() {
     private fun sameAsNativeTitle(t: Tracked, title: String): Boolean =
         t.nativeInfo?.fields?.filterKeys { it in TEXT_TITLE_KEYS }?.values?.any { it.trim().equals(title.trim(), ignoreCase = true) } == true
 
+    /** Anul de pe pagina titlului deschisă chiar înainte, dacă e același titlu ca în sesiune. */
+    private fun detailsYear(t: Tracked): Int? {
+        val native = t.nativeInfo?.fields?.get("title")?.trim() ?: return null
+        t.detailsYear?.let { (title, year) -> return year.takeIf { title.equals(native, ignoreCase = true) } }
+        val d = ScreenState.lastDetails(t.tracker.packageName) ?: return null
+        if (SystemClock.elapsedRealtime() - d.at > DETAILS_MAX_AGE_MS) return null
+        val title = d.guess?.title ?: return null
+        val year = d.year?.takeIf { title.equals(native, ignoreCase = true) } ?: return null
+        t.detailsYear = native to year
+        return year
+    }
+
     private fun hasTextTitle(t: Tracked) = t.nativeInfo?.fields?.keys?.any { it in TEXT_TITLE_KEYS } == true
 
     /** True când sesiunea nu are serialul separat (ex. Tubi pune doar „S01:E01 - …” în TITLE). */
@@ -531,6 +546,13 @@ class MediaListenerService : NotificationListenerService() {
                 // Serialul din sesiune + episodul de pe ecran (Sling).
                 fields["display_subtitle"] = g.subtitle
             }
+            detailsYear(t)?.let { y ->
+                // Sling dă doar „Blitz” (și durata din grilă): anul de pe pagina filmului alege Blitz (2011), nu (1985).
+                val title = fields["title"]?.trim()
+                // Doar la filme: fără episod (Ghosts · S5 E2 rămâne serial).
+                val looksEpisode = fields["display_subtitle"]?.isNotBlank() == true || fields.values.any { ScreenPlayback.episodeCode(it) != null }
+                if (title != null && !looksEpisode && !HAS_YEAR.containsMatchIn(title) && fields["year"].isNullOrBlank()) fields["title"] = "$title ($y)"
+            }
             return if (t.extraFields.isEmpty() && fields == native?.fields) native else MediaInfo(fields, native?.durationMs)
         }
         val n = mediaNotifications[t.tracker.packageName]
@@ -684,6 +706,7 @@ class MediaListenerService : NotificationListenerService() {
 
         /** Pagina titlului (cu „Redă”) contează doar dacă redarea a pornit la scurt timp după. */
         private const val DETAILS_MAX_AGE_MS = 3 * 60_000L
+        private val HAS_YEAR = Regex("""\((?:19|20)\d{2}\)""")
         /** Plăcuța din Google TV: redarea pornește de obicei în câteva secunde de la apăsare. */
         private const val LAUNCHER_CARD_MAX_AGE_MS = 3 * 60_000L
         private const val LOGCAT_DELAY_MS = 8_000L
