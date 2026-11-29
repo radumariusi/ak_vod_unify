@@ -150,9 +150,14 @@ class TargetResolver @Inject constructor(@ApplicationContext private val context
      * modul rămâne oprit, altfel Netflix, Peacock & co. citesc cu voce butoanele).
      */
     private fun prepareScrobbler(packageName: String) {
-        if (!packageName.startsWith("com.apple.atve.")) return
+        // Prime Video & co. desenează chenarul verde dacă pornesc cu modul vorbitor: îl oprim înainte.
+        val endpoint = when {
+            packageName.startsWith("com.apple.atve.") -> "arm_reader"
+            QUIET_PREFIXES.any { packageName.startsWith(it) } -> "quiet_reader"
+            else -> return
+        }
         for (auth in listOf("ro.ak.vodscrobbler.diag", "ro.ak.vodscrobbler.debug.diag")) {
-            val uri = Uri.parse("content://$auth/arm_reader?pkg=${Uri.encode(packageName)}")
+            val uri = Uri.parse("content://$auth/$endpoint?pkg=${Uri.encode(packageName)}")
             val armed = runCatching {
                 context.contentResolver.query(uri, null, null, null, null)?.use { c -> c.moveToFirst() && c.getString(0) == "1" }
             }.getOrNull() ?: continue
@@ -192,5 +197,11 @@ class TargetResolver @Inject constructor(@ApplicationContext private val context
 
     private companion object {
         const val ARM_SETTLE_MS = 400L
+
+        /** La fel ca ScreenState.QUIET_PREFIXES din AK Scrobbler. */
+        val QUIET_PREFIXES = listOf(
+            "com.amazon.amazonvideo", "com.amazon.avod", "com.amazon.firebat", "com.netflix.", "com.disney.",
+            "com.wbd.", "com.hbo.", "com.skyshowtime.",
+        )
     }
 }

@@ -88,6 +88,15 @@ class ScrobbleDiagProvider : ContentProvider() {
                 }
                 MatrixCursor(arrayOf("ok")).apply { addRow(arrayOf(if (pkg != null && ScreenState.serviceConnected) "1" else "0")) }
             }
+            "quiet_reader" -> {
+                // Unify pornește Prime Video & co.: modul vorbitor trebuie oprit înainte (chenarul verde).
+                val pkg = uri.getQueryParameter("pkg")?.takeIf { ScreenState.isQuietApp(it) }
+                if (pkg != null) {
+                    ScreenState.quietReader(15_000L)
+                    ScreenState.onReaderArm?.invoke()
+                }
+                MatrixCursor(arrayOf("ok")).apply { addRow(arrayOf(if (pkg != null && ScreenState.serviceConnected) "1" else "0")) }
+            }
             "readiness" -> {
                 // Ce vede Unify în Setări → AK Scrobbler: dacă totul e pregătit, fără jurnale.
                 val engines = ScreenState.ttsEngines
