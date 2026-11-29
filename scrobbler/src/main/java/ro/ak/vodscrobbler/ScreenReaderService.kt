@@ -147,6 +147,18 @@ class ScreenReaderService : AccessibilityService() {
         val guess = if (distinct.size >= 2) ScreenText.guess(cardItems) else null
         val now = SystemClock.elapsedRealtime()
         val clicked = type == AccessibilityEvent.TYPE_VIEW_CLICKED
+        // Pictograma / plăcuța Prime Video (& co.) selectată: oprim modul vorbitor înainte să pornească aplicația.
+        val quietLabels = quietLabels()
+        val quietTarget = items.any { ScreenText.normalize(it.text).let { n -> n in quietLabels || n.removeSuffix(" tv").trim() in quietLabels } }
+        if (quietTarget) {
+            ScreenState.quietReader(QUIET_MS)
+            if (clicked) quietClickAt = now
+            if (readerMode != MODE_OFF) updateReaderMode(frontApp())
+        } else if (ScreenState.readerQuiet() && !clicked && now - quietClickAt > 5_000L) {
+            // Ai mers mai departe pe altă pictogramă / plăcuță: modul revine.
+            ScreenState.quietReader(0)
+            updateReaderMode(frontApp())
+        }
         if (clicked) {
             when {
                 guess != null -> launcherClick = guess to now
@@ -183,6 +195,18 @@ class ScreenReaderService : AccessibilityService() {
     /** „Tubi TV” e tot aplicația „Tubi”: numele aplicației, cu sau fără „TV”/„+” la final. */
     private fun isAppName(n: String, labels: Set<String>): Boolean =
         n in labels || n.removeSuffix(" tv").removeSuffix("+").trim() in labels || "$n tv" in labels
+
+    private var quietAppLabels: Set<String>? = null
+    private var quietClickAt = 0L
+
+    /** Numele (din lansator) aplicațiilor din [ScreenState.QUIET_PREFIXES] instalate. */
+    private fun quietLabels(): Set<String> = quietAppLabels ?: runCatching {
+        val pm = packageManager
+        listOf(android.content.Intent.CATEGORY_LEANBACK_LAUNCHER, android.content.Intent.CATEGORY_LAUNCHER).flatMap { cat ->
+            pm.queryIntentActivities(android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(cat), 0)
+        }.filter { ScreenState.isQuietApp(it.activityInfo.packageName) }
+            .map { ScreenText.normalize(it.loadLabel(pm).toString()) }.filter { it.isNotEmpty() }.toSet()
+    }.getOrDefault(emptySet()).also { quietAppLabels = it }
 
     /** Numele aplicațiilor instalate (pictogramele din lansator nu sunt titluri). */
     private fun launchableLabels(): Set<String> = appLabels ?: runCatching {
@@ -262,7 +286,13 @@ class ScreenReaderService : AccessibilityService() {
         // nu vorbește). Apple TV îl vede deja când pornește, oricum ar fi pornit (și din Google TV).
         // Armarea din Unify contează doar când modul vorbitor nu e permis (altfel Apple TV îl vede deja).
         val full = READER_PREFIXES.any { front.startsWith(it) } || (armed && base == MODE_OFF)
-        setReaderMode(if (full) MODE_FULL else base, if (armed) "$front (urmează Apple TV)" else front)
+        // Prime Video & co.: fără mod vorbitor (altfel desenează chenarul verde); oprit și în lansator / Unify
+        // chiar înainte să pornească (au fost selectate sau Unify le deschide).
+        val quiet = ScreenState.isQuietApp(front) || (!full && ScreenState.readerQuiet())
+        when {
+            quiet -> setReaderMode(MODE_OFF, "$front (aplicație fără mod vorbitor)")
+            else -> setReaderMode(if (full) MODE_FULL else base, if (armed) "$front (urmează Apple TV)" else front)
+        }
     }
 
 
@@ -411,6 +441,7 @@ class ScreenReaderService : AccessibilityService() {
          * NU: lansatorul TV, AK VOD Unify, Peacock (v0.3.36). Aplicațiile verifică modul când pornesc,
          * deci, pornit în lansator, Netflix, Peacock & co. porneau cu el și vorbeau tot timpul.
          */
+        const val QUIET_MS = 20_000L
         val READER_PREFIXES = listOf("com.apple.atve.", "com.nuvio", "app.nuvio", "com.debridstream")
 
         /**

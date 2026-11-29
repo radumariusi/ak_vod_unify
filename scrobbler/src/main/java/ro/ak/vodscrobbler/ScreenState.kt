@@ -45,6 +45,27 @@ object ScreenState {
         readerArmedUntil = if (pkg == null) 0L else android.os.SystemClock.elapsedRealtime() + forMs
     }
 
+    /**
+     * Prime Video & co. își desenează chenarul verde de focus când văd un cititor de ecran (chiar și
+     * „vorbitor”, fără explorare la atingere). Le pornim cu modul oprit: când le selectezi în Google TV
+     * sau când Unify le deschide, oprim modul pentru câteva secunde, înainte să pornească.
+     */
+    @Volatile var readerQuietUntil: Long = 0L
+
+    fun quietReader(forMs: Long) {
+        readerQuietUntil = android.os.SystemClock.elapsedRealtime() + forMs
+    }
+
+    fun readerQuiet(): Boolean = android.os.SystemClock.elapsedRealtime() < readerQuietUntil
+
+    /** Aplicații care nu au nevoie de modul vorbitor (au sesiune media cu titlu / cod) și desenează chenar cu el. */
+    val QUIET_PREFIXES = listOf(
+        "com.amazon.amazonvideo", "com.amazon.avod", "com.amazon.firebat", "com.netflix.", "com.disney.",
+        "com.wbd.", "com.hbo.", "com.skyshowtime.",
+    )
+
+    fun isQuietApp(pkg: String?): Boolean = pkg != null && QUIET_PREFIXES.any { pkg.startsWith(it) }
+
     fun readerArmed(): Boolean = readerArmedFor != null && android.os.SystemClock.elapsedRealtime() < readerArmedUntil
 
     /** Aplicațiile urmărite doar de pe ecran acum (fără sesiune media): le recitim periodic. */
