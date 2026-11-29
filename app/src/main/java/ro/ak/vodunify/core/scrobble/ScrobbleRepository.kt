@@ -209,7 +209,7 @@ class ScrobbleRepository @Inject constructor(
             peacockEpisodeName -> {
                 val name = (guesses.first() as TitleGuess.Movie).title
                 matcher.episodeOnly(name, reportedDuration, PEACOCK_PROVIDERS, "US", airDate = MatchRules.metadataDate(event.fields["date"]))
-                    .also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("Peacock episod fără serial „$name” → ${it?.media?.title ?: "negăsit"}") }
+                    .also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("Peacock episod fără serial „$name” (data ${event.fields["date"] ?: "-"}) → ${it?.media?.title ?: "negăsit"}") }
                     ?: matcher.match(guesses, reportedDuration)
             }
             else -> matcher.match(guesses, reportedDuration)
