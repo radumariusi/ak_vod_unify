@@ -65,7 +65,7 @@ object GitHubLogUploader {
             if (scrobbleLog.isEmpty()) {
                 appendLine("(niciuna)")
             } else {
-                scrobbleLog.take(40).forEach { e ->
+                scrobbleLog.take(150).forEach { e ->
                     appendLine("${fmt.format(Date(e.at))} · ${e.app} · ${e.matched ?: e.raw} · ${e.positionMs / 1000}s · ${e.reason} -> ${e.result}")
                 }
             }

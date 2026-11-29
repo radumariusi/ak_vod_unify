@@ -28,7 +28,7 @@ class ScreenPlayback(val packageName: String, val appLabel: String) {
     /** O citire a ecranului aplicației (ea e în prim-plan). [details] = pagina titlului de dinainte. */
     fun onScreen(
         g: ScreenGuess?,
-        rawTimes: ScreenTimes,
+        screenTimes: ScreenTimes,
         now: Long,
         details: ScreenGuess? = null,
         detailsScreen: Boolean = false,
@@ -37,12 +37,23 @@ class ScreenPlayback(val packageName: String, val appLabel: String) {
         lastForegroundAt = now
         // Pagina titlului (buton de redare, fără timpi) după ce am urmărit o redare: utilizatorul a
         // ieșit din player. Oprim aici, nu pornim o „redare” nouă cu textele paginii (ex. distribuția).
-        if (detailsScreen && rawTimes.isEmpty && rawTimes.rawPair == null && guess != null && g != null && g != guess) {
+        if (detailsScreen && screenTimes.isEmpty && screenTimes.rawPair == null && guess != null && g != null && g != guess) {
             finished = true
             return tracker.onGone(now)
         }
         val out = mutableListOf<Outgoing>()
         val duration = tracker.media?.durationMs
+        // Un singur timp, fără durată (pagina unui titlu din meniu: „02:38:58”, „42:21” la Fawesome):
+        // nu e minutul redării dacă e chiar durata sau sare mult față de cât a trecut. Fără asta, ieșirea
+        // din player marca filmul ca văzut.
+        val single = screenTimes.rawPair == null && screenTimes.durationMs == null && screenTimes.remainingMs == null
+        val expected = tracker.position(now)
+        val p0 = screenTimes.position(duration)
+        val implausible = single && p0 != null && (
+            (duration != null && kotlin.math.abs(p0 - duration) <= 3_000) ||
+                (expected != null && kotlin.math.abs(p0 - expected) > SINGLE_JUMP_MS)
+            )
+        val rawTimes = if (implausible) ScreenTimes(null, null, null) else screenTimes
         val rawPosition = rawTimes.position(duration)
 
         // Titlul: de pe ecranul playerului (cu timpi sau linie de episod), altfel pagina titlului.
@@ -102,6 +113,7 @@ class ScreenPlayback(val packageName: String, val appLabel: String) {
 
     companion object {
         const val GONE_AFTER_MS = 20_000L
+        const val SINGLE_JUMP_MS = 120_000L
 
         private val SEASON = Regex("""(?i)(?:sezonul|sezon|season)\s*(\d{1,2})(?!\d)""")
         private val HAS_SEASON = Regex("""(?i)(?<![\p{L}\d])(?:sezonul|sezon|season|S\d{1,2})""")

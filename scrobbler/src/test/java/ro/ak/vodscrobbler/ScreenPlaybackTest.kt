@@ -86,4 +86,15 @@ class ScreenPlaybackTest {
         assertEquals("Las Fierbinți", out.single().media.fields["title"])
         assertTrue(p.onScreen(ep, ScreenTimes(null, null, null), 70_000).isEmpty())
     }
+
+    @Test
+    fun durationAloneOnAMenuPageIsNotThePosition() {
+        // Fawesome: după player, pagina filmului arată doar durata „02:38:57”; nu înseamnă „văzut”.
+        val p = ScreenPlayback("com.future.moviesByFawesomeAndroidTV", "Fawesome")
+        p.onScreen(g, times(57_000, 9_537_000), 0)
+        p.onScreen(g, times(67_000, 9_537_000), 10_000)
+        p.onScreen(g, ScreenTimes(9_538_000, null, null), 20_000)
+        p.onScreen(ScreenGuess("Departure", "S01 E01 - Vanished"), ScreenTimes(2_541_000, null, null), 27_000)
+        assertTrue((p.tracker.position(27_000) ?: 0) < 120_000)
+    }
 }
