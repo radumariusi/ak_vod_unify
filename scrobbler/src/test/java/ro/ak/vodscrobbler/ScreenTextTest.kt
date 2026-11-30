@@ -44,6 +44,19 @@ class ScreenTextTest {
     }
 
     @Test
+    fun arvioPlayerButtonsAreNotTitles() {
+        val g = ScreenText.guess(
+            items(
+                "Subtitles / Audio", "Subtitle Settings", "Sources", "Rewind 10s", "Play", "Forward 10s", "Aspect: Auto",
+                "02:17", "2:16:24", "Pirates of the Caribbean: On Stranger Tides", "Pirates of the Caribbean: On Stranger Tides", "2011",
+                "4K", "DV", "When Jack crosses paths with a woman from his past, he's not", "12:01", "Ends at 14:15",
+            ),
+            "ARVIO",
+        )
+        assertEquals("Pirates of the Caribbean: On Stranger Tides", g!!.title)
+    }
+
+    @Test
     fun onlyButtonsMeansNoGuess() {
         assertNull(ScreenText.guess(items("Play", "Pause", "Subtitles", "12:00", "Netflix"), "Netflix"))
     }

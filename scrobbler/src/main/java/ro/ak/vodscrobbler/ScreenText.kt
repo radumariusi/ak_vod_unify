@@ -79,7 +79,13 @@ object ScreenText {
         "pause button", "play button", "continue watching", "video player view button",
         "ad", "ads", "advertisement", "reclama", "publicitate", "sponsored", "sponsorizat", "commercial",
         "ad break", "reclame", "rated",
+        // ARVIO / Debrify (jurnal 30.11): butoanele playerului erau luate drept titlu („Subtitles / Audio”).
+        "subtitles audio", "subtitle settings", "audio settings", "sources", "source", "aspect", "fit", "fill", "zoom",
+        "shuffle", "playlist", "episodes list", "prepare", "searching sources", "opening your stream",
     )
+
+    /** „Rewind 10s”, „BACK 10S”, „Forward 30s”, „Aspect: Auto”, „1.0X”. */
+    private val PLAYER_BUTTON = Regex("""(?i)^(?:(?:rewind|back|forward|skip|replay|inapoi|inainte)\s*\d{1,3}\s*s(?:ec)?|aspect(?:\s*ratio)?\s*:?\s*\w+|\d(?:[.,]\d{1,2})?\s*x)$""")
 
     private val AD_TEXT = Regex(
         """(?i)^(?:ad|ads|advertisement|reclam[aă]|publicitate|sponsored|sponsorizat|commercial|ad\s*break)(?:\s*[·:\-]\s*\d.*|\s+\d+\s*(?:of|din|/)\s*\d+\b.*)?$|\b(?:your video will resume|video will resume|content will resume|video-ul va continua|reclama se termin[aă]|(?:this\s+)?ad\s+(?:will\s+end|ends)\s+in|skip\s+ad|sari peste reclam[aă]|during\s+ad\s+break)\b""",
@@ -376,6 +382,7 @@ object ScreenText {
         if (RESOURCE_KEY.matches(t)) return false // „ATVE.ScreenReader.Loading”
         if (IMAGE_LABEL.containsMatchIn(t)) return false // Xumo: „Picture of home header logo.”
         if (MOOD_TAGS.matches(t)) return false
+        if (PLAYER_BUTTON.matches(t)) return false
         return normalize(t) !in UI
     }
 
