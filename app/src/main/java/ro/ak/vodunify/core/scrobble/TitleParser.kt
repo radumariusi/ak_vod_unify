@@ -127,6 +127,12 @@ object TitleParser {
         // Serialul e în alt câmp; numele episodului e restul câmpului sau celălalt câmp.
         for (show in others.take(3)) {
             val title = episodeTitle ?: others.firstOrNull { it != show }
+            // Debrify: „Tulsa King — Stable” + „S01 · E06” → serialul e înainte de liniuță.
+            if (episodeTitle == null) {
+                splitColonEpisode(stripYear(show))?.let { (s, ep) ->
+                    out += TitleGuess.NumberedEpisode(s, season, episode, ep)
+                }
+            }
             out += TitleGuess.NumberedEpisode(stripYear(show), season, episode, title)
         }
     }
@@ -162,6 +168,7 @@ object TitleParser {
         val idx = s.indexOf(": ").takeIf { it >= 3 }
             ?: s.indexOf(" - ").takeIf { it >= 3 }
             ?: s.indexOf(" – ").takeIf { it >= 3 }
+            ?: s.indexOf(" — ").takeIf { it >= 3 }
             ?: return null
         val sepLen = if (s.startsWith(": ", idx)) 2 else 3
         val left = s.substring(0, idx).trim()

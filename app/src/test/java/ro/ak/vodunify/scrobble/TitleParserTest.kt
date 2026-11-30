@@ -18,6 +18,12 @@ class TitleParserTest {
     }
 
     @Test
+    fun debrifyShowDashEpisodeName() {
+        val g = TitleParser.guesses(mapOf("title" to "Tulsa King — Stable", "display_subtitle" to "S01 · E06"), "Debrify")
+        assertEquals(TitleGuess.NumberedEpisode("Tulsa King", 1, 6, "Stable"), g.first())
+    }
+
+    @Test
     fun showAndNumbersInSameField() {
         val g = TitleParser.guesses(mapOf("title" to "The Bear: S02E07 \"Forks\""))
         assertEquals(TitleGuess.NumberedEpisode("The Bear", 2, 7, "Forks"), g.first())

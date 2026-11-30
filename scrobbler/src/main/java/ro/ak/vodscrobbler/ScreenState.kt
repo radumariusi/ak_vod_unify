@@ -142,6 +142,9 @@ object ScreenState {
         "com.curiosity.", "com.xumo.", "com.future.moviesByFawesome", "tv.fawesome", "com.fawesome",
         "com.abide.magellan", "air.com.vudu.", "com.fandango.", "com.sling", "tv.arte.",
         "com.nuvio", "app.nuvio", "com.debridstream", "com.wuplay", "com.arvio", "app.arvio", "com.dodostream", "app.dodostream", "com.debrify", "app.debrify", "com.realstream", "app.realstream", "com.mubi", "com.crunchyroll", "com.plexapp", "org.jellyfin",
+        // Jurnal 30.11: FlowVid, DodoStream și Alder nu au sesiune media și nu erau citite deloc.
+        "app.dodora.", "com.flowvid.", "dev.alder", "com.doctor.realstream", "app.wuplay.", "com.parky.",
+        "com.smartwave.", "org.clipbox.", "shadeed.", "shtv.shadeed.", "org.courville.nova",
         "org.xbmc.kodi", "com.syncler", "com.tivimate", "is.xyz.mpv", "org.videolan.vlc", "com.mxtech.",
         "com.google.android.videos", "com.canal", "com.hbogo", "com.orange.", "ro.digionline", "ro.rcsrds",
     )

@@ -16,7 +16,7 @@ import java.util.Locale
 object DiagLog {
     private const val PREFS = "diag"
     private const val KEY = "lines"
-    private const val MAX_LINES = 400
+    private const val MAX_LINES = 2000
     private const val SAVE_DELAY_MS = 400L
 
     private val lock = Any()
