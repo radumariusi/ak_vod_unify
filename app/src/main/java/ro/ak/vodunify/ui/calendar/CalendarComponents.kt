@@ -9,14 +9,16 @@ import ro.ak.vodunify.ui.components.PosterBottomRow
 import ro.ak.vodunify.ui.components.PosterRatingChips
 import ro.ak.vodunify.ui.components.ViewingStatusBadge
 import ro.ak.vodunify.ui.components.FocusBorderWidth
+import ro.ak.vodunify.ui.components.NetworkImage
 import ro.ak.vodunify.ui.components.restoreCardFocus
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.theme.FocusBorder
 import ro.ak.vodunify.ui.components.AppIconBadge
 import ro.ak.vodunify.ui.components.CinemaBadges
 import android.view.KeyEvent as AndroidKeyEvent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -60,8 +62,13 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -113,14 +120,23 @@ fun PressableCard(
     content: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) focusScale else 1f, label = "calendarCardScale")
+    val focusedState = interaction.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (focusedState.value) focusScale else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "calendarCardScale",
+    )
     val click by rememberUpdatedState(onClick)
     val longClick by rememberUpdatedState(onLongClick)
     var longFired by remember { mutableStateOf(false) }
+    val corner = 10.dp
     Surface(
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .restoreCardFocus(restoreKey)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
@@ -150,12 +166,29 @@ fun PressableCard(
                 detectTapGestures(onTap = { click() }, onLongPress = { longClick() })
             }
             .focusable(interactionSource = interaction),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(corner),
         color = MaterialTheme.colorScheme.surfaceVariant,
-        // Același focus ca la toate cardurile (FocusCard): contur alb, fără altă umbră.
-        border = if (focused) BorderStroke(FocusBorderWidth, FocusBorder) else null,
     ) {
-        content()
+        Box(
+            Modifier.drawWithContent {
+                drawContent()
+                if (focusedState.value) {
+                    val stroke = FocusBorderWidth.toPx()
+                    val half = stroke / 2f
+                    val radius = (corner.toPx() - half).coerceAtLeast(0f)
+                    drawRoundRect(
+                        color = FocusBorder,
+                        topLeft = Offset(half, half),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = CornerRadius(radius, radius),
+                        style = Stroke(width = stroke),
+                    )
+                }
+            },
+            propagateMinConstraints = true,
+        ) {
+            content()
+        }
     }
 }
 
@@ -168,12 +201,8 @@ internal val LocalCalendarNow = compositionLocalOf { Instant.now() }
  */
 @Composable
 internal fun Poster(item: CalendarItem, modifier: Modifier) {
-    Box(modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surface)) {
-        if (item.posterUrl != null) {
-            AsyncImage(model = item.posterUrl, contentDescription = item.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        } else {
-            Text(item.title, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(6.dp))
-        }
+    Box(modifier) {
+        NetworkImage(item.posterUrl, item.title, Modifier.fillMaxSize(), fallbackText = item.title)
         CalendarPosterHeader(item, Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(4.dp))
         // Jos, ca pe toate posterele: sigla (aplicația ta sau cinema RO / SUA) lângă episod sau tip.
         PosterBottomRow(Modifier.align(Alignment.BottomStart).padding(4.dp), label = item.posterLabel) {
@@ -237,11 +266,10 @@ internal fun CalendarPosterCard(
         restoreKey = restoreKey,
         modifier = Modifier
             .size(spec.posterWidth, spec.posterHeight)
-            .alpha(if (item.passed) 1f else 0.5f)
             .onFocusChanged { if (it.isFocused) onFocus(item) }
             .semantics { contentDescription = "${item.title}, ${item.subtitle}, ${item.time}, ${item.where}" },
     ) {
-        Poster(item, Modifier.fillMaxSize())
+        Poster(item, Modifier.fillMaxSize().alpha(if (item.passed) 1f else 0.55f))
     }
 }
 

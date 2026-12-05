@@ -57,10 +57,14 @@ class CatalogRepository @Inject constructor(
         val l = settings.language
         val region = Market.RO.code
 
-        val movies = async { list("movie/popular", mapOf("language" to lang, "region" to region)) }
-        val shows = async { list("tv/popular", mapOf("language" to lang)) }
-        val trendingMovies = async { list("trending/movie/week", mapOf("language" to lang)) }
-        val trendingShows = async { list("trending/tv/week", mapOf("language" to lang)) }
+        val moviesP1 = async { list("movie/popular", mapOf("language" to lang, "region" to region)) }
+        val moviesP2 = async { list("movie/popular", mapOf("language" to lang, "region" to region, "page" to "2")) }
+        val showsP1 = async { list("tv/popular", mapOf("language" to lang)) }
+        val showsP2 = async { list("tv/popular", mapOf("language" to lang, "page" to "2")) }
+        val trendingMoviesP1 = async { list("trending/movie/week", mapOf("language" to lang)) }
+        val trendingMoviesP2 = async { list("trending/movie/week", mapOf("language" to lang, "page" to "2")) }
+        val trendingShowsP1 = async { list("trending/tv/week", mapOf("language" to lang)) }
+        val trendingShowsP2 = async { list("trending/tv/week", mapOf("language" to lang, "page" to "2")) }
 
         val errors = mutableListOf<Throwable>()
         suspend fun <T> safe(block: suspend () -> T): T? = try {
@@ -75,18 +79,30 @@ class CatalogRepository @Inject constructor(
             errors += e
             null
         }
+        fun mergePages(p1: TmdbPage<TmdbListItem>?, p2: TmdbPage<TmdbListItem>?): List<TmdbListItem>? {
+            if (p1 == null && p2 == null) return null
+            return (p1?.results.orEmpty() + p2?.results.orEmpty()).distinctBy { it.id }
+        }
 
         val rows = mutableListOf<CatalogRow>()
-        val popularMovies = safe { TmdbMappers.items(movies.await().results, l, TitleKind.MOVIE) }
-        val popularShows = safe { TmdbMappers.items(shows.await().results, l, TitleKind.TV) }
+        val popularMovies = safe {
+            val raw = mergePages(moviesP1.await(), runCatching { moviesP2.await() }.getOrNull()) ?: return@safe null
+            TmdbMappers.items(raw, l, TitleKind.MOVIE)
+        }
+        val popularShows = safe {
+            val raw = mergePages(showsP1.await(), runCatching { showsP2.await() }.getOrNull()) ?: return@safe null
+            TmdbMappers.items(raw, l, TitleKind.TV)
+        }
         popularMovies?.let { rows += CatalogRow("movies", "Filme populare", it) }
         popularShows?.let { rows += CatalogRow("shows", "Seriale populare", it) }
         val today = ro.ak.vodunify.core.calendar.time.RomaniaTime.today().toString()
         safe {
-            TmdbMappers.items(trendingMovies.await().results.filter { !it.adult && isReleased(it.releaseDate, today) }, l, TitleKind.MOVIE)
+            val raw = mergePages(trendingMoviesP1.await(), runCatching { trendingMoviesP2.await() }.getOrNull()) ?: return@safe null
+            TmdbMappers.items(raw.filter { !it.adult && isReleased(it.releaseDate, today) }, l, TitleKind.MOVIE)
         }?.let { rows += CatalogRow("trending_movies", "Filme în tendințe", it) }
         safe {
-            TmdbMappers.items(trendingShows.await().results.filter { !it.adult && isReleased(it.firstAirDate, today) }, l, TitleKind.TV)
+            val raw = mergePages(trendingShowsP1.await(), runCatching { trendingShowsP2.await() }.getOrNull()) ?: return@safe null
+            TmdbMappers.items(raw.filter { !it.adult && isReleased(it.firstAirDate, today) }, l, TitleKind.TV)
         }?.let { rows += CatalogRow("trending_shows", "Seriale în tendințe", it) }
 
         val nonEmpty = rows.filter { it.items.isNotEmpty() }
@@ -95,6 +111,36 @@ class CatalogRepository @Inject constructor(
             hero = TmdbMappers.interleave(popularMovies.orEmpty(), popularShows.orEmpty()).filter { it.backdropUrl != null }.take(6),
             rows = nonEmpty,
         )
+    }
+
+    /** Încarcă pagina următoare pentru un rând general din Acasă (infinite scroll). */
+    suspend fun homeRowPage(rowId: String, settings: CatalogSettings, page: Int): CatalogRowPage {
+        require(page >= 1)
+        val lang = settings.apiLanguage
+        val l = settings.language
+        val pageStr = page.toString()
+        val today = ro.ak.vodunify.core.calendar.time.RomaniaTime.today().toString()
+        return when (rowId) {
+            "movies" -> {
+                val r = list("movie/popular", mapOf("language" to lang, "region" to Market.RO.code, "page" to pageStr))
+                CatalogRowPage(TmdbMappers.items(r.results, l, TitleKind.MOVIE), page < minOf(r.totalPages, MAX_ROW_PAGES))
+            }
+            "shows" -> {
+                val r = list("tv/popular", mapOf("language" to lang, "page" to pageStr))
+                CatalogRowPage(TmdbMappers.items(r.results, l, TitleKind.TV), page < minOf(r.totalPages, MAX_ROW_PAGES))
+            }
+            "trending_movies" -> {
+                val r = list("trending/movie/week", mapOf("language" to lang, "page" to pageStr))
+                val items = TmdbMappers.items(r.results.filter { !it.adult && isReleased(it.releaseDate, today) }, l, TitleKind.MOVIE)
+                CatalogRowPage(items, page < minOf(r.totalPages, MAX_ROW_PAGES))
+            }
+            "trending_shows" -> {
+                val r = list("trending/tv/week", mapOf("language" to lang, "page" to pageStr))
+                val items = TmdbMappers.items(r.results.filter { !it.adult && isReleased(it.firstAirDate, today) }, l, TitleKind.TV)
+                CatalogRowPage(items, page < minOf(r.totalPages, MAX_ROW_PAGES))
+            }
+            else -> CatalogRowPage(emptyList(), hasMore = false)
+        }
     }
 
     private fun isReleased(date: String?, today: String): Boolean = date != null && date.length == 10 && date <= today
@@ -134,20 +180,21 @@ class CatalogRepository @Inject constructor(
                                 ids.isNotEmpty() -> ServiceCatalogStatus.UNAVAILABLE
                                 else -> ServiceCatalogStatus.NO_TITLES
                             }
-                            return@part ServiceCatalogPage(items, status)
+                            return@part ServiceCatalogPage(items, status, hasMore = items.isNotEmpty() && page < MAX_ROW_PAGES)
                         }
                         val directory = directories.getValue(library.region).getValue(kind).await()
                         val ids = homeProviderIds(library.service, directory)
-                        val items = if (ids.isEmpty()) emptyList() else fetch {
+                        val result = if (ids.isEmpty()) null else fetch {
                             serviceCatalog(library.region, kind, ids, settings, page)
                         }
+                        val items = result?.items
                         val status = when {
                             !items.isNullOrEmpty() -> null
                             items == null || ids.isEmpty() && directory == null -> ServiceCatalogStatus.UNAVAILABLE
                             ids.isEmpty() -> ServiceCatalogStatus.NO_PROVIDER
                             else -> ServiceCatalogStatus.NO_TITLES
                         }
-                        ServiceCatalogPage(items.orEmpty(), status)
+                        ServiceCatalogPage(items.orEmpty(), status, hasMore = result?.hasMore == true)
                     }
                 }.awaitAll()
                 val items = TmdbMappers.interleave(movies.items, shows.items)
@@ -157,10 +204,17 @@ class CatalogRepository @Inject constructor(
                     ServiceCatalogStatus.NO_TITLES in listOf(movies.status, shows.status) -> ServiceCatalogStatus.NO_TITLES
                     else -> ServiceCatalogStatus.NO_PROVIDER
                 }
-                library to ServiceCatalogPage(items, status)
+                library to ServiceCatalogPage(items, status, hasMore = movies.hasMore || shows.hasMore)
             }
         }.awaitAll().toMap()
     }
+
+    /** Încarcă pagina următoare pentru un serviciu de streaming din Acasă (infinite scroll). */
+    suspend fun streamingCatalogPage(
+        library: ServiceLibrary,
+        settings: CatalogSettings,
+        page: Int,
+    ): ServiceCatalogPage = streamingCatalogs(listOf(library), settings, page).getValue(library)
 
     private suspend fun serviceDirectory(region: String, kind: TitleKind): List<ProviderInfo> =
         tmdb.get(
@@ -174,7 +228,7 @@ class CatalogRepository @Inject constructor(
         ids: Set<Int>,
         settings: CatalogSettings,
         page: Int,
-    ): List<CatalogItem> {
+    ): CatalogRowPage {
         val params = mapOf(
             "language" to settings.apiLanguage,
             "watch_region" to region,
@@ -183,7 +237,9 @@ class CatalogRepository @Inject constructor(
             "sort_by" to "popularity.desc",
             "page" to page.takeIf { it > 1 }?.toString(),
         )
-        return TmdbMappers.items(list("discover/${kind.path}", params).results, settings.language, kind)
+        val r = list("discover/${kind.path}", params)
+        val items = TmdbMappers.items(r.results, settings.language, kind)
+        return CatalogRowPage(items, page < minOf(r.totalPages, MAX_ROW_PAGES))
     }
 
     /**
@@ -368,7 +424,7 @@ class CatalogRepository @Inject constructor(
             episodeCount = dto.numberOfEpisodes,
             status = dto.status,
             voteCount = dto.voteCount,
-            cast = credits?.cast.orEmpty().sortedBy { it.order }.take(20)
+            cast = credits?.cast.orEmpty().sortedBy { it.order }.take(60)
                 .map { PersonSummary(it.id, it.name, TmdbImages.profile(it.profilePath), it.character) },
             crew = crew,
             studios = studios,
@@ -382,7 +438,14 @@ class CatalogRepository @Inject constructor(
             },
             logoUrl = TmdbImages.titleLogo(TmdbMappers.logoPath(dto.images?.logos.orEmpty(), settings.logoLanguage)),
             lastAiredEpisode = dto.lastEpisodeToAir?.let { EpisodeAir(it.seasonNumber, it.episodeNumber, it.name, it.airDate) },
+            recommendationsHasMore = (dto.recommendations?.page ?: 1) < minOf(dto.recommendations?.totalPages ?: 1, 20),
         )
+    }
+
+    /** Încarcă pagina următoare de recomandări pentru pagina Detalii (infinite scroll). */
+    suspend fun recommendations(kind: TitleKind, id: Long, settings: CatalogSettings, page: Int): CatalogRowPage {
+        val r = list("${kind.path}/$id/recommendations", mapOf("language" to settings.apiLanguage, "page" to page.toString()))
+        return CatalogRowPage(TmdbMappers.items(r.results, settings.language, kind), page < minOf(r.totalPages, 20))
     }
 
     private fun logoLanguages(settings: CatalogSettings) = "${settings.logoLanguage},en,null"
@@ -512,14 +575,34 @@ class CatalogRepository @Inject constructor(
             list("discover/tv", base + ((if (kind == StudioKind.NETWORK) "with_networks" else "with_companies") to id.toString()))
         }
         val dto = info.await()
+        val moviePage = movies?.await()
+        val showPage = shows.await()
         StudioDetails(
             ref = StudioRef(dto.id, kind, dto.name, TmdbImages.url("w300", dto.logoPath)),
             description = dto.description?.takeIf { it.isNotBlank() },
             headquarters = dto.headquarters?.takeIf { it.isNotBlank() },
             country = dto.originCountry?.takeIf { it.isNotBlank() },
-            movies = movies?.await()?.results?.let { TmdbMappers.items(it, settings.language, TitleKind.MOVIE) }.orEmpty(),
-            shows = TmdbMappers.items(shows.await().results, settings.language, TitleKind.TV),
+            movies = moviePage?.results?.let { TmdbMappers.items(it, settings.language, TitleKind.MOVIE) }.orEmpty(),
+            shows = TmdbMappers.items(showPage.results, settings.language, TitleKind.TV),
+            moviesHasMore = moviePage != null && moviePage.page < minOf(moviePage.totalPages, MAX_ROW_PAGES),
+            showsHasMore = showPage.page < minOf(showPage.totalPages, MAX_ROW_PAGES),
         )
+    }
+
+    /** Încarcă pagina următoare de filme sau seriale ale unui studio / rețea TV (infinite scroll). */
+    suspend fun studioPage(
+        kind: StudioKind,
+        id: Long,
+        titleKind: TitleKind,
+        settings: CatalogSettings,
+        page: Int,
+    ): CatalogRowPage {
+        val filterParam = if (titleKind == TitleKind.TV && kind == StudioKind.NETWORK) "with_networks" else "with_companies"
+        val r = list(
+            "discover/${titleKind.path}",
+            mapOf("language" to settings.apiLanguage, "sort_by" to "popularity.desc", filterParam to id.toString(), "page" to page.toString()),
+        )
+        return CatalogRowPage(TmdbMappers.items(r.results, settings.language, titleKind), page < minOf(r.totalPages, MAX_ROW_PAGES))
     }
 
     // ---------- Căutare ----------
@@ -632,6 +715,10 @@ class CatalogRepository @Inject constructor(
     }
 
     suspend fun clearCache() = tmdb.clearCache()
+
+    private companion object {
+        const val MAX_ROW_PAGES = 50
+    }
 
 }
 

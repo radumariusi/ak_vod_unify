@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.flow.update
 import ro.ak.vodunify.core.tracking.HiddenTitles
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -59,11 +60,16 @@ data class LibraryUiState(
     val layout: LibraryLayout = LibraryLayout.ROWS,
     /** La aspectul pe rânduri: câte un rând pe categorie și tip. */
     val rows: List<LibraryRow> = emptyList(),
+    val hasMore: Boolean = false,
 )
 
 /** Un rând din Lista mea (aspectul pe rânduri). */
 @kotlinx.serialization.Serializable
-data class LibraryRow(val title: String, val items: List<LibraryItem>) {
+data class LibraryRow(
+    val title: String,
+    val items: List<LibraryItem>,
+    val hasMore: Boolean = false,
+) {
     val key: String get() = title.substringBefore(" (")
 }
 
@@ -78,6 +84,8 @@ class LibraryViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val filter = MutableStateFlow(LibraryFilter())
+    private val rowLimits = MutableStateFlow<Map<String, Int>>(emptyMap())
+    private val gridLimit = MutableStateFlow(GRID_ITEMS)
     private val names = tracking.trackers.associate { it.id to it.displayName } +
         ro.ak.vodunify.core.imports.ImportSources.labels +
         (ro.ak.vodunify.core.publish.LOCAL_SOURCE to LOCAL_LABEL)
@@ -98,28 +106,50 @@ class LibraryViewModel @Inject constructor(
         combine(filter, UiPrefs.libraryLayout, tracking.hiddenTitles) { f, l, h -> Triple(f, l, h) },
         if (ExternalTrackers.ENABLED) tracking.anyConnected else flowOf(true),
         settingsAndRefresh,
-    ) { view, flh, connected, settings -> Input(view.library, view.series, flh.first, connected, settings, flh.second, flh.third) }
-        .debounce { if (computed) 350L else 0L }
+        combine(rowLimits, gridLimit) { r, g -> r to g },
+    ) { view, flh, connected, settings, limits ->
+        Input(view.library, view.series, flh.first, connected, settings, flh.second, flh.third, limits.first, limits.second)
+    }
+        .debounce { if (computed) 250L else 0L }
         .transformLatest { raw ->
             val initial = show(raw)
-            emit(initial)
-            if (!catalog.isConfigured) return@transformLatest
-            val shown = (initial.items + initial.rows.flatMap { it.items }).mapNotNull { item ->
-                item.tmdbId?.let { ArtKey(item.kind, it, raw.settings.apiLanguage) }
+            val missing = if (!catalog.isConfigured) emptyList() else {
+                val shown = (initial.items + initial.rows.flatMap { it.items }).mapNotNull { item ->
+                    item.tmdbId?.let { ArtKey(item.kind, it, raw.settings.apiLanguage) }
+                }
+                val series = raw.series.mapNotNull { (key, entry) ->
+                    entry.tmdbId?.takeUnless { HiddenTitles.isHidden(raw.hidden, key, entry.lastAt) }
+                        ?.let { ArtKey(TitleKind.TV, it, raw.settings.apiLanguage) }
+                }
+                (shown + series).distinct().filterNot { artCache[it]?.isFresh() == true }
             }
-            val series = raw.series.mapNotNull { (key, entry) ->
-                entry.tmdbId?.takeUnless { HiddenTitles.isHidden(raw.hidden, key, entry.lastAt) }
-                    ?.let { ArtKey(TitleKind.TV, it, raw.settings.apiLanguage) }
+            val holdingDiskSnapshot = !computed && snapshots.memory != null && missing.isNotEmpty()
+            if (!holdingDiskSnapshot) {
+                emit(initial)
             }
-            (shown + series).distinct().filterNot { artCache[it]?.isFresh() == true }.chunked(24).forEach { batch ->
-                val changed = coroutineScope { batch.map { key -> async { refreshArt(key, raw.settings) } }.awaitAll() }
-                if (changed.any { it }) emit(show(raw))
+            if (catalog.isConfigured && missing.isNotEmpty()) {
+                val head = missing.take(72)
+                val tail = missing.drop(72)
+                val headChanged = coroutineScope { head.map { key -> async { refreshArt(key, raw.settings) } }.awaitAll() }.any { it }
+                if (headChanged || holdingDiskSnapshot) emit(show(raw))
+                if (tail.isNotEmpty()) {
+                    var tailChanged = false
+                    tail.chunked(48).forEach { batch ->
+                        val changed = coroutineScope { batch.map { key -> async { refreshArt(key, raw.settings) } }.awaitAll() }.any { it }
+                        if (changed) tailChanged = true
+                    }
+                    if (tailChanged) emit(show(raw))
+                }
+            } else if (holdingDiskSnapshot) {
+                emit(initial)
             }
         }
         .distinctUntilChanged()
-        .onEach {
+        .onEach { state ->
             computed = true
-            if (it.filter == LibraryFilter()) snapshotsToSave.tryEmit(it)
+            if (state.filter == LibraryFilter() && rowLimits.value.isEmpty() && gridLimit.value == GRID_ITEMS) {
+                snapshotsToSave.tryEmit(state)
+            }
         }
         .flowOn(Dispatchers.Default)
 
@@ -154,21 +184,22 @@ class LibraryViewModel @Inject constructor(
         }
         val filtered = LibraryLogic.filter(input.entries, input.filter)
         val rows = if (input.layout == LibraryLayout.ROWS) {
-            // Câte un rând pe categorie și tip, ca în Acasă.
+            // Câte un rând pe categorie și tip, ca în Acasă, cu încărcare progresivă pe măsură ce derulezi.
             LibraryTab.visible.filter { it != LibraryTab.ALL }.flatMap { tab ->
                 val inTab = LibraryLogic.filter(input.entries, LibraryFilter(tab, null))
                 listOf(TitleKind.MOVIE to "Filme", TitleKind.TV to "Seriale").mapNotNull { (kind, label) ->
                     val part = inTab.filter { (it.ref.type == "MOVIE") == (kind == TitleKind.MOVIE) }
                     if (part.isEmpty() && tab != LibraryTab.WATCHLIST) null else {
                         val title = if (tab == LibraryTab.WATCHLIST) "${tab.label} $label" else "${tab.label} · $label"
-                        LibraryRow("$title (${part.size})", toItems(part.take(ROW_ITEMS), tab))
+                        val limit = input.rowLimits[title] ?: ROW_ITEMS
+                        LibraryRow("$title (${part.size})", toItems(part.take(limit), tab), hasMore = part.size > limit)
                     }
                 }
             }
         } else {
             emptyList()
         }
-        val items = if (input.layout == LibraryLayout.GRID) toItems(filtered.take(MAX_ITEMS), input.filter.tab) else emptyList()
+        val items = if (input.layout == LibraryLayout.GRID) toItems(filtered.take(input.gridLimit), input.filter.tab) else emptyList()
         val present = input.entries.flatMap { it.sources }.toSet()
         return LibraryUiState(
             loading = false,
@@ -185,6 +216,7 @@ class LibraryViewModel @Inject constructor(
             total = if (input.layout == LibraryLayout.ROWS) input.entries.size else filtered.size,
             layout = input.layout,
             rows = rows,
+            hasMore = input.layout == LibraryLayout.GRID && filtered.size > items.size,
         )
     }
 
@@ -204,14 +236,29 @@ class LibraryViewModel @Inject constructor(
         val settings: CatalogSettings,
         val layout: LibraryLayout,
         val hidden: Map<String, Long>,
+        val rowLimits: Map<String, Int>,
+        val gridLimit: Int,
     )
 
     fun selectTab(tab: LibraryTab) {
+        gridLimit.value = GRID_ITEMS
         filter.value = filter.value.copy(tab = tab)
     }
 
     fun selectSource(source: String?) {
+        gridLimit.value = GRID_ITEMS
         filter.value = filter.value.copy(source = source)
+    }
+
+    fun loadMoreRow(rowKey: String) {
+        rowLimits.update { map ->
+            val current = map[rowKey] ?: ROW_ITEMS
+            map + (rowKey to current + ROW_ITEMS)
+        }
+    }
+
+    fun loadMoreGrid() {
+        gridLimit.update { it + GRID_ITEMS }
     }
 
     val currentFilter: StateFlow<LibraryFilter> = filter.asStateFlow()
@@ -255,10 +302,10 @@ class LibraryViewModel @Inject constructor(
 
         const val LOCAL_LABEL = "AK Scrobbler"
 
-        /** Afișăm primele 300; restul se văd filtrând. */
-        const val MAX_ITEMS = 300
+        /** Câte titluri se încarcă inițial / pe pas în grilă (infinite scroll). */
+        const val GRID_ITEMS = 120
 
-        /** Câte titluri arată un rând (cele mai recente). */
+        /** Câte titluri se încarcă inițial / pe pas într-un rând (infinite scroll). */
         const val ROW_ITEMS = 60
     }
 }

@@ -36,11 +36,13 @@ import ro.ak.vodunify.core.catalog.PersonDetails
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.ErrorPanel
 import ro.ak.vodunify.ui.components.FocusCard
+import ro.ak.vodunify.ui.components.KeepFocusedContentVisible
 import ro.ak.vodunify.ui.components.LoadState
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.NetworkImage
 import ro.ak.vodunify.ui.components.PosterCard
 import ro.ak.vodunify.ui.components.layoutSpec
+import ro.ak.vodunify.ui.components.rowSpacing
 import java.time.LocalDate
 import java.time.Period
 
@@ -65,58 +67,61 @@ private fun PersonContent(person: PersonDetails) {
     val focus = remember { FocusRequester() }
     if (spec.isTv) LaunchedEffect(person.id) { runCatching { focus.requestFocus() } }
 
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(spec.posterWidth + 4.dp),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (spec.isTv) 18.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 18.dp else 12.dp),
-    ) {
-        item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                NetworkImage(
-                    person.profileUrl,
-                    person.name,
-                    Modifier.size(104.dp, 156.dp).clip(RoundedCornerShape(8.dp)),
-                    fallbackText = person.name,
-                )
-                Column(Modifier.widthIn(max = 820.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(person.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    personLines(person).forEach {
-                        Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (person.biography.isNotBlank()) {
-                        // Focusabil: pe TV biografia se deschide toată cu OK, pe telefon cu tap.
-                        FocusCard(
-                            onClick = { expanded = !expanded },
-                            focusScale = 1.01f,
-                            modifier = Modifier.focusRequester(focus),
-                        ) {
-                            Column(Modifier.padding(10.dp)) {
-                                Text(
-                                    person.biography,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = if (expanded) Int.MAX_VALUE else 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    if (expanded) "Mai puțin" else "Citește tot",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                )
+    KeepFocusedContentVisible(spec.isTv) {
+        LazyVerticalGrid(
+            columns = GridCells.FixedSize(spec.posterWidth),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+            verticalArrangement = Arrangement.spacedBy(rowSpacing()),
+        ) {
+            item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    NetworkImage(
+                        person.profileUrl,
+                        person.name,
+                        Modifier.size(104.dp, 156.dp).clip(RoundedCornerShape(10.dp)),
+                        fallbackText = person.name,
+                    )
+                    Column(Modifier.widthIn(max = 820.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(person.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        personLines(person).forEach {
+                            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (person.biography.isNotBlank()) {
+                            // Focusabil: pe TV biografia se deschide toată cu OK, pe telefon cu tap.
+                            FocusCard(
+                                onClick = { expanded = !expanded },
+                                focusScale = 1.01f,
+                                modifier = Modifier.focusRequester(focus),
+                            ) {
+                                Column(Modifier.padding(10.dp)) {
+                                    Text(
+                                        person.biography,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = if (expanded) Int.MAX_VALUE else 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        if (expanded) "Mai puțin" else "Citește tot",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                    )
+                                }
                             }
                         }
+                        Text(
+                            "Filme și seriale (${person.credits.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
                     }
-                    Text(
-                        "Filme și seriale (${person.credits.size})",
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
                 }
             }
+            items(person.credits, key = { it.mediaKey }) { item -> PosterCard(item, rowKey = "person") }
+            item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = false) }
         }
-        items(person.credits, key = { it.mediaKey }) { item -> PosterCard(item, rowKey = "person") }
-        item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = false) }
     }
 }
 

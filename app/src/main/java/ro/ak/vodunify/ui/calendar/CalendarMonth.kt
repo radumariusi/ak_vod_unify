@@ -155,6 +155,7 @@ internal fun MonthCalendar(
     val target = MonthFocus.fromKey(restoreKey ?: restored?.cardKey)
     val scope = rememberCoroutineScope()
     var moving by remember(from) { mutableStateOf<Job?>(null) }
+    var targetWeekIndex by remember(from) { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(target, from, rows) {
         val index = weeks.indexOfFirst { it.monday == monthMonday(target?.date ?: selectedDay) }
@@ -221,7 +222,32 @@ internal fun MonthCalendar(
                                 Key.DirectionDown -> 1
                                 else -> return@onPreviewKeyEvent false
                             }
-                            if (moving?.isActive == true) return@onPreviewKeyEvent true
+                            if (moving?.isActive == true) {
+                                val baseIndex = targetWeekIndex ?: weeks.indexOfFirst { it.monday == focus?.monday }
+                                if (baseIndex < 0) return@onPreviewKeyEvent true
+                                val nextIndex = baseIndex + step
+                                val week = weeks.getOrNull(nextIndex) ?: return@onPreviewKeyEvent (step > 0)
+                                val current = focus ?: return@onPreviewKeyEvent true
+                                val next = if (current.week) MonthFocus(week.monday, week = true)
+                                    else MonthFocus(week.day(current.date.dayOfWeek.value - 1))
+                                val requester = requesters.getValue(next.key)
+                                val start = monthWeekWindow(listState.firstVisibleItemIndex, nextIndex, rows, weeks.size)
+                                targetWeekIndex = nextIndex
+                                moving?.cancel()
+                                moving = scope.launch {
+                                    try {
+                                        if (animate) listState.animateScrollToItem(start) else listState.scrollToItem(start)
+                                        repeat(4) {
+                                            withFrameNanos { }
+                                            runCatching { requester.requestFocus() }
+                                            if (focus == next) return@launch
+                                        }
+                                    } finally {
+                                        if (targetWeekIndex == nextIndex) targetWeekIndex = null
+                                    }
+                                }
+                                return@onPreviewKeyEvent true
+                            }
                             val current = focus ?: return@onPreviewKeyEvent false
                             val nextIndex = weeks.indexOfFirst { it.monday == current.monday } + step
                             val week = weeks.getOrNull(nextIndex) ?: return@onPreviewKeyEvent (step > 0)
@@ -232,12 +258,17 @@ internal fun MonthCalendar(
                             if (start == listState.firstVisibleItemIndex) {
                                 requester.requestFocus()
                             } else {
+                                targetWeekIndex = nextIndex
                                 moving = scope.launch {
-                                    if (animate) listState.animateScrollToItem(start) else listState.scrollToItem(start)
-                                    repeat(4) {
-                                        withFrameNanos { }
-                                        runCatching { requester.requestFocus() }
-                                        if (focus == next) return@launch
+                                    try {
+                                        if (animate) listState.animateScrollToItem(start) else listState.scrollToItem(start)
+                                        repeat(4) {
+                                            withFrameNanos { }
+                                            runCatching { requester.requestFocus() }
+                                            if (focus == next) return@launch
+                                        }
+                                    } finally {
+                                        if (targetWeekIndex == nextIndex) targetWeekIndex = null
                                     }
                                 }
                             }

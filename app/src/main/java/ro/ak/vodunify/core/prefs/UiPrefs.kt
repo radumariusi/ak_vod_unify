@@ -23,9 +23,9 @@ enum class LibraryLayout(val label: String, val detail: String) {
 object UiPrefs {
     private var prefs: SharedPreferences? = null
 
-    private val _rowAnimation = MutableStateFlow(false)
+    private val _rowAnimation = MutableStateFlow(true)
 
-    /** Acasă pe TV: rândul cu focus urcă animat (true) sau apare pe loc (false, implicit). */
+    /** Acasă / Calendar / Lista mea pe TV: rândul cu focus urcă animat (true, implicit) sau apare pe loc (false). */
     val rowAnimation: StateFlow<Boolean> = _rowAnimation.asStateFlow()
 
     private val _libraryLayout = MutableStateFlow(LibraryLayout.ROWS)
@@ -41,7 +41,7 @@ object UiPrefs {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences("ui_settings", Context.MODE_PRIVATE)
         prefs = p
-        _rowAnimation.value = p.getBoolean("row_animation", false)
+        _rowAnimation.value = p.getBoolean("row_animation", true)
         _calendarMonthRows.value = p.getInt("calendar_month_rows", 3).coerceIn(2, 3)
         _libraryLayout.value = LibraryLayout.entries.firstOrNull { it.name == p.getString("library_layout", null) } ?: LibraryLayout.ROWS
         _posterBadges.value = PosterBadgeSettings(

@@ -100,6 +100,7 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshApps() }
     val personal by viewModel.personal.collectAsStateWithLifecycle()
     val sync by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val paging by viewModel.rowPaging.collectAsStateWithLifecycle()
     val personalRows = remember(personal, sync, viewModel) { personalHomeRows(personal, sync, viewModel::syncNow) }
     val catalog = (state as? LoadState.Data)?.value ?: EmptyCatalog
     val statusRow = when (val current = state) {
@@ -107,7 +108,7 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
         is LoadState.Failed -> HomeRow("home-error", true) { ErrorPanel(current.error, onRetry = viewModel::retry) }
         is LoadState.Data -> null
     }
-    HomeContent(catalog, personalRows, statusRow, viewModel, personalReady = personal.state != PersonalState.LOADING)
+    HomeContent(catalog, personalRows, statusRow, paging, viewModel, personalReady = personal.state != PersonalState.LOADING)
 }
 
 private val EmptyCatalog = HomeCatalog(emptyList(), emptyList())
@@ -117,6 +118,7 @@ private fun HomeContent(
     catalog: HomeCatalog,
     personalRows: List<HomeRow>,
     statusRow: HomeRow?,
+    paging: Map<String, HomeRowPaging>,
     viewModel: HomeViewModel,
     personalReady: Boolean,
 ) {
@@ -174,8 +176,9 @@ private fun HomeContent(
             val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
             val rows = remember(slot, listState, scope) { HomeRows(slot, listState, scope) }
             val allRows = personalRows + catalog.rows.map { row ->
+                val page = paging[row.id]
                 HomeRow(row.id, row.items.isNotEmpty() || row.serviceFallback != null) {
-                    CatalogHomeRow(row, viewModel::openService)
+                    CatalogHomeRow(row, page, viewModel::openService) { viewModel.loadMoreRow(row.id) }
                 }
             } + listOfNotNull(statusRow)
             val keys = allRows.map { row -> row.key.takeIf { row.focusable } }
@@ -227,7 +230,9 @@ private fun HomeContent(
                 item(key = "hero") { Hero(catalog.hero, viewModel, spec.heroHeight, Modifier.fillMaxWidth().height(spec.heroHeight)) }
             }
             items(personalRows, key = { it.key }) { it.content() }
-            items(catalog.rows, key = { it.id }) { row -> CatalogHomeRow(row, viewModel::openService) }
+            items(catalog.rows, key = { it.id }) { row ->
+                CatalogHomeRow(row, paging[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
+            }
             statusRow?.let { item(key = it.key) { it.content() } }
             item(key = "attribution") { HomeAttribution(catalog) }
         }
@@ -243,13 +248,25 @@ private fun HomeAttribution(catalog: HomeCatalog) {
 }
 
 @Composable
-private fun CatalogHomeRow(row: CatalogRow, openService: (String) -> Boolean) {
+private fun CatalogHomeRow(
+    row: CatalogRow,
+    paging: HomeRowPaging?,
+    openService: (String) -> Boolean,
+    onLoadMore: () -> Unit,
+) {
     val fallback = row.serviceFallback
     if (fallback == null) {
         val badge = row.service?.let {
             BadgeSpec.ConfirmedService(ServiceBadge(PosterBadge(it.packageName, it.label, it.id), it.market))
         }
-        TitleRow(row.title, row.items, badge = badge)
+        TitleRow(
+            row.title,
+            row.items,
+            badge = badge,
+            hasMore = paging?.hasMore == true,
+            loadingMore = paging?.loading == true,
+            onLoadMore = onLoadMore,
+        )
         return
     }
     val context = LocalContext.current
@@ -296,7 +313,13 @@ private fun Hero(
     val backdrop = LocalBackdrop.current
     var index by rememberSaveable { mutableIntStateOf(0) }
     val promoted = items.getOrNull(index.coerceIn(0, (items.size - 1).coerceAtLeast(0)))?.let { FocusedTitle.of(it) }
-    val shown = backdrop?.focused ?: promoted ?: return
+    var settledFocus by remember { mutableStateOf(backdrop?.focused) }
+    val rawFocus = backdrop?.focused
+    LaunchedEffect(rawFocus) {
+        if (settledFocus != null && rawFocus != null && settledFocus != rawFocus) delay(85)
+        settledFocus = rawFocus
+    }
+    val shown = settledFocus ?: promoted ?: return
 
     // Rotește titlurile promovate cât timp nu ai ales încă nimic cu focusul.
     LaunchedEffect(items.size, backdrop?.focused == null) {

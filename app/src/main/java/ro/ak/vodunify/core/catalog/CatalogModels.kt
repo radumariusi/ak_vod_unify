@@ -169,6 +169,7 @@ data class TitleDetails(
     /** Sigla titlului (TMDb logo); null = titlul se scrie cu text. */
     val logoUrl: String? = null,
     val lastAiredEpisode: EpisodeAir? = null,
+    val recommendationsHasMore: Boolean = false,
 )
 
 /** Biblioteca unui serviciu, independent de aplicațiile instalate. */
@@ -189,7 +190,16 @@ data class ServiceShelf(val service: StreamingService, val packageName: String, 
         )
 }
 
-data class ServiceCatalogPage(val items: List<CatalogItem>, val status: ServiceCatalogStatus? = null)
+data class ServiceCatalogPage(
+    val items: List<CatalogItem>,
+    val status: ServiceCatalogStatus? = null,
+    val hasMore: Boolean = false,
+)
+
+data class CatalogRowPage(
+    val items: List<CatalogItem>,
+    val hasMore: Boolean = false,
+)
 
 /** Lista furnizorilor pentru tipul de titlu și piața cerută are prioritate peste ID-urile de rezervă. */
 internal fun homeProviderIds(service: StreamingService, directory: List<ProviderInfo>?): Set<Int> =
@@ -219,6 +229,8 @@ data class StudioDetails(
     val country: String?,
     val movies: List<CatalogItem>,
     val shows: List<CatalogItem>,
+    val moviesHasMore: Boolean = false,
+    val showsHasMore: Boolean = false,
 )
 
 @Serializable

@@ -28,6 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ro.ak.vodunify.core.catalog.StudioDetails
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.ErrorPanel
+import ro.ak.vodunify.ui.components.KeepFocusedContentVisible
 import ro.ak.vodunify.ui.components.LoadState
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.NetworkImage
@@ -38,72 +39,98 @@ import ro.ak.vodunify.ui.components.layoutSpec
 @Composable
 fun StudioScreen(viewModel: StudioViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val movies by viewModel.moviesPaging.collectAsStateWithLifecycle()
+    val shows by viewModel.showsPaging.collectAsStateWithLifecycle()
     when (val s = state) {
         LoadState.Loading -> LoadingPanel(Modifier.fillMaxSize())
         is LoadState.Failed -> ErrorPanel(s.error, onRetry = viewModel::retry)
-        is LoadState.Data -> StudioContent(s.value)
+        is LoadState.Data -> StudioContent(s.value, movies, shows, viewModel::loadMoreMovies, viewModel::loadMoreShows)
     }
 }
 
 @Composable
-private fun StudioContent(studio: StudioDetails) {
+private fun StudioContent(
+    studio: StudioDetails,
+    moviesPaging: StudioViewModel.RowPaging,
+    showsPaging: StudioViewModel.RowPaging,
+    onLoadMoreMovies: () -> Unit,
+    onLoadMoreShows: () -> Unit,
+) {
     val spec = layoutSpec()
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item(key = "header") {
-            Row(
-                Modifier.padding(horizontal = spec.screenPadding),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (studio.ref.logoUrl != null) {
-                    Box(
-                        Modifier
-                            .size(200.dp, 100.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFFE6E8EC)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        NetworkImage(
-                            studio.ref.logoUrl,
-                            studio.ref.name,
-                            Modifier.fillMaxSize().padding(12.dp),
-                            contentScale = ContentScale.Fit,
-                            placeholderColor = Color.Transparent,
-                        )
+    KeepFocusedContentVisible(spec.isTv) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item(key = "header") {
+                Row(
+                    Modifier.padding(horizontal = spec.screenPadding),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (studio.ref.logoUrl != null) {
+                        Box(
+                            Modifier
+                                .size(200.dp, 100.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFE6E8EC)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            NetworkImage(
+                                studio.ref.logoUrl,
+                                studio.ref.name,
+                                Modifier.fillMaxSize().padding(12.dp),
+                                contentScale = ContentScale.Fit,
+                                placeholderColor = Color.Transparent,
+                            )
+                        }
                     }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(studio.ref.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        listOfNotNull(studio.ref.kind.label, studio.country, studio.headquarters).joinToString(" · "),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    studio.description?.let {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(studio.ref.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            it,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.widthIn(max = 900.dp),
-                            maxLines = 5,
+                            listOfNotNull(studio.ref.kind.label, studio.country, studio.headquarters).joinToString(" · "),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        studio.description?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.widthIn(max = 900.dp),
+                                maxLines = 5,
+                            )
+                        }
                     }
                 }
             }
-        }
-        item(key = "movies") { TitleRow("Filme", studio.movies) }
-        item(key = "shows") { TitleRow("Seriale", studio.shows) }
-        if (studio.movies.isEmpty() && studio.shows.isEmpty()) {
-            item(key = "empty") {
-                Text(
-                    "TMDb nu are titluri listate pentru ${studio.ref.name}.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = spec.screenPadding),
+            item(key = "movies") {
+                TitleRow(
+                    "Filme",
+                    moviesPaging.items.ifEmpty { studio.movies },
+                    hasMore = moviesPaging.hasMore,
+                    loadingMore = moviesPaging.loading,
+                    onLoadMore = onLoadMoreMovies,
                 )
             }
+            item(key = "shows") {
+                TitleRow(
+                    "Seriale",
+                    showsPaging.items.ifEmpty { studio.shows },
+                    hasMore = showsPaging.hasMore,
+                    loadingMore = showsPaging.loading,
+                    onLoadMore = onLoadMoreShows,
+                )
+            }
+            if (studio.movies.isEmpty() && studio.shows.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        "TMDb nu are titluri listate pentru ${studio.ref.name}.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = spec.screenPadding),
+                    )
+                }
+            }
+            item(key = "attribution") { AttributionNote(includeJustWatch = false) }
         }
-        item(key = "attribution") { AttributionNote(includeJustWatch = false) }
     }
 }

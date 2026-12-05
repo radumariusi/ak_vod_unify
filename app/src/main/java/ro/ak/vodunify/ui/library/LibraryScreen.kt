@@ -38,8 +38,13 @@ import ro.ak.vodunify.ui.components.HomeRowFocus
 import ro.ak.vodunify.ui.components.HomeRows
 import ro.ak.vodunify.ui.components.LocalHomeRows
 import ro.ak.vodunify.ui.components.KeepFocusedContentVisible
+import ro.ak.vodunify.ui.components.InfiniteGridEffect
+import ro.ak.vodunify.ui.components.InfiniteRowEffect
 import ro.ak.vodunify.ui.components.SectionTitle
+import ro.ak.vodunify.ui.components.peekRow
 import ro.ak.vodunify.ui.components.rowSpacing
+import ro.ak.vodunify.ui.components.tvHomeRowHeight
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -125,6 +130,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
         }
     }
     TabBackToStart { grid.scrollToItem(0) }
+    InfiniteGridEffect(grid, hasMore = state.hasMore, loading = state.loading, onLoadMore = viewModel::loadMoreGrid)
 
     KeepFocusedContentVisible(spec.isTv) {
         LazyVerticalGrid(
@@ -201,7 +207,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                     val started = state.items.filter { it.posterStage == PosterStage.IN_PROGRESS }
                     if (started.isNotEmpty()) {
                         item(key = "în-curs", span = { GridItemSpan(maxLineSpan) }) {
-                            Text("În curs", style = MaterialTheme.typography.titleMedium)
+                            Text("În curs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
                         items(started, key = { it.key }) { item -> LibraryCard(item) }
                     }
@@ -210,7 +216,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                         val part = saved.filter { it.kind == kind }
                         item(key = title, span = { GridItemSpan(maxLineSpan) }) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(title, style = MaterialTheme.typography.titleMedium)
+                                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 if (part.isEmpty()) EmptyWatchlist()
                             }
                         }
@@ -219,7 +225,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                     val watched = state.items.filter { it.posterStage == PosterStage.WATCHED }
                     if (watched.isNotEmpty()) {
                         item(key = "văzute", span = { GridItemSpan(maxLineSpan) }) {
-                            Text("Văzute", style = MaterialTheme.typography.titleMedium)
+                            Text("Văzute", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
                         items(watched, key = { it.key }) { item -> LibraryCard(item) }
                     }
@@ -245,7 +251,7 @@ private fun LibraryRows(state: LibraryUiState, status: SyncStatus, viewModel: Li
     TabBackToStart { list.scrollToItem(0) }
     val scope = rememberCoroutineScope()
     val header = ro.ak.vodunify.core.connector.ExternalTrackers.ENABLED
-    val rowHeight = spec.posterHeight + 60.dp
+    val rowHeight = tvHomeRowHeight(spec)
     val rows = remember(rowHeight, list, scope) { HomeRows(rowHeight, list, scope) }
     val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
     val keys = remember(state.rows, header) {
@@ -306,11 +312,18 @@ private fun LibraryRows(state: LibraryUiState, status: SyncStatus, viewModel: Li
                                     EmptyWatchlist(Modifier.padding(horizontal = spec.screenPadding, vertical = 8.dp))
                                 }
                             } else HomeRowFocus(row.key, index + if (header) 1 else 0) {
-                                Column {
+                                Column(if (spec.isTv) Modifier.peekRow() else Modifier) {
                                     SectionTitle(row.title)
                                     DefaultScroll {
+                                        val rowState = rememberRestoringRowState(row.key, row.items) { it.key }
+                                        InfiniteRowEffect(
+                                            rowState,
+                                            hasMore = row.hasMore,
+                                            loading = false,
+                                            onLoadMore = { viewModel.loadMoreRow(row.key) },
+                                        )
                                         LazyRow(
-                                            state = rememberRestoringRowState(row.key, row.items) { it.key },
+                                            state = rowState,
                                             contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
                                             horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                                         ) {
@@ -342,7 +355,6 @@ private fun LibraryCard(item: LibraryItem, rowKey: String = "library") {
         onClick = { item.tmdbId?.let { actions.openTitle(item.kind, it) } },
         modifier = Modifier.wrapContentSize().size(spec.posterWidth, spec.posterHeight),
         restoreKey = "$rowKey|${item.key}",
-        focusScale = 1f,
         // OK ținut apăsat: meniul titlului (scoate din Lista mea, văzut / nevăzut, Continuă vizionarea).
         onLongClick = {
             item.tmdbId?.let { id ->
@@ -366,10 +378,11 @@ private fun LibraryCard(item: LibraryItem, rowKey: String = "library") {
             PosterRatings(item.kind, item.tmdbId, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.tmdbId, Modifier.align(Alignment.TopEnd).padding(4.dp), stage = item.posterStage)
             // Jos, ca pe toate posterele: sigla aplicației și eticheta (episodul / progresul).
+            val hasBar = item.showsProgress && item.progress != null
             PlatformBadge(
                 item.kind,
                 item.tmdbId,
-                Modifier.align(Alignment.BottomStart).padding(start = 4.dp, end = 4.dp, bottom = 8.dp),
+                Modifier.align(Alignment.BottomStart).padding(start = 4.dp, end = 4.dp, bottom = if (hasBar) 8.dp else 4.dp),
                 stage = item.posterStage,
                 label = item.subtitle,
             )

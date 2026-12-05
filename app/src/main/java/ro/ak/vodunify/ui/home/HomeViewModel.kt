@@ -9,6 +9,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -67,6 +69,12 @@ import kotlinx.serialization.json.Json
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 
+data class HomeRowPaging(
+    val nextPage: Int,
+    val hasMore: Boolean = true,
+    val loading: Boolean = false,
+)
+
 /** Ecranul principal: rânduri personale (baza locală, AK Scrobbler) + rânduri din TMDb pentru piața și limba din Setări. */
 @HiltViewModel
 class HomeViewModel @Inject constructor(
@@ -86,6 +94,11 @@ class HomeViewModel @Inject constructor(
     private val reload = MutableStateFlow(0)
     private val installed = MutableStateFlow<Map<TargetApp, InstalledApp>?>(null)
     private var refreshInstalled: Job? = null
+    private val _rowPaging = MutableStateFlow<Map<String, HomeRowPaging>>(emptyMap())
+    val rowPaging: StateFlow<Map<String, HomeRowPaging>> = _rowPaging.asStateFlow()
+    @Volatile private var currentSettings = CatalogSettings()
+    @Volatile private var currentShelves = emptyMap<String, ServiceShelf>()
+    private var generation = 0L
 
     fun refreshApps() {
         refreshInstalled?.cancel()
@@ -389,6 +402,9 @@ class HomeViewModel @Inject constructor(
                 }
                 s to shelves
             }.collectLatest { (settings, shelves) ->
+                currentSettings = settings
+                currentShelves = shelves.associateBy { it.rowId }
+                val gen = ++generation
                 val previous = (_state.value as? LoadState.Data)?.value
                 val pending = (snapshots.memory?.catalog ?: previous ?: HomeCatalog(emptyList(), emptyList()))
                     .withInstalledServices(shelves, ServiceCatalogStatus.CHECKING)
@@ -400,17 +416,33 @@ class HomeViewModel @Inject constructor(
                 if (general.rows.isNotEmpty() || general.hero.isNotEmpty()) {
                     _state.value = LoadState.Data(general.copy(rows = general.rows + serviceRows))
                 }
+                val basePaging = if (result is LoadState.Data) {
+                    result.value.rows.associate { it.id to HomeRowPaging(nextPage = 3, hasMore = true) }
+                } else {
+                    emptyMap()
+                }
+                _rowPaging.value = basePaging
+
                 val services = withContext(Dispatchers.IO) {
                     loadCatching {
                         val catalogs = catalog.streamingCatalogs(shelves.map { it.library }, settings)
-                        shelves.map { shelf ->
+                        val rows = shelves.map { shelf ->
                             val page = catalogs.getValue(shelf.library)
                             shelf.row(page.items, page.status)
                         }
+                        rows to catalogs
                     }
                 }
+                val servicePaging = (services as? LoadState.Data)?.value?.second?.let { catalogs ->
+                    shelves.associate { shelf ->
+                        shelf.rowId to HomeRowPaging(nextPage = 2, hasMore = catalogs.getValue(shelf.library).hasMore)
+                    }
+                }.orEmpty()
+                if (gen == generation) {
+                    _rowPaging.value = basePaging + servicePaging
+                }
                 val visible = if (services is LoadState.Data) {
-                    mergeSavedCatalog(general.copy(rows = general.rows + services.value), pending)
+                    mergeSavedCatalog(general.copy(rows = general.rows + services.value.first), pending)
                 } else general.copy(rows = general.rows + serviceRows)
                 val complete = visible.withInstalledServices(shelves, ServiceCatalogStatus.UNAVAILABLE)
                 if (complete.rows.isNotEmpty() || complete.hero.isNotEmpty()) {
@@ -490,11 +522,77 @@ class HomeViewModel @Inject constructor(
         snapshots.savePersonal(rows)
     }
 
+    fun loadMoreRow(rowId: String) {
+        val pageState = _rowPaging.value[rowId] ?: return
+        if (!pageState.hasMore || pageState.loading) return
+        val gen = generation
+        val settings = currentSettings
+        val shelf = currentShelves[rowId]
+        _rowPaging.update { it + (rowId to pageState.copy(loading = true)) }
+        viewModelScope.launch {
+            try {
+                var next = pageState.nextPage
+                var hasMore = pageState.hasMore
+                val accumulated = mutableListOf<CatalogItem>()
+                val currentRowItems = (_state.value as? LoadState.Data)?.value?.rows
+                    ?.firstOrNull { it.id == rowId }?.items.orEmpty()
+                val seen = currentRowItems.mapTo(HashSet()) { it.mediaKey }
+                val filter = contentFilter.value
+                val isGeneral = !rowId.startsWith("service_")
+                var attempts = 0
+                while (hasMore && attempts < 3) {
+                    attempts++
+                    val loaded = withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (shelf != null) {
+                                val p = catalog.streamingCatalogPage(shelf.library, settings, next)
+                                p.items to p.hasMore
+                            } else {
+                                val p = catalog.homeRowPage(rowId, settings, next)
+                                p.items to p.hasMore
+                            }
+                        }.getOrNull()
+                    } ?: break
+                    next++
+                    hasMore = loaded.second
+                    val fresh = loaded.first.filter { item ->
+                        seen.add(item.mediaKey) && (!isGeneral || filter.allows(item.kind, item.title, item.origin, item.genreIds))
+                    }
+                    accumulated += fresh
+                    if (accumulated.size >= 8) break
+                }
+                if (gen != generation) return@launch
+                if (accumulated.isNotEmpty()) {
+                    _state.update { st ->
+                        val existing = (st as? LoadState.Data)?.value ?: return@update st
+                        val updatedRows = existing.rows.map { row ->
+                            if (row.id != rowId) row else {
+                                val keys = row.items.mapTo(HashSet()) { it.mediaKey }
+                                row.copy(items = row.items + accumulated.filter { keys.add(it.mediaKey) })
+                            }
+                        }
+                        LoadState.Data(existing.copy(rows = updatedRows))
+                    }
+                }
+                _rowPaging.update { map ->
+                    if (gen != generation) map else map + (rowId to HomeRowPaging(nextPage = next, hasMore = hasMore, loading = false))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _rowPaging.update { map ->
+                    val prev = map[rowId] ?: return@update map
+                    map + (rowId to prev.copy(loading = false))
+                }
+            }
+        }
+    }
+
     private companion object {
-        const val ROW_LIMIT = 30
+        const val ROW_LIMIT = 100
 
         /** Câte titluri din Lista mea verificăm pentru noutăți (cele mai recente întâi). */
-        const val FOLLOW_LIMIT = 120
+        const val FOLLOW_LIMIT = 200
         const val POPULAR_EPISODE_DAYS = 14L
 
         /** Titlurile populare apărute de curând („Noutăți”): filme din ultima lună, episoade din ultima săptămână. */
@@ -502,7 +600,7 @@ class HomeViewModel @Inject constructor(
         const val POPULAR_RECENT_EPISODE_DAYS = 7L
 
         /** Câte filme primesc lansările detaliate (cinema / streaming / digital). */
-        const val RELEASES_LIMIT = 80
+        const val RELEASES_LIMIT = 150
 
         const val RELEASE_REFRESH_DELAY_MS = 1_200L
         const val RELEASE_REFRESH_STAGGER_MS = 3_500L

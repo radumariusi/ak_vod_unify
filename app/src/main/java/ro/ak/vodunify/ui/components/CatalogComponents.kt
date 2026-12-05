@@ -225,19 +225,37 @@ val LocalPosterLongPress = staticCompositionLocalOf<(() -> Unit)?> { null }
 fun rowSpacing() = if (layoutSpec().isTv) 18.dp else 12.dp
 
 @Composable
-fun TitleRow(title: String, items: List<CatalogItem>, modifier: Modifier = Modifier, badge: BadgeSpec? = null) {
+fun TitleRow(
+    title: String,
+    items: List<CatalogItem>,
+    modifier: Modifier = Modifier,
+    badge: BadgeSpec? = null,
+    hasMore: Boolean = false,
+    loadingMore: Boolean = false,
+    onLoadMore: (() -> Unit)? = null,
+) {
     if (items.isEmpty()) return
     val spec = layoutSpec()
     Column(modifier.peekRow()) {
         SectionTitle(title)
         DefaultScroll {
             val state = rememberRestoringRowState(title, items) { it.mediaKey }
+            if (onLoadMore != null) {
+                InfiniteRowEffect(state, hasMore = hasMore, loading = loadingMore, onLoadMore = onLoadMore)
+            }
             LazyRow(
                 state = state,
                 contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
             ) {
                 items(items, key = { it.mediaKey }) { PosterCard(it, rowKey = title, badge = badge) }
+                if (loadingMore) {
+                    item(key = "${title}_more") {
+                        Box(Modifier.size(width = 48.dp, height = spec.posterHeight), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                        }
+                    }
+                }
             }
         }
     }
@@ -253,7 +271,7 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier) {
         FocusCard(
             onClick = { actions.openPerson(person.id) },
             modifier = Modifier.size(w, w * 1.5f),
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(10.dp),
             restoreKey = "person|${person.id}|${person.role}",
         ) {
             NetworkImage(person.profileUrl, person.name, Modifier.fillMaxSize(), fallbackText = initials(person.name))
@@ -290,7 +308,7 @@ fun PersonRow(title: String, people: List<PersonSummary>) {
         DefaultScroll {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
             ) {
                 items(people, key = { "${it.id}:${it.role}" }) { PersonCard(it) }
             }

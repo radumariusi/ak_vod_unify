@@ -16,7 +16,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.Episode
 import ro.ak.vodunify.core.catalog.mediaKey
@@ -33,6 +35,7 @@ import ro.ak.vodunify.core.catalog.Season
 import ro.ak.vodunify.core.catalog.TitleDetails
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.prefs.CatalogPreferences
+import ro.ak.vodunify.core.prefs.CatalogSettings
 import ro.ak.vodunify.core.playback.PlaybackPreferences
 import ro.ak.vodunify.core.playback.TargetApp
 import ro.ak.vodunify.core.playback.TargetResolver
@@ -63,15 +66,60 @@ class DetailsViewModel @Inject constructor(
 
     private val reload = MutableStateFlow(0)
     private val settings = prefs.settings
+    @Volatile private var currentSettings = CatalogSettings()
+
+    data class RecsPaging(
+        val items: List<CatalogItem> = emptyList(),
+        val nextPage: Int = 2,
+        val hasMore: Boolean = false,
+        val loading: Boolean = false,
+    )
+
+    private val _recsPaging = MutableStateFlow(RecsPaging())
+    val recsPaging: StateFlow<RecsPaging> = _recsPaging.asStateFlow()
 
     val state: StateFlow<LoadState<TitleDetails>> = combine(settings, reload) { s, _ -> s }
         .flatMapLatest { s ->
+            currentSettings = s
             flow {
                 emit(LoadState.Loading)
-                emit(loadCatching { catalog.details(kind, id, s) })
+                val loaded = loadCatching { catalog.details(kind, id, s) }
+                if (loaded is LoadState.Data) {
+                    _recsPaging.value = RecsPaging(
+                        items = loaded.value.recommendations,
+                        nextPage = 2,
+                        hasMore = loaded.value.recommendationsHasMore,
+                    )
+                }
+                emit(loaded)
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LoadState.Loading)
+
+    fun loadMoreRecommendations() {
+        val current = _recsPaging.value
+        if (!current.hasMore || current.loading) return
+        _recsPaging.update { it.copy(loading = true) }
+        val s = currentSettings
+        viewModelScope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) { catalog.recommendations(kind, id, s, current.nextPage) }
+                _recsPaging.update { prev ->
+                    val seen = prev.items.mapTo(HashSet()) { it.mediaKey }
+                    prev.copy(
+                        items = prev.items + page.items.filter { seen.add(it.mediaKey) },
+                        nextPage = prev.nextPage + 1,
+                        hasMore = page.hasMore,
+                        loading = false,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _recsPaging.update { it.copy(loading = false) }
+            }
+        }
+    }
 
     /** Aplicațiile instalate (citite la deschiderea fișei și la revenirea în aplicație). */
     private val installed = MutableStateFlow<Set<TargetApp>?>(null)
