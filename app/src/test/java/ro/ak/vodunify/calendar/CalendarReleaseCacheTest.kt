@@ -25,18 +25,23 @@ class CalendarReleaseCacheTest {
         override suspend fun put(entry: TmdbCacheEntity) { rows[entry.key] = entry }
         override suspend fun putAll(entries: List<TmdbCacheEntity>) { entries.forEach { put(it) } }
         override suspend fun prune(olderThan: Long) { rows.values.removeAll { it.fetchedAt < olderThan } }
+        override suspend fun deleteStalePrefix(prefix: String, keepPrefix: String) {
+            rows.keys.removeAll { it.startsWith(prefix) && !it.startsWith(keepPrefix) }
+        }
         override suspend fun clear() { rows.clear() }
+        fun keys(): Set<String> = rows.keys.toSet()
     }
 
     private val dao = TestCacheDao()
     private var time = 10_000L
     private val day = LocalDate.of(2026, 11, 24)
 
-    private fun cache() = CalendarReleaseCache(
+    private fun cache(prefix: String = "calendar:v1:episodes:") = CalendarReleaseCache(
         dao, Releases.serializer(),
         slice = { result, date -> result.copy(titles = result.titles.filter { it.startsWith("$date ") }) },
         merge = { values, _ -> Releases(values.flatMap { it.titles }.distinct(), values.all { it.complete }) },
         complete = Releases::complete,
+        cachePrefix = prefix,
         now = { time },
     )
 
@@ -96,5 +101,19 @@ class CalendarReleaseCacheTest {
         time += TimeUnit.MINUTES.toMillis(16)
         assertFalse(cache.read("episodes", today).fresh)
         assertTrue(cache.load("episodes", today) { _, _ -> Releases(emptyList()) }.titles.isEmpty())
+    }
+
+    @Test fun stalePrefixEntriesAreRemovedWhenReleaseKeyChangesWithoutTouchingOtherKind() = runTest {
+        val episodes = cache("calendar:v1:episodes:")
+        val movies = cache("calendar:v1:movies:")
+        val today = CalendarPeriod(day, day)
+        episodes.load("hashA", today) { _, _ -> Releases(listOf("$day Show A")) }
+        movies.load("hashM", today) { _, _ -> Releases(listOf("$day Movie M")) }
+        episodes.load("hashB", today) { _, _ -> Releases(listOf("$day Show B")) }
+
+        val keys = dao.keys()
+        assertTrue(keys.none { it.startsWith("calendar:v1:episodes:hashA:") })
+        assertTrue(keys.any { it.startsWith("calendar:v1:episodes:hashB:") })
+        assertTrue(keys.any { it.startsWith("calendar:v1:movies:hashM:") })
     }
 }

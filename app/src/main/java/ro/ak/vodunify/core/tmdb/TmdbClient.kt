@@ -21,6 +21,7 @@ import ro.ak.vodunify.core.net.readResponse
 import ro.ak.vodunify.core.db.TmdbCacheDao
 import ro.ak.vodunify.core.db.TmdbCacheEntity
 import java.io.IOException
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -54,6 +55,11 @@ class TmdbClient @Inject constructor(
 
     private val inFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlight = ConcurrentHashMap<String, InFlightEntry>()
+    private val memCache = Collections.synchronizedMap(
+        object : LinkedHashMap<String, TmdbCacheEntity>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TmdbCacheEntity>?) = size > MEM_CACHE_LIMIT
+        },
+    )
 
     @VisibleForTesting
     internal fun overrideForTest(baseUrl: String, apiKey: String) {
@@ -81,7 +87,9 @@ class TmdbClient @Inject constructor(
             val clean = params.filterValues { !it.isNullOrBlank() }.mapValues { it.value!! }
             val key = cacheKey(path, clean)
             val now = System.currentTimeMillis()
-            val cached = cache.get(key)
+            val mem = memCache[key]
+            if (mem != null && now - mem.fetchedAt < ttlMillis) return@withContext mem.body
+            val cached = cache.get(key)?.also { memCache[key] = it }
             if (cached != null && now - cached.fetchedAt < ttlMillis) return@withContext cached.body
 
             val entry = synchronized(inFlight) {
@@ -96,11 +104,13 @@ class TmdbClient @Inject constructor(
                         try {
                             val fetchedAt = System.currentTimeMillis()
                             val body = fetchWithRetry(buildUrl(path, clean))
-                            cache.put(TmdbCacheEntity(key, body, fetchedAt))
+                            val cachedEntry = TmdbCacheEntity(key, body, fetchedAt)
+                            memCache[key] = cachedEntry
+                            cache.put(cachedEntry)
                             maybePrune(fetchedAt)
                             body
                         } catch (e: IOException) {
-                            cache.get(key)?.body ?: throw e
+                            memCache[key]?.body ?: cache.get(key)?.body ?: throw e
                         } finally {
                             synchronized(inFlight) { inFlight.remove(key, created) }
                         }
@@ -169,15 +179,19 @@ class TmdbClient @Inject constructor(
     private suspend fun maybePrune(now: Long) {
         if (now - lastPrune < TimeUnit.HOURS.toMillis(6)) return
         lastPrune = now
-        cache.prune(now - TimeUnit.DAYS.toMillis(30))
+        cache.prune(now - TimeUnit.DAYS.toMillis(14))
     }
 
-    suspend fun clearCache() = withContext(Dispatchers.IO) { cache.clear() }
+    suspend fun clearCache() = withContext(Dispatchers.IO) {
+        memCache.clear()
+        cache.clear()
+    }
 
     companion object {
         const val BASE_URL = "https://api.themoviedb.org/3/"
         val DEFAULT_TTL: Long = TimeUnit.HOURS.toMillis(6)
         val LONG_TTL: Long = TimeUnit.DAYS.toMillis(7)
+        private const val MEM_CACHE_LIMIT = 128
         private const val MAX_ATTEMPTS = 3
         private const val MIN_RETRY_MS = 250L
         private const val MAX_RETRY_MS = 5_000L

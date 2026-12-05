@@ -217,7 +217,10 @@ class ScrobbleRepository @Inject constructor(
             guesses.all { it is TitleGuess.Movie } && MatchRules.metadataDate(event.fields["date"]) != null
         val corrected = if (guesses.isNotEmpty()) correctionFor(event.pkg, ScrobbleRules.rawLabel(event.fields)) else null
         var match = when {
-            corrected != null -> ScrobbleMatch(corrected, null)
+            corrected != null -> corrected.let { c ->
+                if (c.runtimeMs != null || reportedDuration != null) c
+                else ScrobbleMatch(c.media, matcher.runtimeFor(c.media))
+            }
             !matcher.isConfigured || guesses.isEmpty() -> null
             peacockEpisodeName -> {
                 val name = (guesses.first() as TitleGuess.Movie).title
@@ -283,11 +286,15 @@ class ScrobbleRepository @Inject constructor(
         val season: Int? = null,
         val episode: Int? = null,
         val episodeTitle: String? = null,
+        val runtimeMs: Long? = null,
     ) {
-        fun media() = MediaRef(
-            MediaType.entries.firstOrNull { it.name == type } ?: MediaType.MOVIE,
-            ro.ak.vodunify.core.connector.ExternalIds(tmdb = tmdb, imdb = imdb),
-            title, year, season, episode, episodeTitle,
+        fun toMatch() = ScrobbleMatch(
+            MediaRef(
+                MediaType.entries.firstOrNull { it.name == type } ?: MediaType.MOVIE,
+                ro.ak.vodunify.core.connector.ExternalIds(tmdb = tmdb, imdb = imdb),
+                title, year, season, episode, episodeTitle,
+            ),
+            runtimeMs,
         )
     }
 
@@ -299,7 +306,7 @@ class ScrobbleRepository @Inject constructor(
         prefs.getString(KEY_CORRECTIONS, null)?.let { json.decodeFromString(correctionSerializer, it) }
     }.getOrNull().orEmpty()
 
-    private fun correctionFor(pkg: String, raw: String): MediaRef? = readCorrections()[correctionKey(pkg, raw)]?.media()
+    private fun correctionFor(pkg: String, raw: String): ScrobbleMatch? = readCorrections()[correctionKey(pkg, raw)]?.toMatch()
 
     /** Ce a citit AK Scrobbler (aplicația + textul) pentru ultima vizionare potrivită la [titleKey]. */
     fun lastRawFor(titleKey: String): Pair<String, String>? {
@@ -310,9 +317,12 @@ class ScrobbleRepository @Inject constructor(
     }
 
     /** De acum, același text din aceeași aplicație înseamnă [media] (alegerea ta, nu ghicitul automat). */
-    fun rememberCorrection(pkg: String, raw: String, media: MediaRef) {
+    fun rememberCorrection(pkg: String, raw: String, media: MediaRef, runtimeMs: Long? = null) {
         val map = readCorrections().toMutableMap()
-        map[correctionKey(pkg, raw)] = Correction(media.type.name, media.ids.tmdb, media.ids.imdb, media.title, media.year, media.season, media.episode, media.episodeTitle)
+        map[correctionKey(pkg, raw)] = Correction(
+            media.type.name, media.ids.tmdb, media.ids.imdb, media.title, media.year,
+            media.season, media.episode, media.episodeTitle, runtimeMs,
+        )
         prefs.edit().putString(KEY_CORRECTIONS, json.encodeToString(correctionSerializer, map)).apply()
         ro.ak.vodunify.core.diagnostics.AppDiagLog.add("Titlu corectat de tine: „$raw” ($pkg) → ${media.title}" +
             (if (media.type == MediaType.EPISODE) " S${media.season}E${media.episode}" else media.year?.let { " ($it)" } ?: ""))

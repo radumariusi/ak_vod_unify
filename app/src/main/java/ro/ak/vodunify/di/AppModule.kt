@@ -10,6 +10,8 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.serialization.json.Json
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import ro.ak.vodunify.core.db.DiskTmdbCacheDao
+import ro.ak.vodunify.core.db.TmdbCacheDao
 import ro.ak.vodunify.core.db.VodDatabase
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
@@ -45,6 +47,9 @@ object AppModule {
     @Provides fun mediaDao(db: VodDatabase) = db.mediaDao()
     @Provides fun trackingDao(db: VodDatabase) = db.trackingDao()
     @Provides fun publishDao(db: VodDatabase) = db.publishDao()
-    @Provides fun tmdbCacheDao(db: VodDatabase) = db.tmdbCacheDao()
     @Provides fun availabilityDao(db: VodDatabase) = db.availabilityDao()
+
+    @Provides
+    @Singleton
+    fun tmdbCacheDao(@ApplicationContext context: Context): TmdbCacheDao = DiskTmdbCacheDao(context)
 }

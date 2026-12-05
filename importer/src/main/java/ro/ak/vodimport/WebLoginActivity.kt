@@ -59,6 +59,7 @@ abstract class WebLoginActivity : ComponentActivity() {
             setTextColor(AkWidgets.muted)
         }.also(header::addView)
         root.addView(header)
+        WebViewCleanup.markWebViewActive()
         web = WebView(this)
         root.addView(web, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         root.keepClearOfSystemBars()
@@ -217,7 +218,10 @@ abstract class WebLoginActivity : ComponentActivity() {
 
     override fun onDestroy() {
         cancelImport()
-        if (::web.isInitialized) web.destroy()
+        if (::web.isInitialized) {
+            WebViewCleanup.flushAndClearCache(web)
+            web.destroy()
+        }
         super.onDestroy()
     }
 

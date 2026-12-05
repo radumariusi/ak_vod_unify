@@ -26,7 +26,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -244,8 +246,9 @@ class PosterBadgeLookup(
     val load: suspend (PosterBadgeRequest) -> List<PosterBadge>,
 )
 
+private val EmptyPosterActivityState: State<Map<String, PosterActivity>> = mutableStateOf(emptyMap())
 val LocalPosterBadge = staticCompositionLocalOf<PosterBadgeLookup?> { null }
-val LocalPosterActivity = compositionLocalOf<Map<String, PosterActivity>> { emptyMap() }
+val LocalPosterActivity = staticCompositionLocalOf<State<Map<String, PosterActivity>>> { EmptyPosterActivityState }
 val LocalPosterEpisodeTotal = staticCompositionLocalOf<TitleLookup<Int>?> { null }
 
 /** O informație despre titlu: ce se știe deja din primul cadru, restul în fundal. */
@@ -268,11 +271,17 @@ fun PosterViewingStatus(
     stage: PosterStage? = null,
     episodeCount: Int? = null,
 ) {
-    val activity = if (stage == null && id != null) LocalPosterActivity.current[mediaKey(kind, id)] else null
-    val total = if (kind == TitleKind.TV && activity?.watchedEpisodes != null && !activity.hasActiveResume) {
+    val activityState = LocalPosterActivity.current
+    val activity by remember(kind, id, stage, activityState) {
+        derivedStateOf {
+            if (stage == null && id != null) activityState.value[mediaKey(kind, id)] else null
+        }
+    }
+    val currentActivity = activity
+    val total = if (kind == TitleKind.TV && currentActivity?.watchedEpisodes != null && !currentActivity.hasActiveResume) {
         rememberTitleLookup(LocalPosterEpisodeTotal.current, kind, id, refresh = true) ?: episodeCount
     } else null
-    val resolved = PosterBadgeRequest(kind, id, stage, activity).resolvedStage(total)
+    val resolved = PosterBadgeRequest(kind, id, stage, currentActivity).resolvedStage(total)
     when {
         resolved == PosterStage.WATCHED -> ViewingStatusBadge(watched = true, modifier)
         resolved == PosterStage.IN_PROGRESS -> ViewingStatusBadge(watched = false, modifier)
@@ -319,10 +328,14 @@ fun PlatformBadge(
     confirmedService: ServiceBadge? = null,
 ) {
     val lookup = LocalPosterBadge.current
-    val activity = id?.let { LocalPosterActivity.current[mediaKey(kind, it)] }
+    val activityState = LocalPosterActivity.current
+    val activity by remember(kind, id, activityState) {
+        derivedStateOf { id?.let { activityState.value[mediaKey(kind, it)] } }
+    }
     val request = PosterBadgeRequest(kind, id, stage, activity, confirmedService)
-    var badges by remember(lookup, request) { mutableStateOf(lookup?.peek?.invoke(request).orEmpty()) }
-    if (lookup != null) LaunchedEffect(lookup, request) { badges = lookup.load(request) }
+    val initial = remember(lookup, request) { lookup?.peek?.invoke(request) }
+    var badges by remember(lookup, request) { mutableStateOf(initial.orEmpty()) }
+    if (initial == null && lookup != null) LaunchedEffect(lookup, request) { badges = lookup.load(request) }
     if (badges.isEmpty() && label.isNullOrBlank()) return
     FlowRow(
         modifier,

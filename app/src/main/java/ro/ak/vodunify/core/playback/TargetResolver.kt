@@ -32,9 +32,49 @@ class TargetResolver @Inject constructor(@ApplicationContext private val context
     private val pm: PackageManager get() = context.packageManager
     private val isTv: Boolean by lazy { DeviceInfo.isTv(context) }
 
-    /** Aplicațiile cunoscute instalate acum. Rapid (doar interogări locale); apelează din nou la revenire. */
+    private data class CachedInstalled(
+        val at: Long,
+        val registryVersion: Int,
+        val includeServicesWithoutLauncher: Boolean,
+        val apps: Map<TargetApp, InstalledApp>,
+    )
+
+    private data class CachedLaunchables(val at: Long, val items: List<Pair<String, String>>)
+
+    private val cacheLock = Any()
+    @Volatile private var cachedInstalled0: CachedInstalled? = null
+    @Volatile private var cachedInstalledAll: CachedInstalled? = null
+    @Volatile private var cachedLaunchables: CachedLaunchables? = null
+
+    fun invalidateCache() {
+        cachedInstalled0 = null
+        cachedInstalledAll = null
+        cachedLaunchables = null
+    }
+
+    /** Aplicațiile cunoscute instalate acum. Cu cache scurt ca pornirea și cardurile să nu repete IPC-ul. */
     fun installedApps(includeServicesWithoutLauncher: Boolean = false): Map<TargetApp, InstalledApp> {
         AppRegistry.init(context)
+        val regVer = AppRegistry.version.value
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = if (includeServicesWithoutLauncher) cachedInstalledAll else cachedInstalled0
+        if (cached != null && cached.registryVersion == regVer && now - cached.at < CACHE_TTL_MS) {
+            return cached.apps
+        }
+        synchronized(cacheLock) {
+            val again = if (includeServicesWithoutLauncher) cachedInstalledAll else cachedInstalled0
+            val t = android.os.SystemClock.elapsedRealtime()
+            if (again != null && again.registryVersion == regVer && t - again.at < CACHE_TTL_MS) {
+                return again.apps
+            }
+            val apps = computeInstalledApps(includeServicesWithoutLauncher)
+            val entry = CachedInstalled(t, regVer, includeServicesWithoutLauncher, apps)
+            if (includeServicesWithoutLauncher) cachedInstalledAll = entry else cachedInstalled0 = entry
+            return apps
+        }
+    }
+
+    private fun computeInstalledApps(includeServicesWithoutLauncher: Boolean): Map<TargetApp, InstalledApp> {
         val launchables by lazy { launcherActivities().filter { it.first != context.packageName } }
         fun officialPackageExists(app: TargetApp, pkg: String): Boolean =
             includeServicesWithoutLauncher && app.role == AppRole.OFFICIAL && runCatching { pm.getApplicationInfo(pkg, 0).enabled }.getOrDefault(false)
@@ -185,11 +225,15 @@ class TargetResolver @Inject constructor(@ApplicationContext private val context
     }.getOrDefault(emptyList())
 
     /** (pachet, nume) pentru toate aplicațiile din launcher (telefon + TV). */
-    private fun launcherActivities(): List<Pair<String, String>> =
-        listOf(Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_LEANBACK_LAUNCHER)
+    private fun launcherActivities(): List<Pair<String, String>> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        cachedLaunchables?.takeIf { now - it.at < CACHE_TTL_MS }?.let { return it.items }
+        return listOf(Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_LEANBACK_LAUNCHER)
             .flatMap { cat -> query(Intent(Intent.ACTION_MAIN).addCategory(cat)) }
             .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
             .distinctBy { it.first }
+            .also { cachedLaunchables = CachedLaunchables(now, it) }
+    }
 
     private fun labelOf(pkg: String): String? = runCatching {
         pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
@@ -203,5 +247,7 @@ class TargetResolver @Inject constructor(@ApplicationContext private val context
             "com.amazon.amazonvideo", "com.amazon.avod", "com.amazon.firebat", "com.netflix.", "com.disney.",
             "com.wbd.", "com.hbo.", "com.skyshowtime.",
         )
+
+        private const val CACHE_TTL_MS = 15_000L
     }
 }

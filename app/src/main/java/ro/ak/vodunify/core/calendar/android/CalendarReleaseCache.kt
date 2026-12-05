@@ -33,6 +33,7 @@ internal class CalendarReleaseCache<T>(
     private val slice: (T, LocalDate) -> T,
     private val merge: (List<T>, summary: T?) -> T,
     private val complete: (T) -> Boolean,
+    private val cachePrefix: String = "calendar:v1:",
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     @Serializable
@@ -102,7 +103,7 @@ internal class CalendarReleaseCache<T>(
 
     private suspend fun readDays(key: String, period: CalendarPeriod): Map<LocalDate, SavedDay<T>> =
         withContext(Dispatchers.Default) {
-            val prefix = "calendar:v1:$key:"
+            val prefix = "$cachePrefix$key:"
             val rows = try {
                 dao.window("$prefix${period.from}", "$prefix${period.to}")
             } catch (e: CancellationException) {
@@ -122,9 +123,11 @@ internal class CalendarReleaseCache<T>(
     private suspend fun writeDays(key: String, days: Map<LocalDate, SavedDay<T>>) {
         try {
             withContext(Dispatchers.Default) {
+                val keepPrefix = "$cachePrefix$key:"
                 dao.putAll(days.map { (date, saved) ->
-                    TmdbCacheEntity("calendar:v1:$key:$date", json.encodeToString(rowSerializer, saved.day), saved.fetchedAt)
+                    TmdbCacheEntity("$keepPrefix$date", json.encodeToString(rowSerializer, saved.day), saved.fetchedAt)
                 })
+                dao.deleteStalePrefix(cachePrefix, keepPrefix)
             }
         } catch (e: CancellationException) {
             throw e

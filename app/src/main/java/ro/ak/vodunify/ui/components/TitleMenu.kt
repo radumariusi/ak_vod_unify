@@ -86,7 +86,7 @@ class TitleMenuViewModel @Inject constructor(
         _fix.value = null
         viewModelScope.launch {
             _message.value = try {
-                correction.apply(ref(f.item), f.resume, f.watched, option.media)
+                correction.apply(ref(f.item), f.resume, f.watched, option.media, option.runtimeMs)
                 "Corectat: ${option.label}"
             } catch (e: CancellationException) {
                 throw e

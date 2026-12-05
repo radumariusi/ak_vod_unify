@@ -27,15 +27,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -122,7 +119,7 @@ private val LogoText = TextStyle(
 /** Sigla pătrată TMDb: pătrat bleumarin cu „TM / DB” în degradeul verde → albastru TMDb. */
 @Composable
 fun TmdbSquareLogo(modifier: Modifier = Modifier) {
-    val gradient = Brush.horizontalGradient(listOf(Color(0xFF90CEA1), Color(0xFF01B4E4)))
+    val gradient = remember { Brush.horizontalGradient(listOf(Color(0xFF90CEA1), Color(0xFF01B4E4))) }
     Box(
         modifier
             .size(BadgeHeight)
@@ -130,17 +127,9 @@ fun TmdbSquareLogo(modifier: Modifier = Modifier) {
             .semantics { contentDescription = "TMDb" },
         contentAlignment = Alignment.Center,
     ) {
-        // Literele albe, colorate apoi cu degradeul TMDb (SrcIn păstrează doar forma literelor).
-        Column(
-            Modifier
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    drawContent()
-                    drawRect(gradient, blendMode = BlendMode.SrcIn)
-                },
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            val style = LogoText.copy(color = Color.White, fontSize = 6.5.sp, lineHeight = 6.5.sp, fontWeight = FontWeight.Black)
+        // Degradeul direct pe TextStyle (fără layer offscreen pe GPU per poster).
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val style = LogoText.copy(brush = gradient, fontSize = 6.5.sp, lineHeight = 6.5.sp, fontWeight = FontWeight.Black)
             Text("TM", style = style, maxLines = 1, softWrap = false)
             Text("DB", style = style, maxLines = 1, softWrap = false)
         }

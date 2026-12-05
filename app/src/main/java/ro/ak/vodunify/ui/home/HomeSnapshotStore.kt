@@ -4,7 +4,9 @@ import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,6 +47,7 @@ class HomeSnapshotStore @Inject constructor(@ApplicationContext context: Context
     private val file = File(context.filesDir, "home_snapshot.json")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeLock = Mutex()
+    private var saveJob: Job? = null
     private var written: HomeSnapshot? = null
 
     @Volatile var memory: HomeSnapshot? = null
@@ -85,7 +88,9 @@ class HomeSnapshotStore @Inject constructor(@ApplicationContext context: Context
         val next = change(memory ?: HomeSnapshot())
         if (next == memory) return
         memory = next
-        scope.launch {
+        saveJob?.cancel()
+        saveJob = scope.launch {
+            delay(SAVE_DEBOUNCE_MS)
             writeLock.withLock {
                 val latest = memory ?: return@withLock
                 if (latest == written) return@withLock
@@ -151,6 +156,7 @@ class HomeSnapshotStore @Inject constructor(@ApplicationContext context: Context
     }
 
     private companion object {
+        const val SAVE_DEBOUNCE_MS = 800L
         val RELEASES_TTL = TimeUnit.MINUTES.toMillis(45)
         val PACKAGES_TTL = TimeUnit.MINUTES.toMillis(5)
         val json = Json { ignoreUnknownKeys = true }

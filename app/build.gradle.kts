@@ -66,6 +66,7 @@ android {
             // R8 optimizează Compose și bibliotecile (cod mai rapid, derulare mai fluidă pe TV). Fără redenumiri
             // și cu tot codul aplicației păstrat (proguard-rules.pro), ca nimic să nu se strice la rulare.
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
@@ -108,7 +109,7 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
-    implementation(libs.compose.ui.tooling.preview)
+    debugImplementation(libs.compose.ui.tooling.preview)
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.core)
     debugImplementation(libs.compose.ui.tooling)

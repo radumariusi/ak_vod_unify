@@ -1,6 +1,7 @@
 package ro.ak.vodunify
 
 import android.app.Application
+import android.content.Context
 import android.content.pm.PackageManager
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -13,11 +14,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import ro.ak.vodimport.WebViewCleanup
 import ro.ak.vodunify.core.calendar.android.CalendarWork
+import ro.ak.vodunify.core.db.TmdbCacheDao
+import ro.ak.vodunify.core.db.VodDatabase
 import ro.ak.vodunify.core.imports.HistoryImportRepository
 import ro.ak.vodunify.core.playback.AppRegistry
 import ro.ak.vodunify.core.publish.PublishRepository
 import java.io.File
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -25,6 +30,8 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
     /** Pornit odată cu aplicația: ascultă sincronizările ca să verifice și (automat) să publice progresul. */
     @Inject lateinit var publisher: Lazy<PublishRepository>
     @Inject lateinit var okHttp: Lazy<OkHttpClient>
+    @Inject lateinit var db: Lazy<VodDatabase>
+    @Inject lateinit var tmdbCache: Lazy<TmdbCacheDao>
 
     override fun onCreate() {
         super.onCreate()
@@ -35,30 +42,60 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
         // Setările de interfață (derulare Acasă, aspect Lista mea).
         ro.ak.vodunify.core.prefs.UiPrefs.init(this)
         val startup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        startup.launch { publisher.get() }
+        startup.launch {
+            runCatching { WebViewCleanup.pruneBeforeInit(this@VodUnifyApp) }
+            runCatching { cleanTempFiles() }
+            runCatching { compactVodDbOnce() }
+            runCatching { tmdbCache.get().prune(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(14)) }
+            publisher.get()
+        }
         // Calendar: notificarea zilnică și canalul „Azi apare”, după setări.
         CalendarWork.start(this)
         // Nu citim coada de import de pe firul interfeței.
         startup.launch { HistoryImportRepository.resumeIfPending(this@VodUnifyApp) }
     }
 
+    private fun cleanTempFiles() {
+        File(cacheDir, "updates").takeIf { it.exists() }?.deleteRecursively()
+        File(cacheDir, "companions").takeIf { it.exists() }?.deleteRecursively()
+        val staleBefore = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
+        File(filesDir, "netflix_activity").listFiles()?.forEach { f ->
+            if (f.isFile && f.lastModified() < staleBefore) f.delete()
+        }
+    }
+
+    private fun compactVodDbOnce() {
+        val prefs = getSharedPreferences("vod_db_maint", Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_VACUUM_V9, false)) return
+        val sqlite = db.get().openHelper.writableDatabase
+        if (sqlite.inTransaction()) return
+        runCatching { sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").close() }
+        sqlite.execSQL("VACUUM")
+        prefs.edit().putBoolean(KEY_VACUUM_V9, true).apply()
+    }
+
     override fun newImageLoader(): ImageLoader {
         val isTv = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
         return ImageLoader.Builder(this)
             .okHttpClient { okHttp.get() }
+            .allowRgb565(true)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(if (isTv) 0.15 else 0.22)
+                    .maxSizePercent(if (isTv) 0.20 else 0.22)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "image_cache"))
-                    .maxSizeBytes(128L * 1024 * 1024)
+                    .maxSizeBytes(64L * 1024 * 1024)
                     .build()
             }
-            .crossfade(180)
+            .crossfade(if (isTv) 0 else 150)
             .respectCacheHeaders(false)
             .build()
+    }
+
+    private companion object {
+        const val KEY_VACUUM_V9 = "vacuum_v9"
     }
 }

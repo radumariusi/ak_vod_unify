@@ -14,16 +14,14 @@ import androidx.room.RoomDatabase
         SyncStateEntity::class,
         OwnWriteEntity::class,
         PublishRecordEntity::class,
-        TmdbCacheEntity::class,
         AvailabilityEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class VodDatabase : RoomDatabase() {
     abstract fun mediaDao(): MediaDao
     abstract fun trackingDao(): TrackingDao
     abstract fun publishDao(): PublishDao
-    abstract fun tmdbCacheDao(): TmdbCacheDao
     abstract fun availabilityDao(): AvailabilityDao
 }
