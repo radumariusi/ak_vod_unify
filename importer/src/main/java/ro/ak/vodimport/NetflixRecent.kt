@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
@@ -51,6 +52,7 @@ object NetflixRecent {
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun scan(context: Context): JSONObject = withContext(Dispatchers.Main) {
         if (!hasSession()) return@withContext result("not_logged_in", "Conectează-te la Netflix și alege profilul folosit la vizionare.")
+        WebViewCleanup.markWebViewActive()
         val web = try {
             WebView(context)
         } catch (e: Exception) {
@@ -67,6 +69,7 @@ object NetflixRecent {
                 finished = true
                 main.removeCallbacksAndMessages(null)
                 web.stopLoading()
+                WebViewCleanup.flushAndClearCache(web)
                 web.destroy()
             }
             fun finish(value: JSONObject) {
@@ -119,6 +122,7 @@ object NetflixRecent {
             web.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                cacheMode = WebSettings.LOAD_NO_CACHE
                 userAgentString = UA
                 allowFileAccess = false
                 allowContentAccess = false

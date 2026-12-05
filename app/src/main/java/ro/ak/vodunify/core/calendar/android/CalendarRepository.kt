@@ -179,6 +179,7 @@ class CalendarRepository @Inject constructor(
         },
         merge = ::mergeEpisodes,
         complete = CalendarResult::complete,
+        cachePrefix = "calendar:v1:episodes:",
     )
     private val movieCache = CalendarReleaseCache(
         cache, MovieCalendarResult.serializer(),
@@ -187,6 +188,7 @@ class CalendarRepository @Inject constructor(
         },
         merge = ::mergeMovies,
         complete = MovieCalendarResult::complete,
+        cachePrefix = "calendar:v1:movies:",
     )
 
     internal suspend fun storedEpisodes(from: LocalDate, to: LocalDate, s: CalendarSettings): CachedCalendar<CalendarResult> =

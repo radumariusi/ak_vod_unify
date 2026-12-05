@@ -22,7 +22,7 @@ class TitleCorrection @Inject constructor(
     private val publisher: PublishRepository,
     private val tracking: TrackingRepository,
 ) {
-    data class Option(val media: MediaRef, val label: String)
+    data class Option(val media: MediaRef, val label: String, val runtimeMs: Long? = null)
 
     /** Numele după care căutăm: ce a citit AK Scrobbler (fără „S1, E1 …”), altfel titlul afișat. */
     fun searchName(titleKey: String, fallback: String, resume: ResumePointEntity?): String {
@@ -42,29 +42,37 @@ class TitleCorrection @Inject constructor(
                 } else {
                     "Film · ${r.title}${r.year?.let { " ($it)" } ?: ""}"
                 }
-                Option(r, label)
+                Option(r, label, m.runtimeMs)
             }
 
     /**
      * Mută vizionarea de pe titlul greșit pe [chosen] și ține minte alegerea. [wrongTitle] e filmul sau
      * serialul de pe card; pentru serial, episodul greșit vine din punctul de reluare.
      */
-    suspend fun apply(wrongTitle: MediaRef, resume: ResumePointEntity?, wasWatched: Boolean, chosen: MediaRef) {
+    suspend fun apply(wrongTitle: MediaRef, resume: ResumePointEntity?, wasWatched: Boolean, chosen: MediaRef, runtimeMs: Long? = null) {
         val titleKey = wrongTitle.titleKey
         val raw = scrobbles.lastRawFor(titleKey)
         val wrongItem = resume?.ref?.let(TrackingEntities::media) ?: wrongTitle.takeIf { it.type == MediaType.MOVIE }
         val position = resume?.positionMs ?: 0L
+        val resolvedRuntime = runtimeMs ?: resume?.durationMsIfValid() ?: matcher.runtimeFor(chosen)
         // Întâi scoatem titlul greșit (poate fi același serial, alt episod), apoi punem minutul pe cel corect.
         tracking.removeFromContinueWatching(titleKey)
         if (position > 0L) {
-            publisher.setManualPosition(chosen, position, null, publish = false, appPackage = resume?.appPackage, recordedAt = resume?.updatedAt ?: System.currentTimeMillis())
+            publisher.setManualPosition(chosen, position, resolvedRuntime, publish = false, appPackage = resume?.appPackage, recordedAt = resume?.updatedAt ?: System.currentTimeMillis())
         }
         if (wasWatched && resume == null) {
             // Trecut deja ca văzut (peste prag): „văzut” trece pe titlul corect.
             if (wrongItem != null && wrongItem.type != MediaType.SHOW) tracking.setWatched(wrongItem, false)
             tracking.setWatched(chosen, true)
         }
-        raw?.let { (pkg, text) -> scrobbles.rememberCorrection(pkg, text, chosen) }
+        raw?.let { (pkg, text) -> scrobbles.rememberCorrection(pkg, text, chosen, resolvedRuntime) }
+    }
+
+    private fun ResumePointEntity.durationMsIfValid(): Long? {
+        val pos = positionMs ?: return null
+        val pct = progress ?: return null
+        if (pos <= 0L || pct <= 0.01f) return null
+        return (pos / pct).toLong()
     }
 
     private companion object {

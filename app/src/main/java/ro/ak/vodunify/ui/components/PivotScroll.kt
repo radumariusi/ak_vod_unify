@@ -22,7 +22,6 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.Job
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -195,6 +194,6 @@ fun KeepFocusedContentVisible(enabled: Boolean, content: @Composable () -> Unit)
 }
 
 /** În Acasă pe TV, toate rândurile de carduri ocupă același spațiu. */
-fun Modifier.peekRow(): Modifier = composed {
+@Composable
+fun Modifier.peekRow(): Modifier =
     LocalHomeRows.current?.let { height(it.slotHeight) } ?: this
-}

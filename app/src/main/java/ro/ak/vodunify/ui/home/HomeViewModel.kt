@@ -394,13 +394,13 @@ class HomeViewModel @Inject constructor(
                     .withInstalledServices(shelves, ServiceCatalogStatus.CHECKING)
                 if (previous != null || pending.rows.isNotEmpty()) _state.value = LoadState.Data(pending)
 
-                val result = withContext(Dispatchers.Default) { loadCatching { catalog.home(settings) } }
+                val result = withContext(Dispatchers.IO) { loadCatching { catalog.home(settings) } }
                 val general = if (result is LoadState.Data) mergeSavedCatalog(result.value, pending) else pending.withoutServiceRows()
                 val serviceRows = pending.rows.filter { it.id.startsWith("service_") }
                 if (general.rows.isNotEmpty() || general.hero.isNotEmpty()) {
                     _state.value = LoadState.Data(general.copy(rows = general.rows + serviceRows))
                 }
-                val services = withContext(Dispatchers.Default) {
+                val services = withContext(Dispatchers.IO) {
                     loadCatching {
                         val catalogs = catalog.streamingCatalogs(shelves.map { it.library }, settings)
                         shelves.map { shelf ->
@@ -458,8 +458,8 @@ class HomeViewModel @Inject constructor(
                 .collectLatest { (input, _) ->
                     val key = input.cacheKey
                     if (snapshots.releasesAreFresh(key)) return@collectLatest
-                    delay(RELEASE_REFRESH_DELAY_MS)
-                    val refreshed = withContext(Dispatchers.Default) {
+                    delay(if (snapshots.memory?.personal != null) RELEASE_REFRESH_STAGGER_MS else RELEASE_REFRESH_DELAY_MS)
+                    val refreshed = withContext(Dispatchers.IO) {
                         releaseRows(input) { rows ->
                             withContext(Dispatchers.Main.immediate) {
                                 publishPersonal(_personal.value.copy(
@@ -504,6 +504,7 @@ class HomeViewModel @Inject constructor(
         /** Câte filme primesc lansările detaliate (cinema / streaming / digital). */
         const val RELEASES_LIMIT = 80
 
-        const val RELEASE_REFRESH_DELAY_MS = 2_000L
+        const val RELEASE_REFRESH_DELAY_MS = 1_200L
+        const val RELEASE_REFRESH_STAGGER_MS = 3_500L
     }
 }

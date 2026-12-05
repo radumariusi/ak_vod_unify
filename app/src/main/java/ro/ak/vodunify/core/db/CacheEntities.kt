@@ -2,18 +2,15 @@ package ro.ak.vodunify.core.db
 
 import androidx.room.Dao
 import androidx.room.Entity
-import androidx.room.Index
-import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Upsert
 
 /**
- * Cache brut pentru răspunsurile TMDb. Cheia include calea, limba și piața (regiunea),
- * deci același titlu are intrări separate pe RO/US și pe limbă.
+ * Cache brut pentru răspunsurile TMDb (păstrat în `cacheDir/tmdb_cache.db`, separat de `vod.db`).
+ * Cheia include calea, limba și piața (regiunea), deci același titlu are intrări separate pe RO/US și pe limbă.
  */
-@Entity(tableName = "tmdb_cache", indices = [Index(value = ["fetchedAt"], name = "idx_tmdb_cache_fetched")])
 data class TmdbCacheEntity(
-    @PrimaryKey val key: String,
+    val key: String,
     val body: String,
     val fetchedAt: Long,
 )
@@ -32,24 +29,19 @@ data class AvailabilityEntity(
     val updatedAt: Long,
 )
 
-@Dao
 interface TmdbCacheDao {
-    @Query("SELECT * FROM tmdb_cache WHERE `key` = :key")
     suspend fun get(key: String): TmdbCacheEntity?
 
-    @Upsert
     suspend fun put(entry: TmdbCacheEntity)
 
-    @Query("SELECT * FROM tmdb_cache WHERE `key` BETWEEN :first AND :last ORDER BY `key`")
     suspend fun window(first: String, last: String): List<TmdbCacheEntity>
 
-    @Upsert
     suspend fun putAll(entries: List<TmdbCacheEntity>)
 
-    @Query("DELETE FROM tmdb_cache WHERE fetchedAt < :olderThan")
     suspend fun prune(olderThan: Long)
 
-    @Query("DELETE FROM tmdb_cache")
+    suspend fun deleteStalePrefix(prefix: String, keepPrefix: String) = Unit
+
     suspend fun clear()
 }
 

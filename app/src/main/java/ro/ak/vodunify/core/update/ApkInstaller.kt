@@ -64,6 +64,8 @@ class ApkInstaller @Inject constructor(
         } catch (e: Exception) {
             runCatching { installer.abandonSession(sessionId) }
             throw e
+        } finally {
+            runCatching { apk.delete() }
         }
     }
 }

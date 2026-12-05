@@ -9,9 +9,11 @@ import ro.ak.vodunify.core.publish.LOCAL_SOURCE
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -108,13 +110,24 @@ class TrackingRepository @Inject constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    /** Tot ce știu sursele, reconciliat (vezi [Reconciler]). Calculat o dată, partajat. */
-    val reconciled: Flow<ReconciledView> = db.invalidationTrackerFlow(
-        "resume_points", "watch_events", "watched_titles", "watchlist", "up_next", "own_writes",
-    ).map { reconcileNow() }
-        .distinctUntilChanged()
-        .flowOn(Dispatchers.Default)
-        .shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1)
+    /** Tot ce știu sursele, reconciliat (vezi [Reconciler]). Calculat o dată, partajat (cu debounce scurt la rafale). */
+    @OptIn(FlowPreview::class)
+    val reconciled: Flow<ReconciledView> = run {
+        var firstEmission = true
+        db.invalidationTrackerFlow(
+            "resume_points", "watch_events", "watched_titles", "watchlist", "up_next", "own_writes",
+        ).debounce {
+            if (firstEmission) {
+                firstEmission = false
+                0L
+            } else {
+                180L
+            }
+        }.map { reconcileNow() }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
+            .shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1)
+    }
 
     /** Reconcilierea calculată acum, direct din Room (fără valoarea partajată, care poate întârzia). */
     suspend fun reconcileNow(): ReconciledView {

@@ -1,0 +1,140 @@
+package ro.ak.vodunify.core.db
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * Cache-ul brut TMDb și Calendar, stocat în `cacheDir/tmdb_cache.db` (separat de `vod.db`), cu plafon
+ * de dimensiune, curățare după vechime și `auto_vacuum = INCREMENTAL` ca spațiul eliberat să se întoarcă
+ * la sistem și să fie contabilizat la Cache, nu la Datele Utilizatorului.
+ */
+class DiskTmdbCacheDao(
+    context: Context,
+    private val maxBytes: Long = DEFAULT_MAX_BYTES,
+    private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+) : SQLiteOpenHelper(
+    context.applicationContext,
+    File(context.applicationContext.cacheDir, DB_NAME).path,
+    null,
+    DB_VERSION,
+), TmdbCacheDao {
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        runCatching { db.rawQuery("PRAGMA auto_vacuum = INCREMENTAL", null).close() }
+        runCatching { db.enableWriteAheadLogging() }
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS tmdb_cache (`key` TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL, fetchedAt INTEGER NOT NULL)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tmdb_cache_fetched ON tmdb_cache(fetchedAt)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        db.execSQL("DROP TABLE IF EXISTS tmdb_cache")
+        onCreate(db)
+    }
+
+    override suspend fun get(key: String): TmdbCacheEntity? = withContext(Dispatchers.IO) {
+        readableDatabase.rawQuery(
+            "SELECT `key`, body, fetchedAt FROM tmdb_cache WHERE `key` = ?",
+            arrayOf(key),
+        ).use { c ->
+            if (c.moveToFirst()) TmdbCacheEntity(c.getString(0), c.getString(1), c.getLong(2)) else null
+        }
+    }
+
+    override suspend fun put(entry: TmdbCacheEntity) = withContext(Dispatchers.IO) {
+        val db = writableDatabase
+        db.insertWithOnConflict("tmdb_cache", null, entry.toValues(), SQLiteDatabase.CONFLICT_REPLACE)
+        Unit
+    }
+
+    override suspend fun window(first: String, last: String): List<TmdbCacheEntity> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<TmdbCacheEntity>()
+        readableDatabase.rawQuery(
+            "SELECT `key`, body, fetchedAt FROM tmdb_cache WHERE `key` BETWEEN ? AND ? ORDER BY `key`",
+            arrayOf(first, last),
+        ).use { c ->
+            while (c.moveToNext()) out += TmdbCacheEntity(c.getString(0), c.getString(1), c.getLong(2))
+        }
+        out
+    }
+
+    override suspend fun putAll(entries: List<TmdbCacheEntity>) {
+        if (entries.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                for (entry in entries) {
+                    db.insertWithOnConflict("tmdb_cache", null, entry.toValues(), SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
+    override suspend fun prune(olderThan: Long) = withContext(Dispatchers.IO) {
+        val db = writableDatabase
+        var deleted = db.delete("tmdb_cache", "fetchedAt < ?", arrayOf(olderThan.toString()))
+        val (count, bytes) = stats(db)
+        if (count > maxEntries || bytes > maxBytes) {
+            val excessRows = (count - maxEntries).coerceAtLeast(0)
+            // Dacă depășim bugetul de octeți, mai ștergem din cele mai vechi intrări.
+            val batchDelete = maxOf(excessRows, if (bytes > maxBytes) maxOf(50, count / 4) else 0)
+            if (batchDelete > 0) {
+                db.execSQL(
+                    "DELETE FROM tmdb_cache WHERE `key` IN (SELECT `key` FROM tmdb_cache ORDER BY fetchedAt ASC LIMIT ?)",
+                    arrayOf(batchDelete),
+                )
+                deleted += batchDelete
+            }
+        }
+        if (deleted > 0) {
+            runCatching { db.rawQuery("PRAGMA incremental_vacuum(200)", null).close() }
+            runCatching { db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null).close() }
+        }
+    }
+
+    override suspend fun deleteStalePrefix(prefix: String, keepPrefix: String) = withContext(Dispatchers.IO) {
+        if (prefix.isEmpty() || keepPrefix.isEmpty()) return@withContext
+        writableDatabase.execSQL(
+            "DELETE FROM tmdb_cache WHERE SUBSTR(`key`, 1, ?) = ? AND SUBSTR(`key`, 1, ?) != ?",
+            arrayOf(prefix.length, prefix, keepPrefix.length, keepPrefix),
+        )
+    }
+
+    override suspend fun clear() = withContext(Dispatchers.IO) {
+        val db = writableDatabase
+        db.delete("tmdb_cache", null, null)
+        runCatching { db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).close() }
+        runCatching { db.execSQL("VACUUM") }
+        Unit
+    }
+
+    private fun stats(db: SQLiteDatabase): Pair<Int, Long> =
+        db.rawQuery("SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM tmdb_cache", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) to c.getLong(1) else 0 to 0L
+        }
+
+    private fun TmdbCacheEntity.toValues() = ContentValues(3).apply {
+        put("key", key)
+        put("body", body)
+        put("fetchedAt", fetchedAt)
+    }
+
+    companion object {
+        private const val DB_NAME = "tmdb_cache.db"
+        private const val DB_VERSION = 1
+        private const val DEFAULT_MAX_BYTES = 24L * 1024L * 1024L
+        private const val DEFAULT_MAX_ENTRIES = 2_500
+    }
+}

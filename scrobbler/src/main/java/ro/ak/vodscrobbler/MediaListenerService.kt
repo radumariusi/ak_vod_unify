@@ -97,6 +97,7 @@ class MediaListenerService : NotificationListenerService() {
         super.onCreate()
         DiagLog.init(this)
         ScreenState.listener = ::onScreen
+        Thread { ro.ak.vodimport.WebViewCleanup.pruneBeforeInit(applicationContext) }.start()
     }
 
     override fun onListenerConnected() {

@@ -25,7 +25,8 @@ class TmdbClientTest {
 
     private class FakeTmdbCacheDao : TmdbCacheDao {
         private val store = ConcurrentHashMap<String, TmdbCacheEntity>()
-        override suspend fun get(key: String): TmdbCacheEntity? = store[key]
+        var gets = 0
+        override suspend fun get(key: String): TmdbCacheEntity? { gets++; return store[key] }
         override suspend fun put(entry: TmdbCacheEntity) { store[entry.key] = entry }
         override suspend fun window(first: String, last: String): List<TmdbCacheEntity> = emptyList()
         override suspend fun putAll(entries: List<TmdbCacheEntity>) { entries.forEach { store[it.key] = it } }
@@ -33,7 +34,7 @@ class TmdbClientTest {
         override suspend fun clear() = store.clear()
     }
 
-    private fun newClient() = TmdbClient(OkHttpClient(), json, FakeTmdbCacheDao()).apply {
+    private fun newClient(dao: FakeTmdbCacheDao = FakeTmdbCacheDao()) = TmdbClient(OkHttpClient(), json, dao).apply {
         overrideForTest(server.url("/").toString(), "test_key")
     }
 
@@ -76,6 +77,19 @@ class TmdbClientTest {
         first.cancelAndJoin()
 
         assertEquals("""{"id":42}""", second.await())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `serves repeated reads from in-memory cache without querying sqlite`() = runTest {
+        val dao = FakeTmdbCacheDao()
+        server.enqueue(MockResponse().setBody("""{"id":100}"""))
+        val client = newClient(dao)
+
+        assertEquals("""{"id":100}""", client.getRaw("movie/100", emptyMap()))
+        assertEquals(1, dao.gets)
+        assertEquals("""{"id":100}""", client.getRaw("movie/100", emptyMap()))
+        assertEquals(1, dao.gets)
         assertEquals(1, server.requestCount)
     }
 }

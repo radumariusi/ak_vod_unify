@@ -365,6 +365,10 @@ class ScrobbleMatcher @Inject constructor(
             val details = runCatching {
                 tmdb.get("tv/$id", mapOf("language" to "en-US"), TmdbTitleDetails.serializer(), TmdbClient.LONG_TTL)
             }.getOrNull() ?: continue
+            // Sărim serialele care nu au avut niciun episod în fereastra [from, to].
+            val lastAir = details.lastEpisodeToAir?.airDate?.let { d -> runCatching { java.time.LocalDate.parse(d) }.getOrNull() }
+            val nextAir = details.nextEpisodeToAir?.airDate?.let { d -> runCatching { java.time.LocalDate.parse(d) }.getOrNull() }
+            if (lastAir != null && lastAir.isBefore(from) && (nextAir == null || nextAir.isAfter(to))) continue
             val show = TvShow(details, TmdbListItem(id = details.id, name = details.name))
             // Doar sezoanele care au putut avea episoade în fereastră (ultimele două).
             val seasons = details.seasons.filter { it.seasonNumber > 0 }.sortedByDescending { it.seasonNumber }.take(2)
@@ -379,7 +383,10 @@ class ScrobbleMatcher @Inject constructor(
                     }
                 } ?: continue
                 val m = episodeMatch(show, sn.seasonNumber, ep.episodeNumber, ep.name, ep.runtime)
-                if (MatchRules.compatibleDuration(m.runtimeMs, durationMs)) found += m
+                if (MatchRules.compatibleDuration(m.runtimeMs, durationMs)) {
+                    found += m
+                    if (found.size > 1) return null
+                }
                 break
             }
         }
@@ -658,7 +665,7 @@ class ScrobbleMatcher @Inject constructor(
             ?.get(qid)?.jsonObject?.get("claims")?.jsonObject ?: return null to null
         fun firstClaimString(prop: String): String? = claims[prop]?.jsonArray?.firstOrNull()?.jsonObject
             ?.get("mainsnak")?.jsonObject?.get("datavalue")?.jsonObject?.get("value")?.jsonPrimitive?.content
-        val tmdbProp = if (isTv) "P4947" else "P4983"
+        val tmdbProp = if (isTv) "P4983" else "P4947"
         val tmdbId = firstClaimString(tmdbProp)?.toLongOrNull()
         val imdbId = firstClaimString("P345")?.takeIf { it.startsWith("tt") }
         tmdbId to imdbId
@@ -692,6 +699,27 @@ class ScrobbleMatcher @Inject constructor(
     } catch (e: TmdbHttpException) {
         if (e.code == 404) null else throw e
     }?.takeIf { it > 0 }?.let { TimeUnit.MINUTES.toMillis(it.toLong()) }
+
+    /** Durata titlului din TMDb (folosită la „Titlu greșit” când playerul nu trimite durata). */
+    suspend fun runtimeFor(media: MediaRef): Long? {
+        val id = media.ids.tmdb ?: return null
+        return when (media.type) {
+            MediaType.MOVIE -> movieRuntime(id)
+            MediaType.EPISODE -> {
+                val sn = media.season
+                val ep = media.episode
+                val epMin = if (sn != null && ep != null) {
+                    season(id, sn, "en-US")?.episodes?.firstOrNull { it.episodeNumber == ep }?.runtime
+                } else null
+                if (epMin != null && epMin > 0) TimeUnit.MINUTES.toMillis(epMin.toLong())
+                else runCatching {
+                    tmdb.get("tv/$id", mapOf("language" to "en-US"), TmdbTitleDetails.serializer(), TmdbClient.LONG_TTL)
+                        .episodeRunTime.firstOrNull()?.takeIf { it > 0 }?.let { TimeUnit.MINUTES.toMillis(it.toLong()) }
+                }.getOrNull()
+            }
+            MediaType.SHOW -> null
+        }
+    }
 
     private companion object {
         val LANGUAGES = listOf("ro-RO", "en-US")

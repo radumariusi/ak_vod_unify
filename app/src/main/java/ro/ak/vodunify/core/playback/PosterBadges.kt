@@ -73,7 +73,7 @@ class PosterBadges @Inject constructor(
         val policy = prefs.policy(stage)
         val installed = apps?.takeIf { it.isCurrent() }
         if (installed == null) {
-            return request.confirmedService?.let {
+            return request.confirmedService?.takeIf { policy.mode == PosterBadgeMode.FIRST }?.let {
                 PosterBadgeRules.select(policy, prefs.serviceOrder, listOf(it), null, null)
             }
         }

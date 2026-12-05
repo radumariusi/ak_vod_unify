@@ -1,11 +1,26 @@
-# R8 pentru release: optimizează Compose, coroutines și bibliotecile, fără să redenumească nimic.
+# R8 pentru release: elimină codul și resursele nefolosite, optimizează Compose/coroutines, păstrând numele claselor pentru jurnale lizibile.
 -dontobfuscate
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
 
-# Codul aplicației rămâne întreg (serializare JSON, Room, Hilt, WorkManager, servicii din manifest).
--keep class ro.ak.vodunify.** { *; }
+# WorkManager workers (instanțiați prin reflecție de AndroidX WorkManager).
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
 
-# kotlinx.serialization (pe lângă regulile din bibliotecă)
+# Room (bază de date, entități și DAO-uri).
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+
+# Hilt @EntryPoint (accesate din ContentProvider / Workers prin EntryPointAccessors).
+-keep @dagger.hilt.EntryPoint interface * { *; }
+
+# kotlinx.serialization (păstrăm clasele @Serializable din aplicație și serializatoarele generate).
+-keep @kotlinx.serialization.Serializable class ro.ak.vodunify.** { *; }
+-keepclassmembers class ro.ak.vodunify.** {
+    *** Companion;
+    kotlinx.serialization.KSerializer serializer(...);
+}
 -keepclassmembers class kotlinx.serialization.json.** { *** Companion; }
 -keepclasseswithmembers class ** { kotlinx.serialization.KSerializer serializer(...); }
 

@@ -68,7 +68,7 @@ val LocalBackdrop = staticCompositionLocalOf<BackdropState?> { null }
 
 /** Imaginea de fundal cu degradeurile AK VOD: stânga și jos se topesc în culoarea fundalului. */
 @Composable
-fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 0.86f, settleMillis: Long = 300) {
+fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 0.86f, settleMillis: Long = 350) {
     var shown by remember { mutableStateOf(url) }
     LaunchedEffect(url) {
         if (shown != null && url != shown) delay(settleMillis)
@@ -76,7 +76,7 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
     }
     val background = MaterialTheme.colorScheme.background
     Box(modifier.clipToBounds()) {
-        Crossfade(shown, animationSpec = tween(400), label = "backdrop") { image ->
+        Crossfade(shown, animationSpec = tween(220), label = "backdrop") { image ->
             if (image != null) {
                 AsyncImage(
                     model = image,

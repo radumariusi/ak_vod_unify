@@ -171,7 +171,7 @@ class BackupRepository @Inject constructor(
                 null,
                 android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
             ).use { sqlite ->
-                sqlite.execSQL("DELETE FROM tmdb_cache")
+                runCatching { sqlite.execSQL("DELETE FROM tmdb_cache") }
                 sqlite.execSQL("DELETE FROM availability")
                 sqlite.execSQL("VACUUM")
             }

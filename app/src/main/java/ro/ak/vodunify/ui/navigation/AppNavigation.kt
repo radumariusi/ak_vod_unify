@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.playback.AppRegistry
 import ro.ak.vodunify.core.playback.PlaybackSettings
+import ro.ak.vodunify.core.playback.PosterActivity
 import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.ui.components.PosterBadgeLookup
 import ro.ak.vodunify.ui.components.LocalPosterActivity
@@ -173,7 +174,10 @@ fun AppNavigation() {
     val badgesModel: PosterBadgesViewModel = hiltViewModel()
     val playback by badgesModel.playbackSettings.collectAsStateWithLifecycle(initialValue = PlaybackSettings())
     val badgeSettings by UiPrefs.posterBadges.collectAsStateWithLifecycle()
-    val posterActivity by badgesModel.activity.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val posterActivityState = remember { mutableStateOf<Map<String, PosterActivity>>(emptyMap()) }
+    LaunchedEffect(badgesModel) {
+        badgesModel.activity.collect { posterActivityState.value = it }
+    }
     val registryVersion by AppRegistry.version.collectAsStateWithLifecycle()
     val posterBadge = remember(badgesModel, playback, badgeSettings, registryVersion) {
         PosterBadgeLookup(
@@ -196,7 +200,7 @@ fun AppNavigation() {
 
     CompositionLocalProvider(
         LocalPosterBadge provides posterBadge,
-        LocalPosterActivity provides posterActivity,
+        LocalPosterActivity provides posterActivityState,
         LocalPosterEpisodeTotal provides episodeTotal,
         LocalImdbRating provides imdbRating,
         LocalServiceLogos provides serviceLogos,
