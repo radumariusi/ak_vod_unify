@@ -230,8 +230,11 @@ class BackupRepository @Inject constructor(
         private const val WORK = "drive_backup_daily"
         private val ALLOWED_DIRS = listOf("databases/", "shared_prefs/", "files/datastore/")
 
-        /** Tokenurile și starea backupului nu se suprascriu la restaurare. */
-        val EXCLUDED_PREFS = setOf("${GoogleAuth.PREFS_NAME}.xml")
+        /** Tokenurile și starea backupului / sync-ului nu se suprascriu la restaurare. */
+        val EXCLUDED_PREFS = setOf(
+            "${GoogleAuth.PREFS_NAME}.xml",
+            "${ro.ak.vodunify.core.sync.DriveSyncRepository.PREFS_NAME}.xml",
+        )
 
         fun schedule(context: Context, enabled: Boolean) {
             val wm = WorkManager.getInstance(context)

@@ -126,7 +126,7 @@ class DetailsViewModel @Inject constructor(
 
     fun refreshInstalled() {
         viewModelScope.launch {
-            installed.value = withContext(Dispatchers.IO) { runCatching { resolver.installedApps().keys }.getOrDefault(emptySet()) }
+            installed.value = withContext(Dispatchers.IO) { runCatching { resolver.profileApps().keys }.getOrDefault(emptySet()) }
         }
     }
 

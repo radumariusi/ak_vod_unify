@@ -30,6 +30,15 @@ class HiddenTitles @Inject constructor(@ApplicationContext context: Context) {
         _all.value = _all.value - titleKey
     }
 
+    fun replaceAll(next: Map<String, Long>) {
+        if (next == _all.value) return
+        prefs.edit().apply {
+            clear()
+            next.forEach { (k, v) -> putLong(k, v) }
+        }.apply()
+        _all.value = next
+    }
+
     private fun read(): Map<String, Long> = prefs.all.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap()
 
     companion object {

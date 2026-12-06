@@ -61,9 +61,9 @@ class DiscoverViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            combine(prefs.settings, playback.settings) { c, p -> c to p }.collect { (c, p) ->
+            combine(prefs.settings, playback.settings, resolver.profileVersion) { c, p, _ -> c to p }.collect { (c, p) ->
                 settings = c
-                val installed = withContext(Dispatchers.IO) { runCatching { resolver.installedApps().keys }.getOrDefault(emptySet()) }
+                val installed = withContext(Dispatchers.IO) { runCatching { resolver.profileApps().keys }.getOrDefault(emptySet()) }
                 val services = StreamingService.active.map { s ->
                     val app = TargetApp.byId(s.appId)
                     DiscoverService(s.displayName, s.tmdbProviderIds, p.marketOf(s), owned = app != null && app in installed)

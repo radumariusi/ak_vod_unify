@@ -96,5 +96,18 @@ object UiPrefs {
         prefs?.edit()?.putString("badge_service_order", order.joinToString(","))?.apply()
     }
 
+    fun applyPosterBadges(settings: PosterBadgeSettings) {
+        if (_posterBadges.value == settings) return
+        _posterBadges.value = settings
+        val edit = prefs?.edit() ?: return
+        PosterStage.entries.forEach { stage ->
+            val p = settings.policy(stage)
+            edit.putString("badge_mode_${stage.name}", p.mode.name)
+            edit.putString("badge_priorities_${stage.name}", p.priorities.joinToString(",") { it.name })
+        }
+        edit.putString("badge_service_order", settings.serviceOrder.joinToString(","))
+        edit.apply()
+    }
+
     private fun tokens(value: String?): List<String> = value.orEmpty().split(',').filter { it.isNotEmpty() }
 }

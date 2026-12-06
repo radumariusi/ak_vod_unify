@@ -263,6 +263,58 @@ interface TrackingDao {
         deleteOwnWrites(source)
     }
 
+    @Query("SELECT * FROM watch_events ORDER BY watchedAt DESC")
+    suspend fun allHistory(): List<WatchEventEntity>
+
+    @Query("DELETE FROM watch_events")
+    suspend fun deleteAllHistory()
+
+    @Query("DELETE FROM watch_events WHERE source NOT IN (:keep)")
+    suspend fun deleteHistoryExcept(keep: List<String>)
+
+    @Query("DELETE FROM watched_titles")
+    suspend fun deleteAllWatched()
+
+    @Query("DELETE FROM watched_titles WHERE source NOT IN (:keep)")
+    suspend fun deleteWatchedExcept(keep: List<String>)
+
+    @Query("DELETE FROM resume_points")
+    suspend fun deleteAllResumes()
+
+    @Query("DELETE FROM resume_points WHERE source NOT IN (:keep)")
+    suspend fun deleteResumesExcept(keep: List<String>)
+
+    @Query("DELETE FROM watchlist")
+    suspend fun deleteAllWatchlist()
+
+    @Query("DELETE FROM watchlist WHERE source NOT IN (:keep)")
+    suspend fun deleteWatchlistExcept(keep: List<String>)
+
+    @Transaction
+    suspend fun applySyncSnapshot(
+        protectedSources: List<String>,
+        history: List<WatchEventEntity>,
+        watched: List<WatchedTitleEntity>,
+        resumes: List<ResumePointEntity>,
+        watchlist: List<WatchlistEntity>,
+    ) {
+        if (protectedSources.isEmpty()) {
+            deleteAllHistory()
+            deleteAllWatched()
+            deleteAllResumes()
+            deleteAllWatchlist()
+        } else {
+            deleteHistoryExcept(protectedSources)
+            deleteWatchedExcept(protectedSources)
+            deleteResumesExcept(protectedSources)
+            deleteWatchlistExcept(protectedSources)
+        }
+        history.chunked(250).forEach { insertHistory(it) }
+        watched.chunked(250).forEach { upsertWatched(it) }
+        resumes.chunked(250).forEach { upsertResume(it) }
+        watchlist.chunked(250).forEach { upsertWatchlist(it) }
+    }
+
     @Query("DELETE FROM own_writes WHERE source = :source")
     suspend fun deleteOwnWrites(source: String)
 

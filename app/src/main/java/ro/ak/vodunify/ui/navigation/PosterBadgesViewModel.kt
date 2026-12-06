@@ -19,6 +19,7 @@ import ro.ak.vodunify.core.playback.PosterBadgeSettings
 import ro.ak.vodunify.core.playback.PosterBadges
 import ro.ak.vodunify.core.playback.ServiceLogos
 import ro.ak.vodunify.core.playback.StreamingService
+import ro.ak.vodunify.core.playback.TargetResolver
 import ro.ak.vodunify.core.reconcile.LibraryStatus
 import ro.ak.vodunify.core.tracking.TrackingRepository
 import javax.inject.Inject
@@ -35,7 +36,9 @@ class PosterBadgesViewModel @Inject constructor(
     tracking: TrackingRepository,
     private val imdb: TitleImdbRatings,
     private val logos: ServiceLogos,
+    resolver: TargetResolver,
 ) : ViewModel() {
+    val profileVersion = resolver.profileVersion
     val playbackSettings = playback.settings
     val activity = combine(tracking.reconciled, tracking.completedPlaybackApps) { view, history ->
         val byTitle = view.library.associateBy { it.titleKey }

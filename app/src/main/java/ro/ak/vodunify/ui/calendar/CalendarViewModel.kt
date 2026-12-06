@@ -158,10 +158,10 @@ class CalendarViewModel @Inject constructor(
      * Siglele de pe postere: pachetul aplicației instalate pentru fiecare serviciu din calendar (ex. „netflix”)
      * și playerul standard, pentru titlurile care nu sunt pe platformele tale.
      */
-    val icons: StateFlow<CalendarIcons> = playback.settings
+    val icons: StateFlow<CalendarIcons> = combine(playback.settings, resolver.profileVersion) { p, _ -> p }
         .map { p ->
             withContext(Dispatchers.IO) {
-                val installed = runCatching { resolver.installedApps() }.getOrDefault(emptyMap())
+                val installed = runCatching { resolver.profileApps() }.getOrDefault(emptyMap())
                 val apps = CALENDAR_TO_SERVICE.mapNotNull { (calendarId, serviceId) ->
                     val app = StreamingService.byId(serviceId)?.let { TargetApp.byId(it.appId) } ?: return@mapNotNull null
                     installed[app]?.let { calendarId to it.packageName }

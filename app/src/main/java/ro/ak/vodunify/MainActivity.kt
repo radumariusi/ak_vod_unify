@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import dagger.hilt.android.AndroidEntryPoint
 import ro.ak.vodunify.core.device.DeviceInfo
 import ro.ak.vodunify.core.scrobble.ScrobblePuller
+import ro.ak.vodunify.core.sync.DriveSyncRepository
 import ro.ak.vodunify.ui.components.LocalLayoutSpec
 import ro.ak.vodunify.ui.components.layoutSpecFor
 import ro.ak.vodunify.ui.navigation.AppNavigation
@@ -24,10 +25,12 @@ import javax.inject.Inject
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     @Inject lateinit var scrobblePuller: ScrobblePuller
+    @Inject lateinit var driveSync: DriveSyncRepository
 
     override fun onResume() {
         super.onResume()
         scrobblePuller.onForegroundChanged(true)
+        driveSync.onForeground()
     }
 
     override fun onPause() {

@@ -179,7 +179,8 @@ fun AppNavigation() {
         badgesModel.activity.collect { posterActivityState.value = it }
     }
     val registryVersion by AppRegistry.version.collectAsStateWithLifecycle()
-    val posterBadge = remember(badgesModel, playback, badgeSettings, registryVersion) {
+    val profileVersion by badgesModel.profileVersion.collectAsStateWithLifecycle()
+    val posterBadge = remember(badgesModel, playback, badgeSettings, registryVersion, profileVersion) {
         PosterBadgeLookup(
             peek = { badgesModel.peekBadges(it, playback, badgeSettings) },
             load = { badgesModel.badges(it, playback, badgeSettings) },
