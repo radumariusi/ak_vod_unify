@@ -7,8 +7,12 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
@@ -21,6 +25,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalDensity
@@ -28,6 +34,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -65,14 +72,37 @@ fun PivotScroll(pivot: Dp, enabled: Boolean = true, content: @Composable () -> U
 
 private val LocalDefaultScroll = staticCompositionLocalOf<BringIntoViewSpec?> { null }
 
-/** Readuce derularea obișnuită pentru un rând orizontal aflat într-un [PivotScroll]. */
+/** Readuce derularea orizontală pentru un rând aflat într-un [PivotScroll] / [FixedRowsScroll], cu margine comodă pe TV. */
 @Composable
 fun DefaultScroll(content: @Composable () -> Unit) {
     val default = LocalDefaultScroll.current
-    if (default == null) {
+    val spec = layoutSpec()
+    val density = LocalDensity.current
+    val horizontalSpec = if (spec.isTv && default != null) {
+        val leadPx = with(density) { spec.screenPadding.toPx() }
+        remember(leadPx, default) {
+            object : BringIntoViewSpec {
+                override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                    // Păstrăm o zonă comodă: marginea din stânga la padding și ~1 poster vizibil înainte în dreapta.
+                    val trailPx = leadPx + size * 0.85f
+                    if (containerSize <= leadPx + trailPx + size) {
+                        return default.calculateScrollDistance(offset, size, containerSize)
+                    }
+                    return when {
+                        offset < leadPx - 1f -> offset - leadPx
+                        offset + size > containerSize - trailPx + 1f -> (offset + size) - (containerSize - trailPx)
+                        else -> 0f
+                    }
+                }
+            }
+        }
+    } else {
+        default
+    }
+    if (horizontalSpec == null) {
         content()
     } else {
-        CompositionLocalProvider(LocalBringIntoViewSpec provides default) { content() }
+        CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalSpec) { content() }
     }
 }
 
@@ -85,6 +115,7 @@ class HomeRows(
     private val requesters = mutableMapOf<String, FocusRequester>()
     private var focused: String? = null
     private var moving: String? = null
+    private var targetIndex: Int? = null
     private var scroll: Job? = null
 
     fun register(key: String, requester: FocusRequester) { requesters[key] = requester }
@@ -105,8 +136,7 @@ class HomeRows(
             Key.DirectionDown -> 1
             else -> return false
         }
-        if (moving != null) return true
-        val current = keys.indexOf(focused ?: return false)
+        val current = targetIndex?.takeIf { moving != null } ?: keys.indexOf(focused ?: return false)
         if (current < 0) return false
         val next = if (step > 0) {
             (current + 1 until keys.size).firstOrNull { keys[it] != null }
@@ -117,17 +147,21 @@ class HomeRows(
         val target = checkNotNull(keys[next])
         scroll?.cancel()
         moving = target
+        targetIndex = next
         scroll = scope.launch {
             try {
                 if (animate) state.animateScrollToItem(next) else state.scrollToItem(next)
-                repeat(3) {
+                repeat(4) {
                     withFrameNanos { }
                     // Rândul se poate schimba între derulare și următorul cadru, la încărcarea datelor.
                     runCatching { requesters[target]?.requestFocus() }
                     if (focused == target) return@launch
                 }
             } finally {
-                moving = null
+                if (moving == target) {
+                    moving = null
+                    targetIndex = null
+                }
             }
         }
         return true
@@ -197,3 +231,51 @@ fun KeepFocusedContentVisible(enabled: Boolean, content: @Composable () -> Unit)
 @Composable
 fun Modifier.peekRow(): Modifier =
     LocalHomeRows.current?.let { height(it.slotHeight) } ?: this
+
+/** Declanșează încărcarea următoarei pagini când utilizatorul se apropie de capătul unui rând orizontal. */
+@Composable
+fun InfiniteRowEffect(
+    state: LazyListState,
+    hasMore: Boolean,
+    loading: Boolean,
+    onLoadMore: () -> Unit,
+    threshold: Int = 6,
+) {
+    if (!hasMore || loading) return
+    val currentOnLoadMore by rememberUpdatedState(onLoadMore)
+    LaunchedEffect(state, hasMore, loading) {
+        snapshotFlow {
+            val info = state.layoutInfo
+            val total = info.totalItemsCount
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            total > 0 && last >= total - 1 - threshold
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect { currentOnLoadMore() }
+    }
+}
+
+/** Declanșează încărcarea următoarei pagini când utilizatorul se apropie de capătul unei grile. */
+@Composable
+fun InfiniteGridEffect(
+    state: LazyGridState,
+    hasMore: Boolean,
+    loading: Boolean,
+    onLoadMore: () -> Unit,
+    threshold: Int = 8,
+) {
+    if (!hasMore || loading) return
+    val currentOnLoadMore by rememberUpdatedState(onLoadMore)
+    LaunchedEffect(state, hasMore, loading) {
+        snapshotFlow {
+            val info = state.layoutInfo
+            val total = info.totalItemsCount
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            total > 0 && last >= total - 1 - threshold
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect { currentOnLoadMore() }
+    }
+}

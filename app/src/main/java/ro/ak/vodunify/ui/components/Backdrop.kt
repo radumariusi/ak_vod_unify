@@ -68,7 +68,7 @@ val LocalBackdrop = staticCompositionLocalOf<BackdropState?> { null }
 
 /** Imaginea de fundal cu degradeurile AK VOD: stânga și jos se topesc în culoarea fundalului. */
 @Composable
-fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 0.86f, settleMillis: Long = 350) {
+fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 0.86f, settleMillis: Long = 240) {
     var shown by remember { mutableStateOf(url) }
     LaunchedEffect(url) {
         if (shown != null && url != shown) delay(settleMillis)

@@ -4,9 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.grid.GridCells
 import ro.ak.vodunify.ui.components.rowSpacing
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -33,6 +31,8 @@ import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.ErrorPanel
+import ro.ak.vodunify.ui.components.InfiniteGridEffect
+import ro.ak.vodunify.ui.components.KeepFocusedContentVisible
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.OutlinedButton
 import ro.ak.vodunify.ui.components.PosterCard
@@ -54,37 +54,36 @@ fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
         if (idx >= 0) 1 + idx else null
     }
     TabBackToStart { grid.scrollToItem(0) }
+    InfiniteGridEffect(grid, hasMore = state.canLoadMore, loading = state.loading, onLoadMore = viewModel::loadMore)
 
-    LazyVerticalGrid(
-        state = grid,
-        columns = if (spec.isTv) GridCells.Adaptive(spec.posterWidth - 8.dp) else GridCells.FixedSize(spec.posterWidth),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
-        // Aceeași distanță între postere ca în rândurile din Acasă.
-        horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-        verticalArrangement = Arrangement.spacedBy(rowSpacing()),
-    ) {
-        item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
-            Filters(state.filters, state.genres, state.services, periods, viewModel)
-        }
-        val error = state.error
-        when {
-            error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }) { ErrorPanel(error, onRetry = viewModel::reload) }
-            state.items.isEmpty() && !state.loading -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                Text("Nimic cu filtrele astea. Încearcă altă combinație.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    KeepFocusedContentVisible(spec.isTv) {
+        LazyVerticalGrid(
+            state = grid,
+            columns = GridCells.FixedSize(spec.posterWidth),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
+            // Aceeași distanță între postere și aceeași mărime a posterelor ca pe toate ecranele.
+            horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+            verticalArrangement = Arrangement.spacedBy(rowSpacing()),
+        ) {
+            item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+                Filters(state.filters, state.genres, state.services, periods, viewModel)
             }
-        }
-        items(state.items, key = { it.mediaKey }) { PosterCard(it, rowKey = "discover", fillCell = spec.isTv) }
-        if (state.loading) {
-            item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LoadingPanel() }
-        } else if (state.canLoadMore) {
-            item(key = "more", span = { GridItemSpan(maxLineSpan) }) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    OutlinedButton(onClick = viewModel::loadMore) { Text("Mai multe") }
+            val error = state.error
+            when {
+                error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
+                    ErrorPanel(error, onRetry = if (state.items.isNotEmpty()) viewModel::loadMore else viewModel::reload)
+                }
+                state.items.isEmpty() && !state.loading -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                    Text("Nimic cu filtrele astea. Încearcă altă combinație.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            items(state.items, key = { it.mediaKey }) { PosterCard(it, rowKey = "discover") }
+            if (state.loading) {
+                item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LoadingPanel() }
+            }
+            item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = state.filters.service != null) }
         }
-        item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = state.filters.service != null) }
     }
 }
 

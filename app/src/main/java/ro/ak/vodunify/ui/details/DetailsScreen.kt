@@ -81,6 +81,7 @@ import ro.ak.vodunify.core.playback.WatchOptions
 import ro.ak.vodunify.core.tracking.TitleTrackState
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.Button
+import ro.ak.vodunify.ui.components.DefaultScroll
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.ErrorPanel
 import ro.ak.vodunify.ui.components.FocusCard
@@ -102,6 +103,7 @@ import ro.ak.vodunify.ui.components.tvTitleHeroHeight
 import ro.ak.vodunify.ui.components.TitleRow
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.openUrl
+import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
 import ro.ak.vodunify.ui.watch.WatchChooserHost
 import ro.ak.vodunify.ui.watch.WatchChooserViewModel
@@ -219,6 +221,7 @@ private fun Overview(
     val track by viewModel.trackState.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
+    val recs by viewModel.recsPaging.collectAsStateWithLifecycle()
     val primaryFocus = remember { FocusRequester() }
     val episodesFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
@@ -295,7 +298,15 @@ private fun Overview(
                 }
                 item(key = "info") { InfoLines(details, Modifier.padding(horizontal = spec.screenPadding)) }
                 item(key = "cast") { PersonRow("Distribuție", details.cast) }
-                item(key = "recs") { TitleRow("Recomandări", details.recommendations) }
+                item(key = "recs") {
+                    TitleRow(
+                        "Recomandări",
+                        recs.items.ifEmpty { details.recommendations },
+                        hasMore = recs.hasMore,
+                        loadingMore = recs.loading,
+                        onLoadMore = viewModel::loadMoreRecommendations,
+                    )
+                }
                 item(key = "studios") { StudioRow(details.studios) }
                 item(key = "attribution") { AttributionNote() }
             }
@@ -721,10 +732,11 @@ private fun StudioRow(studios: List<StudioRef>) {
     val actions = LocalCatalogActions.current
     Column {
         SectionTitle("Studiouri și rețele")
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        DefaultScroll {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+            ) {
             items(studios, key = { "${it.kind}:${it.id}" }) { studio ->
                 FocusCard(onClick = { actions.openStudio(studio.kind, studio.id) }, modifier = Modifier.width(160.dp)) {
                     Column(
@@ -754,6 +766,7 @@ private fun StudioRow(studios: List<StudioRef>) {
                         Text(studio.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
+            }
             }
         }
     }

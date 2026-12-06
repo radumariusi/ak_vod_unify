@@ -163,7 +163,13 @@ fun CalendarScreen(
     val visible = remember(state) { state.visible }
     val inMonth = state.mode == CalendarMode.MONTH
     val grouped = remember(visible) { groupSameDayReleases(visible) }
-    val shown = if (inMonth) null else grouped.firstOrNull { it.key == focusedTitle } ?: grouped.firstOrNull()
+    var settledTitle by rememberSaveable(period) { mutableStateOf(focusedTitle) }
+    LaunchedEffect(focusedTitle, grouped) {
+        val target = focusedTitle
+        if (settledTitle != null && target != null && settledTitle != target) delay(85)
+        settledTitle = target
+    }
+    val shown = if (inMonth) null else grouped.firstOrNull { it.key == settledTitle } ?: grouped.firstOrNull()
     val onFocus: (CalendarItem) -> Unit = { focusedTitle = it.key }
     SideEffect { onBackdropChange(shown?.backdropUrl) }
     DisposableEffect(onBackdropChange) {
