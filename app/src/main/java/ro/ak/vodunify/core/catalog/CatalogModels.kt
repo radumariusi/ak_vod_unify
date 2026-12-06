@@ -207,6 +207,12 @@ internal fun homeProviderIds(service: StreamingService, directory: List<Provider
         ?.mapTo(linkedSetOf()) { it.id }
         ?: service.tmdbProviderIds
 
+data class PersonCreditGroup(
+    val id: String,
+    val label: String,
+    val items: List<CatalogItem>,
+)
+
 data class PersonDetails(
     val id: Long,
     val name: String,
@@ -220,6 +226,8 @@ data class PersonDetails(
     val shows: List<CatalogItem>,
     /** Filmografia, filme și seriale împreună, după popularitate. */
     val credits: List<CatalogItem> = movies + shows,
+    /** Filmografia separată pe categorii (Actor, Regizor, Scenarist, Producător etc.). */
+    val creditGroups: List<PersonCreditGroup> = emptyList(),
 )
 
 data class StudioDetails(

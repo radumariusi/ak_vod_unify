@@ -46,11 +46,12 @@ import ro.ak.vodunify.core.catalog.SearchType
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.ErrorPanel
 import ro.ak.vodunify.ui.components.InfiniteGridEffect
-import ro.ak.vodunify.ui.components.KeepFocusedContentVisible
+import ro.ak.vodunify.ui.components.GridFocusScroll
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.PersonCard
 import ro.ak.vodunify.ui.components.PosterCard
 import ro.ak.vodunify.ui.components.TextInput
+import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.rememberRestoringGridState
 import java.time.Year
@@ -86,15 +87,15 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
     TabBackToStart { grid.scrollToItem(0) }
     InfiniteGridEffect(grid, hasMore = state.canLoadMore, loading = state.loading, onLoadMore = viewModel::loadMore)
 
-    KeepFocusedContentVisible(spec.isTv) {
+    GridFocusScroll(spec.isTv) {
         LazyVerticalGrid(
             state = grid,
-            columns = GridCells.FixedSize(spec.posterWidth),
+            columns = GridCells.Adaptive(spec.gridPosterMinWidth),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
-            // Aceeași distanță între postere ca în rândurile din Acasă.
+            contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 4.dp, bottom = 18.dp),
+            // Aceeași distanță între postere și fără coloană lipsă în dreapta pe nicio rezoluție.
             horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            verticalArrangement = Arrangement.spacedBy(rowSpacing()),
+            verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
         ) {
             item(key = "query", span = { GridItemSpan(maxLineSpan) }) {
                 if (spec.isTv) {
@@ -160,8 +161,8 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                 }
                 items(list, key = { resultKey(it) }) { result ->
                     when (result) {
-                        is SearchResult.Title -> PosterCard(result.item, rowKey = "search")
-                        is SearchResult.Person -> PersonCard(result.person.copy(role = result.knownFor))
+                        is SearchResult.Title -> PosterCard(result.item, rowKey = "search", fillCell = true)
+                        is SearchResult.Person -> PersonCard(result.person.copy(role = result.knownFor), fillCell = true)
                     }
                 }
             }

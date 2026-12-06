@@ -37,10 +37,12 @@ import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.HomeRowFocus
 import ro.ak.vodunify.ui.components.HomeRows
 import ro.ak.vodunify.ui.components.LocalHomeRows
-import ro.ak.vodunify.ui.components.KeepFocusedContentVisible
+import androidx.compose.foundation.layout.aspectRatio
+import ro.ak.vodunify.ui.components.GridFocusScroll
 import ro.ak.vodunify.ui.components.InfiniteGridEffect
 import ro.ak.vodunify.ui.components.InfiniteRowEffect
 import ro.ak.vodunify.ui.components.SectionTitle
+import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.peekRow
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.components.tvHomeRowHeight
@@ -136,15 +138,15 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     TabBackToStart { grid.scrollToItem(0) }
     InfiniteGridEffect(grid, hasMore = state.hasMore, loading = state.loading, onLoadMore = viewModel::loadMoreGrid)
 
-    KeepFocusedContentVisible(spec.isTv) {
+    GridFocusScroll(spec.isTv) {
         LazyVerticalGrid(
             state = grid,
-            columns = GridCells.FixedSize(spec.posterWidth),
+            columns = GridCells.Adaptive(spec.gridPosterMinWidth),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
-            // Aceeași distanță între postere ca în rândurile din Acasă.
+            contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 4.dp, bottom = 18.dp),
+            // Aceeași distanță între postere și fără coloană lipsă în dreapta pe nicio rezoluție.
             horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            verticalArrangement = Arrangement.spacedBy(rowSpacing()),
+            verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -213,7 +215,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                         item(key = "în-curs", span = { GridItemSpan(maxLineSpan) }) {
                             Text("În curs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
-                        items(started, key = { it.key }) { item -> LibraryCard(item) }
+                        items(started, key = { it.key }) { item -> LibraryCard(item, fillCell = true) }
                     }
                     val saved = state.items.filter { it.posterStage == PosterStage.UNWATCHED }
                     listOf(TitleKind.MOVIE to "Vreau să văd Filme", TitleKind.TV to "Vreau să văd Seriale").forEach { (kind, title) ->
@@ -224,14 +226,14 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                                 if (part.isEmpty()) EmptyWatchlist()
                             }
                         }
-                        items(part, key = { it.key }) { item -> LibraryCard(item) }
+                        items(part, key = { it.key }) { item -> LibraryCard(item, fillCell = true) }
                     }
                     val watched = state.items.filter { it.posterStage == PosterStage.WATCHED }
                     if (watched.isNotEmpty()) {
                         item(key = "văzute", span = { GridItemSpan(maxLineSpan) }) {
                             Text("Văzute", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
-                        items(watched, key = { it.key }) { item -> LibraryCard(item) }
+                        items(watched, key = { it.key }) { item -> LibraryCard(item, fillCell = true) }
                     }
                 }
                 state.items.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
@@ -240,7 +242,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                else -> items(state.items, key = { it.key }) { item -> LibraryCard(item) }
+                else -> items(state.items, key = { it.key }) { item -> LibraryCard(item, fillCell = true) }
             }
         }
     }
@@ -356,13 +358,14 @@ private fun EmptyWatchlist(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun LibraryCard(item: LibraryItem, rowKey: String = "library") {
+private fun LibraryCard(item: LibraryItem, rowKey: String = "library", fillCell: Boolean = false) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
     // Fără text sub poster (ca peste tot): episodul / progresul stă pe poster.
     FocusCard(
         onClick = { item.tmdbId?.let { actions.openTitle(item.kind, it) } },
-        modifier = Modifier.wrapContentSize().size(spec.posterWidth, spec.posterHeight),
+        modifier = if (fillCell) Modifier.fillMaxWidth().aspectRatio(2f / 3) else
+            Modifier.wrapContentSize().size(spec.posterWidth, spec.posterHeight),
         restoreKey = "$rowKey|${item.key}",
         // OK ținut apăsat: meniul titlului (scoate din Lista mea, văzut / nevăzut, Continuă vizionarea).
         onLongClick = {

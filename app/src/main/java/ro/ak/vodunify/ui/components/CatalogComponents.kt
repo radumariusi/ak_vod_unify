@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -224,6 +225,10 @@ val LocalPosterLongPress = staticCompositionLocalOf<(() -> Unit)?> { null }
 @Composable
 fun rowSpacing() = if (layoutSpec().isTv) 18.dp else 12.dp
 
+/** Spațiul vertical dintre rândurile unei grile (permite 2 rânduri întregi + filtre sub bara de sus pe TV). */
+@Composable
+fun gridVerticalSpacing() = if (layoutSpec().isTv) 14.dp else 12.dp
+
 @Composable
 fun TitleRow(
     title: String,
@@ -263,20 +268,23 @@ fun TitleRow(
 
 /** Actor / membru al echipei, ca în AK VOD Hub: fotografie dreptunghiulară, numele și rolul dedesubt. */
 @Composable
-fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier) {
+fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: Boolean = false) {
     val actions = LocalCatalogActions.current
     val tv = layoutSpec().isTv
-    val w = if (tv) 96.dp else 84.dp
-    Column(modifier.wrapContentSize().width(w + 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    val w = if (tv) 90.dp else 84.dp
+    Column(
+        modifier = if (fillCell) modifier.fillMaxWidth() else modifier.wrapContentSize().width(w + 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         FocusCard(
             onClick = { actions.openPerson(person.id) },
-            modifier = Modifier.size(w, w * 1.5f),
+            modifier = if (fillCell) Modifier.fillMaxWidth().aspectRatio(2f / 3) else Modifier.size(w, w * 1.5f),
             shape = RoundedCornerShape(10.dp),
             restoreKey = "person|${person.id}|${person.role}",
         ) {
             NetworkImage(person.profileUrl, person.name, Modifier.fillMaxSize(), fallbackText = initials(person.name))
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
             person.name,
             style = MaterialTheme.typography.labelLarge,
@@ -307,10 +315,10 @@ fun PersonRow(title: String, people: List<PersonSummary>) {
         SectionTitle(title)
         DefaultScroll {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
             ) {
-                items(people, key = { "${it.id}:${it.role}" }) { PersonCard(it) }
+                itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }) { _, person -> PersonCard(person) }
             }
         }
     }

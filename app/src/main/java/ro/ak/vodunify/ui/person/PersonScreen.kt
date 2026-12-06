@@ -1,7 +1,10 @@
 package ro.ak.vodunify.ui.person
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -27,21 +31,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ro.ak.vodunify.core.catalog.PersonCreditGroup
 import ro.ak.vodunify.core.catalog.PersonDetails
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.ErrorPanel
+import ro.ak.vodunify.ui.components.FilterChip
 import ro.ak.vodunify.ui.components.FocusCard
-import ro.ak.vodunify.ui.components.KeepFocusedContentVisible
+import ro.ak.vodunify.ui.components.GridFocusScroll
 import ro.ak.vodunify.ui.components.LoadState
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.NetworkImage
 import ro.ak.vodunify.ui.components.PosterCard
+import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.layoutSpec
+import ro.ak.vodunify.ui.components.rememberRestoringGridState
+import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
 import java.time.LocalDate
 import java.time.Period
@@ -57,73 +67,168 @@ fun PersonScreen(viewModel: PersonViewModel = hiltViewModel()) {
 }
 
 /**
- * Pagina unui actor, ca în AK VOD Hub: fotografia, datele (născut, vârsta, locul, ce face), biografia
- * pe scurt (OK o deschide toată) și filmografia ca grilă de postere, filme și seriale împreună.
+ * Pagina unei persoane (regizor, scenarist, compozitor, producător, actor): fotografia, datele (născut,
+ * vârsta, locul, departamentul), biografia pe scurt (OK o deschide toată) și filmografia ca grilă de postere.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PersonContent(person: PersonDetails) {
     val spec = layoutSpec()
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val groups = remember(person) {
+        person.creditGroups.ifEmpty {
+            if (person.credits.isEmpty()) emptyList()
+            else listOf(PersonCreditGroup("all", "Filme și seriale", person.credits))
+        }
+    }
+    var selectedCategory by rememberSaveable(person.id) { mutableStateOf<String?>(null) }
+    val activeGroupId = selectedCategory?.takeIf { id -> groups.any { it.id == id } }
+    val visibleGroups = remember(groups, activeGroupId) {
+        if (activeGroupId == null) groups else groups.filter { it.id == activeGroupId }
+    }
     val focus = remember { FocusRequester() }
-    if (spec.isTv) LaunchedEffect(person.id) { runCatching { focus.requestFocus() } }
+    val grid = rememberRestoringGridState { cardKey ->
+        var idx = 1 // header
+        for (group in visibleGroups) {
+            if (visibleGroups.size > 1) idx++
+            val pos = group.items.indexOfFirst { "person_${group.id}|${it.mediaKey}" == cardKey }
+            if (pos >= 0) return@rememberRestoringGridState idx + pos
+            idx += group.items.size
+        }
+        null
+    }
+    val activeHeader = remember(person.id) { mutableStateOf(false) }
+    var headerFocusTick by remember(person.id) { mutableIntStateOf(0) }
+    val returning = returningFocus()
+    if (spec.isTv) {
+        LaunchedEffect(person.id) {
+            if (returning == null) runCatching { focus.requestFocus() }
+        }
+        LaunchedEffect(headerFocusTick) {
+            if (headerFocusTick > 0 && (grid.firstVisibleItemIndex != 0 || grid.firstVisibleItemScrollOffset != 0)) {
+                grid.animateScrollToItem(0)
+            }
+        }
+    }
 
-    KeepFocusedContentVisible(spec.isTv) {
+    GridFocusScroll(spec.isTv, suppress = { activeHeader.value && !expanded }) {
         LazyVerticalGrid(
-            columns = GridCells.FixedSize(spec.posterWidth),
+            state = grid,
+            columns = GridCells.Adaptive(spec.gridPosterMinWidth),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
+            contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 8.dp, bottom = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            verticalArrangement = Arrangement.spacedBy(rowSpacing()),
+            verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
         ) {
             item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    NetworkImage(
-                        person.profileUrl,
-                        person.name,
-                        Modifier.size(104.dp, 156.dp).clip(RoundedCornerShape(10.dp)),
-                        fallbackText = person.name,
-                    )
-                    Column(Modifier.widthIn(max = 820.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(person.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        personLines(person).forEach {
-                            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val headerFocusMod = if (spec.isTv) {
+                    Modifier
+                        .onFocusChanged {
+                            activeHeader.value = it.hasFocus
+                            if (it.hasFocus) headerFocusTick++
                         }
-                        if (person.biography.isNotBlank()) {
-                            // Focusabil: pe TV biografia se deschide toată cu OK, pe telefon cu tap.
-                            FocusCard(
-                                onClick = { expanded = !expanded },
-                                focusScale = 1.01f,
-                                modifier = Modifier.focusRequester(focus),
-                            ) {
-                                Column(Modifier.padding(10.dp)) {
-                                    Text(
-                                        person.biography,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = if (expanded) Int.MAX_VALUE else 4,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        if (expanded) "Mai puțin" else "Citește tot",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.secondary,
-                                    )
+                        .focusGroup()
+                } else {
+                    Modifier
+                }
+                Column(Modifier.fillMaxWidth().then(headerFocusMod), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        NetworkImage(
+                            person.profileUrl,
+                            person.name,
+                            Modifier.size(if (spec.isTv) 92.dp else 104.dp, if (spec.isTv) 138.dp else 156.dp).clip(RoundedCornerShape(10.dp)),
+                            fallbackText = initials(person.name),
+                        )
+                        Column(Modifier.widthIn(max = 820.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (person.biography.isNotBlank()) {
+                                Text(person.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                personLines(person).forEach {
+                                    Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                // Focusabil: pe TV biografia se deschide toată cu OK, iar sus din postere revine complet la capăt.
+                                FocusCard(
+                                    onClick = { expanded = !expanded },
+                                    focusScale = 1.01f,
+                                    modifier = Modifier.focusRequester(focus),
+                                ) {
+                                    Column(Modifier.padding(10.dp)) {
+                                        Text(
+                                            person.biography,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = if (expanded) Int.MAX_VALUE else 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            if (expanded) "Mai puțin" else "Citește tot",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                        )
+                                    }
+                                }
+                            } else {
+                                // Chiar fără biografie, antetul rămâne focusabil ca să poți urca din grilă până sus de tot.
+                                FocusCard(
+                                    onClick = {},
+                                    focusScale = 1.01f,
+                                    modifier = Modifier.focusRequester(focus),
+                                ) {
+                                    Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(person.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                        personLines(person).forEach {
+                                            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
                                 }
                             }
                         }
-                        Text(
-                            "Filme și seriale (${person.credits.size})",
+                    }
+                    when {
+                        groups.size > 1 -> FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
+                        ) {
+                            val totalDistinct = groups.flatMap { g -> g.items.map { it.mediaKey } }.distinct().size
+                            FilterChip(
+                                selected = activeGroupId == null,
+                                onClick = { selectedCategory = null },
+                                label = { Text("Toate ($totalDistinct)") },
+                            )
+                            groups.forEach { group ->
+                                FilterChip(
+                                    selected = activeGroupId == group.id,
+                                    onClick = { selectedCategory = group.id },
+                                    label = { Text("${group.label} (${group.items.size})") },
+                                )
+                            }
+                        }
+                        groups.size == 1 -> Text(
+                            "${groups[0].label} (${groups[0].items.size})",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 6.dp),
                         )
                     }
                 }
             }
-            items(person.credits, key = { it.mediaKey }) { item -> PosterCard(item, rowKey = "person") }
+            visibleGroups.forEach { group ->
+                if (visibleGroups.size > 1) {
+                    item(key = "section_${group.id}", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            "${group.label} (${group.items.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                items(group.items, key = { "${group.id}:${it.mediaKey}" }) { item ->
+                    PosterCard(item, rowKey = "person_${group.id}", fillCell = true)
+                }
+            }
             item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = false) }
         }
     }
 }
+
+private fun initials(name: String) = name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }
 
 /** „Născut pe 1967-01-30 (vârsta 59)”, locul nașterii, ce face. */
 private fun personLines(person: PersonDetails): List<String> {

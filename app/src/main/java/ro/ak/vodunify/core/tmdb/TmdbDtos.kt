@@ -37,6 +37,7 @@ data class TmdbListItem(
     @SerialName("known_for_department") val knownForDepartment: String? = null,
     val character: String? = null,
     val job: String? = null,
+    val department: String? = null,
     val adult: Boolean = false,
     @SerialName("origin_country") val originCountry: List<String> = emptyList(),
 )
@@ -181,12 +182,20 @@ data class TmdbTitleDetails(
     @SerialName("last_episode_to_air") val lastEpisodeToAir: TmdbEpisodeRef? = null,
     @SerialName("imdb_id") val imdbId: String? = null,
     @SerialName("external_ids") val externalIds: TmdbExternalIds? = null,
+    @SerialName("created_by") val createdBy: List<TmdbCreator> = emptyList(),
     val credits: TmdbCredits? = null,
     @SerialName("aggregate_credits") val aggregateCredits: TmdbCredits? = null,
     @SerialName("watch/providers") val watchProviders: TmdbWatchProviders? = null,
     val recommendations: TmdbPage<TmdbListItem>? = null,
     val videos: TmdbVideoList? = null,
     val images: TmdbImageList? = null,
+)
+
+@Serializable
+data class TmdbCreator(
+    val id: Long,
+    val name: String,
+    @SerialName("profile_path") val profilePath: String? = null,
 )
 
 @Serializable

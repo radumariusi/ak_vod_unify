@@ -396,13 +396,7 @@ class CatalogRepository @Inject constructor(
             genreIds = dto.genres.map { it.id },
         )
         val credits = dto.credits
-        val crewJobs = listOf("Director", "Screenplay", "Writer", "Creator", "Executive Producer", "Original Music Composer")
-        val crew = credits?.crew.orEmpty()
-            .filter { it.job in crewJobs }
-            .sortedBy { crewJobs.indexOf(it.job.orEmpty()) }
-            .distinctBy { it.id }
-            .take(8)
-            .map { PersonSummary(it.id, it.name, TmdbImages.profile(it.profilePath), jobLabel(it.job)) }
+        val crew = mapTitleCrew(credits, dto.createdBy)
 
         val studios = buildList {
             dto.networks.forEach { add(StudioRef(it.id, StudioKind.NETWORK, it.name, TmdbImages.logo(it.logoPath))) }
@@ -459,15 +453,6 @@ class CatalogRepository @Inject constructor(
             TmdbClient.LONG_TTL,
         )
         return TmdbImages.titleLogo(TmdbMappers.logoPath(images.logos, settings.logoLanguage))
-    }
-
-    private fun jobLabel(job: String?) = when (job) {
-        "Director" -> "Regie"
-        "Screenplay", "Writer" -> "Scenariu"
-        "Creator" -> "Creator"
-        "Executive Producer" -> "Producător executiv"
-        "Original Music Composer" -> "Muzică"
-        else -> job
     }
 
     /** Salvează titlul în `media` și disponibilitatea pe piață în `availability`. */
@@ -545,9 +530,15 @@ class CatalogRepository @Inject constructor(
             ""
         }
         val credits = dto.combinedCredits
+        val groups = mapPersonCreditGroups(
+            cast = credits?.cast.orEmpty(),
+            crew = credits?.crew.orEmpty(),
+            language = settings.language,
+            primaryDepartment = dto.knownForDepartment,
+        )
         val all = (credits?.cast.orEmpty() + credits?.crew.orEmpty())
             .sortedByDescending { it.popularity ?: 0.0 }
-        val items = TmdbMappers.items(all, settings.language)
+        val items = TmdbMappers.items(all, settings.language).distinctBy { it.mediaKey }
         return PersonDetails(
             id = dto.id,
             name = dto.name,
@@ -560,6 +551,7 @@ class CatalogRepository @Inject constructor(
             movies = items.filter { it.kind == TitleKind.MOVIE },
             shows = items.filter { it.kind == TitleKind.TV },
             credits = items,
+            creditGroups = groups,
         )
     }
 
@@ -720,6 +712,130 @@ class CatalogRepository @Inject constructor(
         const val MAX_ROW_PAGES = 50
     }
 
+}
+
+private val CREW_JOB_PRIORITY = listOf(
+    "Director",
+    "Creator",
+    "Screenplay",
+    "Writer",
+    "Story",
+    "Original Music Composer",
+    "Music",
+    "Producer",
+    "Executive Producer",
+)
+
+private fun crewJobLabel(job: String?) = when (job) {
+    "Director" -> "Regie"
+    "Screenplay", "Writer", "Story" -> "Scenariu"
+    "Creator" -> "Creator"
+    "Producer" -> "Producător"
+    "Executive Producer" -> "Producător executiv"
+    "Original Music Composer", "Music" -> "Muzică"
+    else -> job
+}
+
+/** Extrage regizorul, creatorii, scenariștii, compozitorul și producătorii (inclusiv cei fără fotografie). */
+internal fun mapTitleCrew(
+    credits: ro.ak.vodunify.core.tmdb.TmdbCredits?,
+    createdBy: List<ro.ak.vodunify.core.tmdb.TmdbCreator> = emptyList(),
+): List<PersonSummary> {
+    val raw = credits?.crew.orEmpty()
+        .filter { it.job in CREW_JOB_PRIORITY }
+        .sortedBy { CREW_JOB_PRIORITY.indexOf(it.job.orEmpty()) }
+        .map { Triple(it.id, it.name to TmdbImages.profile(it.profilePath), crewJobLabel(it.job)) } +
+        createdBy.map { Triple(it.id, it.name to TmdbImages.profile(it.profilePath), crewJobLabel("Creator")) }
+    return raw
+        .groupBy { it.first }
+        .values
+        .map { entries ->
+            val first = entries.first()
+            val roles = entries.mapNotNull { it.third }.distinct().take(2).joinToString(" · ")
+            PersonSummary(first.first, first.second.first, first.second.second, roles.ifBlank { null })
+        }
+        .take(16)
+}
+
+private data class PersonCategorySpec(val id: String, val label: String)
+
+private val PERSON_CATEGORY_ORDER = listOf(
+    "acting",
+    "directing",
+    "creator",
+    "writing",
+    "production",
+    "music",
+    "camera",
+    "editing",
+    "art",
+    "costume",
+    "vfx",
+    "crew",
+)
+
+private fun personCrewCategory(job: String?, department: String?): PersonCategorySpec = when {
+    job == "Creator" -> PersonCategorySpec("creator", "Creator")
+    job in setOf("Director", "Co-Director", "Series Director") || department == "Directing" ->
+        PersonCategorySpec("directing", "Regizor")
+    job in setOf("Screenplay", "Writer", "Story", "Teleplay", "Author", "Novel", "Characters") || department == "Writing" ->
+        PersonCategorySpec("writing", "Scenarist")
+    job in setOf("Original Music Composer", "Music", "Composer", "Songs") || department == "Sound" ->
+        PersonCategorySpec("music", "Muzică / Sunet")
+    job in setOf("Producer", "Executive Producer", "Co-Producer", "Associate Producer", "Showrunner") || department == "Production" ->
+        PersonCategorySpec("production", "Producător")
+    job == "Director of Photography" || department == "Camera" ->
+        PersonCategorySpec("camera", "Imagine")
+    department == "Editing" -> PersonCategorySpec("editing", "Montaj")
+    department == "Art" -> PersonCategorySpec("art", "Scenografie")
+    department == "Costume & Make-Up" -> PersonCategorySpec("costume", "Costume și machiaj")
+    department == "Visual Effects" -> PersonCategorySpec("vfx", "Efecte vizuale")
+    else -> PersonCategorySpec("crew", "Echipă tehnică")
+}
+
+private fun primaryCategoryId(department: String?): String? = when (department) {
+    "Acting" -> "acting"
+    "Directing" -> "directing"
+    "Writing" -> "writing"
+    "Production" -> "production"
+    "Sound" -> "music"
+    "Camera" -> "camera"
+    "Editing" -> "editing"
+    else -> null
+}
+
+/** Grupează filmografia unei persoane pe roluri (Actor, Regizor, Scenarist, Producător etc.), ordonând rolul principal primul. */
+internal fun mapPersonCreditGroups(
+    cast: List<TmdbListItem>,
+    crew: List<TmdbListItem>,
+    language: ContentLanguage,
+    primaryDepartment: String? = null,
+): List<PersonCreditGroup> {
+    val actingItems = TmdbMappers.items(
+        cast.sortedByDescending { it.popularity ?: 0.0 },
+        language,
+    ).distinctBy { it.mediaKey }
+
+    val crewGrouped = crew
+        .map { dto -> personCrewCategory(dto.job, dto.department) to dto }
+        .groupBy { it.first }
+        .mapNotNull { (spec, entries) ->
+            val items = TmdbMappers.items(
+                entries.map { it.second }.sortedByDescending { it.popularity ?: 0.0 },
+                language,
+            ).distinctBy { it.mediaKey }
+            if (items.isEmpty()) null else PersonCreditGroup(spec.id, spec.label, items)
+        }
+
+    val allGroups = buildList {
+        if (actingItems.isNotEmpty()) add(PersonCreditGroup("acting", "Actor", actingItems))
+        addAll(crewGrouped)
+    }
+    val primaryId = primaryCategoryId(primaryDepartment)
+    return allGroups.sortedWith(
+        compareBy<PersonCreditGroup> { it.id != primaryId }
+            .thenBy { PERSON_CATEGORY_ORDER.indexOf(it.id).let { idx -> if (idx >= 0) idx else Int.MAX_VALUE } },
+    )
 }
 
 /** Numărul total de episoade ale serialului (fără „Speciale”), inclusiv episoadele anunțate din sezoanele existente. */
