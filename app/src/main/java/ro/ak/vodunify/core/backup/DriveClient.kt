@@ -50,7 +50,42 @@ class DriveClient @Inject constructor(
     }
 
     suspend fun backups(folderId: String): List<DriveFile> =
-        list("'$folderId' in parents and trashed = false", orderBy = "createdTime desc")
+        list("'$folderId' in parents and name != '$SYNC_FILE' and trashed = false", orderBy = "createdTime desc")
+
+    suspend fun findFile(folderId: String, name: String): DriveFile? =
+        list("'$folderId' in parents and name = '$name' and trashed = false").firstOrNull()
+
+    suspend fun downloadText(id: String): String {
+        val token = auth.token()
+        return withContext(Dispatchers.IO) {
+            http.newCall(Request.Builder().url("$API/files/$id?alt=media").header("Authorization", "Bearer $token").build())
+                .execute().use { resp ->
+                    check(resp)
+                    resp.body?.string().orEmpty()
+                }
+        }
+    }
+
+    suspend fun uploadText(folderId: String, existingId: String?, name: String, content: String): DriveFile {
+        if (existingId != null) {
+            val req = Request.Builder()
+                .url("$UPLOAD/files/$existingId?uploadType=media&fields=id,name,size,createdTime")
+                .patch(content.toRequestBody(JSON))
+            return json.decodeFromString(DriveFile.serializer(), call(req))
+        }
+        val meta = buildJsonObject {
+            put("name", name)
+            put("parents", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(folderId)) })
+        }.toString().toRequestBody(JSON)
+        val multipart = MultipartBody.Builder().setType("multipart/related".toMediaType())
+            .addPart(meta)
+            .addPart(content.toRequestBody(JSON))
+            .build()
+        val body = call(
+            Request.Builder().url("$UPLOAD/files?uploadType=multipart&fields=id,name,size,createdTime").post(multipart),
+        )
+        return json.decodeFromString(DriveFile.serializer(), body)
+    }
 
     suspend fun upload(folderId: String, name: String, file: File): DriveFile {
         val meta = buildJsonObject {
@@ -106,13 +141,14 @@ class DriveClient @Inject constructor(
         if (!resp.isSuccessful) throw IOException("Google Drive ${resp.code}: ${resp.body?.string().orEmpty().take(200)}")
     }
 
-    private companion object {
-        const val API = "https://www.googleapis.com/drive/v3"
-        const val UPLOAD = "https://www.googleapis.com/upload/drive/v3"
-        const val FOLDER = "AK VOD Unify backup"
-        const val FOLDER_MIME = "application/vnd.google-apps.folder"
-        val JSON = "application/json; charset=UTF-8".toMediaType()
-        val ZIP = "application/zip".toMediaType()
+    companion object {
+        private const val API = "https://www.googleapis.com/drive/v3"
+        private const val UPLOAD = "https://www.googleapis.com/upload/drive/v3"
+        private const val FOLDER = "AK VOD Unify backup"
+        const val SYNC_FILE = "ak-vod-unify-sync.json"
+        private const val FOLDER_MIME = "application/vnd.google-apps.folder"
+        private val JSON = "application/json; charset=UTF-8".toMediaType()
+        private val ZIP = "application/zip".toMediaType()
     }
 }
 

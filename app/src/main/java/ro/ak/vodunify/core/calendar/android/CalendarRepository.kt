@@ -1,5 +1,6 @@
 package ro.ak.vodunify.core.calendar.android
 
+import ro.ak.vodunify.core.playback.AppRegistry
 import ro.ak.vodunify.core.playback.PlaybackPreferences
 import ro.ak.vodunify.core.playback.PlaybackSettings
 import ro.ak.vodunify.core.playback.StreamingService
@@ -7,13 +8,14 @@ import ro.ak.vodunify.core.playback.TargetApp
 import ro.ak.vodunify.core.playback.TargetResolver
 import ro.ak.vodunify.core.calendar.model.Region
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.KSerializer
@@ -118,7 +120,9 @@ class CalendarRepository @Inject constructor(
      * fiecărui serviciu, din Aplicații și servicii), nu dintr-o listă separată a Calendarului.
      */
     private val installedApps: Flow<Set<TargetApp>> =
-        flow { emit(runCatching { resolver.installedApps().keys }.getOrDefault(emptySet())) }.flowOn(Dispatchers.IO)
+        merge(flowOf(0), AppRegistry.version, resolver.profileVersion)
+            .map { runCatching { resolver.profileApps().keys }.getOrDefault(emptySet()) }
+            .flowOn(Dispatchers.IO)
 
     private fun withAppsFromPlayback(s: CalendarSettings, p: PlaybackSettings, installed: Set<TargetApp>): CalendarSettings =
         CALENDAR_TO_SERVICE.entries.fold(s) { acc, (calendarId, serviceId) ->

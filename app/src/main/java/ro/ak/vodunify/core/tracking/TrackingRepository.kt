@@ -54,6 +54,7 @@ import ro.ak.vodunify.core.reconcile.LibraryEntry
 import ro.ak.vodunify.core.reconcile.LibraryStatus
 import ro.ak.vodunify.core.reconcile.ReconciledView
 import ro.ak.vodunify.core.reconcile.reconcile
+import ro.ak.vodunify.core.sync.SyncTombstoneStore
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -89,6 +90,7 @@ class TrackingRepository @Inject constructor(
     private val dao: TrackingDao,
     private val hidden: HiddenTitles,
     private val db: VodDatabase,
+    private val tombstones: SyncTombstoneStore,
 ) {
     /** Titlurile scoase de mână din Lista mea (vezi [HiddenTitles]). */
     val hiddenTitles: StateFlow<Map<String, Long>> get() = hidden.all
@@ -347,15 +349,19 @@ class TrackingRepository @Inject constructor(
     suspend fun clearSource(source: String) = dao.clearSource(source)
 
     /** Scoate titlul (filmul sau tot serialul) din „Continuă vizionarea”; revine dacă îl pornești din nou. */
-    suspend fun removeFromContinueWatching(mediaKey: String) = dao.deleteResumeFor(mediaKey)
+    suspend fun removeFromContinueWatching(mediaKey: String) {
+        dao.deleteResumeFor(mediaKey)
+        tombstones.recordResumeDeletion(mediaKey)
+    }
 
     // ---------- Fără trackeri externi: „Văzut” și „De văzut” se țin doar în baza locală ----------
 
     private suspend fun setWatchedLocally(media: MediaRef, watched: Boolean): Int {
         val now = Instant.now()
+        val nowMs = now.toEpochMilli()
         db.withTransaction {
             val id = "$LOCAL_SOURCE|${media.itemKey}"
-            dao.putOwnWrites(listOf(manualMark(media.itemKey, watched, now.toEpochMilli())))
+            dao.putOwnWrites(listOf(manualMark(media.itemKey, watched, nowMs)))
             if (watched) {
                 val event = WatchEvent(media, now, LOCAL_SOURCE)
                 val resume = dao.resumeById(id)
@@ -378,7 +384,12 @@ class TrackingRepository @Inject constructor(
             }
             if (media.type == MediaType.SHOW) dao.deleteResumeFor(media.titleKey) else dao.deleteResumeById(id)
         }
-        if (watched) hidden.show(media.titleKey)
+        if (watched) {
+            hidden.show(media.titleKey)
+            tombstones.recordUnhiddenTitle(media.titleKey, nowMs)
+        } else {
+            tombstones.recordHistoryDeletion(if (media.type == MediaType.EPISODE) media.itemKey else media.titleKey, nowMs)
+        }
         return 1
     }
 
@@ -416,12 +427,14 @@ class TrackingRepository @Inject constructor(
             }
         }
         hidden.show(show.titleKey)
+        tombstones.recordUnhiddenTitle(show.titleKey)
     }
 
     suspend fun clearSeriesHistory(show: MediaRef, seasons: List<Int>?): Int = db.withTransaction {
         val now = Instant.now()
         val keys = seasons?.map { seasonTrackingKey(show.titleKey, it) } ?: listOf(show.titleKey)
         dao.putOwnWrites(keys.map { manualMark(it, watched = false, at = now.toEpochMilli()) })
+        tombstones.recordHistoryDeletions(keys, now.toEpochMilli())
         if (seasons == null) {
             val removed = dao.deleteTitleHistory(show.titleKey, protectedSources)
             dao.removeWatchedFromVisibleSources(show.titleKey, protectedSources)
@@ -449,14 +462,17 @@ class TrackingRepository @Inject constructor(
     }
 
     private suspend fun setInWatchlistLocally(media: MediaRef, inWatchlist: Boolean): Int {
+        val now = System.currentTimeMillis()
         if (inWatchlist) {
             val title = if (media.type == MediaType.EPISODE) media.asShow() else media
-            dao.upsertWatchlist(listOf(TrackingEntities.watchlist(WatchlistEntry(title, Instant.now(), LOCAL_SOURCE))))
+            dao.upsertWatchlist(listOf(TrackingEntities.watchlist(WatchlistEntry(title, Instant.ofEpochMilli(now), LOCAL_SOURCE))))
             hidden.show(media.titleKey)
+            tombstones.recordUnhiddenTitle(media.titleKey, now)
         } else {
             // Scos din Lista mea: și din „De văzut”, și ascuns, chiar dacă are istoric (ex. importat din Netflix).
             dao.removeFromWatchlist(media.titleKey)
-            hidden.hide(media.titleKey)
+            tombstones.recordWatchlistDeletion(media.titleKey, now)
+            hidden.hide(media.titleKey, now)
         }
         return 1
     }

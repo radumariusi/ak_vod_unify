@@ -48,6 +48,7 @@ class PosterBadges @Inject constructor(
         val labels: Map<String, String>,
         val at: Long,
         val registryVersion: Int,
+        val profileVersion: Int,
     )
 
     private val cache = LruCache<String, CachedAvailability>(600)
@@ -58,11 +59,19 @@ class PosterBadges @Inject constructor(
     @Volatile private var apps: Apps? = null
 
     private fun Apps.isCurrent() =
-        System.currentTimeMillis() - at < APPS_TTL_MS && registryVersion == AppRegistry.version.value
+        System.currentTimeMillis() - at < APPS_TTL_MS &&
+            registryVersion == AppRegistry.version.value &&
+            profileVersion == resolver.profileVersion.value
 
     private suspend fun installed() = appsLock.withLock {
         apps?.takeIf { it.isCurrent() } ?: withContext(Dispatchers.IO) {
-            Apps(resolver.installedApps(), resolver.launchableApps().toMap(), System.currentTimeMillis(), AppRegistry.version.value)
+            Apps(
+                resolver.profileApps(),
+                resolver.launchableApps().toMap(),
+                System.currentTimeMillis(),
+                AppRegistry.version.value,
+                resolver.profileVersion.value,
+            )
         }.also { apps = it }
     }
 

@@ -18,10 +18,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import ro.ak.vodunify.core.calendar.model.CalendarSettings
 import ro.ak.vodunify.core.calendar.model.Region
+import ro.ak.vodunify.core.calendar.model.SavedShow
 import ro.ak.vodunify.core.calendar.model.StreamingApp
 import ro.ak.vodunify.core.calendar.model.StreamingCatalog
 import ro.ak.vodunify.core.playback.PlaybackPreferences
 import ro.ak.vodunify.core.prefs.Market
+import ro.ak.vodunify.core.sync.CalendarMarkState
+import ro.ak.vodunify.core.sync.SyncTombstoneStore
+import ro.ak.vodunify.core.sync.SyncedCalendarMark
+import ro.ak.vodunify.core.sync.SyncedCalendarState
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -36,6 +41,7 @@ private val Context.calendarStore: DataStore<Preferences> by preferencesDataStor
 class CalendarPreferences @Inject constructor(
     @ApplicationContext private val context: Context,
     private val playback: PlaybackPreferences,
+    private val tombstones: SyncTombstoneStore,
 ) {
     private val store = context.calendarStore
     private val key = stringPreferencesKey("settings_json")
@@ -48,7 +54,126 @@ class CalendarPreferences @Inject constructor(
     suspend fun update(transform: (CalendarSettings) -> CalendarSettings) {
         val current = settings.first()
         val next = transform(current).normalized()
+        val now = System.currentTimeMillis()
+        val marks = tombstones.snapshot()
+        val nextShowMarks = diffMarks(
+            currentFollowed = current.followedShows,
+            currentHidden = current.hiddenShows,
+            nextFollowed = next.followedShows,
+            nextHidden = next.hiddenShows,
+            existing = marks.showMarks,
+            at = now,
+        )
+        val nextMovieMarks = diffMarks(
+            currentFollowed = current.followedMovies,
+            currentHidden = current.hiddenMovies,
+            nextFollowed = next.followedMovies,
+            nextHidden = next.hiddenMovies,
+            existing = marks.movieMarks,
+            at = now,
+        )
+        val settingsChanged = current.thresholds != next.thresholds ||
+            current.movieThresholds != next.movieThresholds ||
+            current.hiddenCategories != next.hiddenCategories ||
+            current.onlyInstalledApps != next.onlyInstalledApps ||
+            current.movieKinds != next.movieKinds
+        tombstones.recordCalendarMarks(
+            shows = nextShowMarks,
+            movies = nextMovieMarks,
+            settingsAt = if (settingsChanged) now else null,
+        )
         store.edit { it[key] = encode(next) }
+    }
+
+    suspend fun toSyncedState(): SyncedCalendarState {
+        val s = settings.first()
+        val t = tombstones.snapshot()
+        val showMarks = materializeMarks(s.followedShows, s.hiddenShows, t.showMarks)
+        val movieMarks = materializeMarks(s.followedMovies, s.hiddenMovies, t.movieMarks)
+        return SyncedCalendarState(
+            settingsUpdatedAt = t.calendarSettingsAt,
+            thresholds = s.thresholds,
+            movieThresholds = s.movieThresholds,
+            hiddenCategories = s.hiddenCategories,
+            onlyInstalledApps = s.onlyInstalledApps,
+            movieKinds = s.movieKinds,
+            showMarks = showMarks,
+            movieMarks = movieMarks,
+        )
+    }
+
+    suspend fun applySynced(synced: SyncedCalendarState) {
+        val current = settings.first()
+        val followedShows = synced.showMarks.values.filter { it.state == CalendarMarkState.FOLLOWED }.map { it.toSavedShow() }
+        val hiddenShows = synced.showMarks.values.filter { it.state == CalendarMarkState.HIDDEN }.map { it.toSavedShow() }
+        val followedMovies = synced.movieMarks.values.filter { it.state == CalendarMarkState.FOLLOWED }.map { it.toSavedShow() }
+        val hiddenMovies = synced.movieMarks.values.filter { it.state == CalendarMarkState.HIDDEN }.map { it.toSavedShow() }
+        val applyGeneral = synced.settingsUpdatedAt >= tombstones.snapshot().calendarSettingsAt
+        val next = current.copy(
+            thresholds = if (applyGeneral) synced.thresholds else current.thresholds,
+            movieThresholds = if (applyGeneral) synced.movieThresholds else current.movieThresholds,
+            hiddenCategories = if (applyGeneral) synced.hiddenCategories else current.hiddenCategories,
+            onlyInstalledApps = if (applyGeneral) synced.onlyInstalledApps else current.onlyInstalledApps,
+            movieKinds = if (applyGeneral) synced.movieKinds else current.movieKinds,
+            followedShows = followedShows,
+            hiddenShows = hiddenShows,
+            followedMovies = followedMovies,
+            hiddenMovies = hiddenMovies,
+        ).normalized()
+        if (next != current) {
+            store.edit { it[key] = encode(next) }
+        }
+    }
+
+    private fun materializeMarks(
+        followed: List<SavedShow>,
+        hidden: List<SavedShow>,
+        existing: Map<Int, SyncedCalendarMark>,
+    ): Map<Int, SyncedCalendarMark> {
+        val out = existing.toMutableMap()
+        followed.forEach { s ->
+            val prev = out[s.id]
+            if (prev == null || prev.state != CalendarMarkState.FOLLOWED) {
+                out[s.id] = SyncedCalendarMark(s.id, s.name, CalendarMarkState.FOLLOWED, prev?.updatedAt ?: 1L)
+            }
+        }
+        hidden.forEach { s ->
+            val prev = out[s.id]
+            if (prev == null || prev.state != CalendarMarkState.HIDDEN) {
+                out[s.id] = SyncedCalendarMark(s.id, s.name, CalendarMarkState.HIDDEN, prev?.updatedAt ?: 1L)
+            }
+        }
+        return out
+    }
+
+    private fun diffMarks(
+        currentFollowed: List<SavedShow>,
+        currentHidden: List<SavedShow>,
+        nextFollowed: List<SavedShow>,
+        nextHidden: List<SavedShow>,
+        existing: Map<Int, SyncedCalendarMark>,
+        at: Long,
+    ): Map<Int, SyncedCalendarMark> {
+        val out = existing.toMutableMap()
+        val prevF = currentFollowed.associateBy { it.id }
+        val prevH = currentHidden.associateBy { it.id }
+        val nextF = nextFollowed.associateBy { it.id }
+        val nextH = nextHidden.associateBy { it.id }
+        (prevF.keys + prevH.keys + nextF.keys + nextH.keys).forEach { id ->
+            val wasF = id in prevF
+            val wasH = id in prevH
+            val isF = id in nextF
+            val isH = id in nextH
+            when {
+                isF && !wasF -> out[id] = SyncedCalendarMark(id, nextF.getValue(id).name, CalendarMarkState.FOLLOWED, at)
+                isH && !wasH -> out[id] = SyncedCalendarMark(id, nextH.getValue(id).name, CalendarMarkState.HIDDEN, at)
+                !isF && !isH && (wasF || wasH) -> {
+                    val name = (prevF[id] ?: prevH[id])?.name.orEmpty()
+                    out[id] = SyncedCalendarMark(id, name, CalendarMarkState.NONE, at)
+                }
+            }
+        }
+        return out
     }
 
     private fun decode(raw: String): CalendarSettings? =

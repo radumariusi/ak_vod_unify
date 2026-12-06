@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import ro.ak.vodunify.core.backup.GoogleAuth
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.TitleKind
@@ -41,6 +42,7 @@ import ro.ak.vodunify.core.prefs.CatalogSettings
 import ro.ak.vodunify.core.prefs.LibraryLayout
 import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.core.reconcile.LibraryEntry
+import ro.ak.vodunify.core.sync.DriveSyncRepository
 import ro.ak.vodunify.core.tmdb.TmdbClient
 import ro.ak.vodunify.core.tracking.SeriesSummary
 import ro.ak.vodunify.core.tracking.SyncStatus
@@ -81,7 +83,11 @@ class LibraryViewModel @Inject constructor(
     private val catalog: CatalogRepository,
     prefs: CatalogPreferences,
     private val snapshots: LibrarySnapshotStore,
+    private val driveSync: DriveSyncRepository,
+    googleAuth: GoogleAuth,
 ) : ViewModel() {
+    val driveConnected: StateFlow<Boolean> = googleAuth.connected
+    val driveSyncBusy: StateFlow<Boolean> = driveSync.busy
 
     private val filter = MutableStateFlow(LibraryFilter())
     private val rowLimits = MutableStateFlow<Map<String, Int>>(emptyMap())
@@ -264,7 +270,10 @@ class LibraryViewModel @Inject constructor(
     val currentFilter: StateFlow<LibraryFilter> = filter.asStateFlow()
 
     fun syncNow() {
-        viewModelScope.launch { tracking.sync() }
+        viewModelScope.launch {
+            if (ExternalTrackers.ENABLED) tracking.sync()
+            else if (driveConnected.value) runCatching { driveSync.syncNow() }
+        }
     }
 
     init {

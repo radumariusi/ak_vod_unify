@@ -21,6 +21,7 @@ import ro.ak.vodunify.core.db.VodDatabase
 import ro.ak.vodunify.core.imports.HistoryImportRepository
 import ro.ak.vodunify.core.playback.AppRegistry
 import ro.ak.vodunify.core.publish.PublishRepository
+import ro.ak.vodunify.core.sync.DriveSyncRepository
 import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -32,6 +33,7 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
     @Inject lateinit var okHttp: Lazy<OkHttpClient>
     @Inject lateinit var db: Lazy<VodDatabase>
     @Inject lateinit var tmdbCache: Lazy<TmdbCacheDao>
+    @Inject lateinit var driveSync: Lazy<DriveSyncRepository>
 
     override fun onCreate() {
         super.onCreate()
@@ -48,6 +50,7 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
             runCatching { compactVodDbOnce() }
             runCatching { tmdbCache.get().prune(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(14)) }
             publisher.get()
+            driveSync.get().startAutoSync()
         }
         // Calendar: notificarea zilnică și canalul „Azi apare”, după setări.
         CalendarWork.start(this)

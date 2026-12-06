@@ -74,4 +74,22 @@ class PlaybackPreferences @Inject constructor(@ApplicationContext context: Conte
     suspend fun setDefaultPlayer(app: TargetApp?) {
         store.edit { if (app == null) it.remove(defaultPlayerKey) else it[defaultPlayerKey] = app.id }
     }
+
+    suspend fun applySyncedProfile(
+        playbackMarket: Market,
+        serviceMarkets: Map<String, Market>,
+        preferredApps: Map<String, String>,
+        defaultPlayer: String?,
+    ) {
+        store.edit { prefs ->
+            prefs[marketKey] = playbackMarket.name
+            StreamingService.entries.forEach { s ->
+                val pref = preferredApps[s.id]
+                if (pref == null || pref == s.appId) prefs.remove(prefKey(s)) else prefs[prefKey(s)] = pref
+                val m = serviceMarkets[s.id]
+                if (m == null || m == s.defaultMarket) prefs.remove(marketKey(s)) else prefs[marketKey(s)] = m.name
+            }
+            if (defaultPlayer == null) prefs.remove(defaultPlayerKey) else prefs[defaultPlayerKey] = defaultPlayer
+        }
+    }
 }

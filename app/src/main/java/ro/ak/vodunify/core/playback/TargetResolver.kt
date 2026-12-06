@@ -9,7 +9,9 @@ import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.StateFlow
 import ro.ak.vodunify.core.device.DeviceInfo
+import ro.ak.vodunify.core.sync.SyncedServiceProfileStore
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -28,9 +30,21 @@ data class ResolvedLaunch(
  * precisă țintă pe care aplicația o acceptă cu adevărat: episod → titlu/serial → căutare → pornire.
  */
 @Singleton
-class TargetResolver @Inject constructor(@ApplicationContext private val context: Context) {
+class TargetResolver @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val syncedProfile: SyncedServiceProfileStore,
+) {
     private val pm: PackageManager get() = context.packageManager
     private val isTv: Boolean by lazy { DeviceInfo.isTv(context) }
+
+    val profileVersion: StateFlow<Int> get() = syncedProfile.version
+
+    /**
+     * Aplicațiile instalate local îmbinate cu profilul de servicii sincronizat de pe TV (când e activ pe telefon).
+     * Folosit pentru etichete, rafturile de streaming din Acasă și Calendar.
+     */
+    fun profileApps(includeServicesWithoutLauncher: Boolean = false): Map<TargetApp, InstalledApp> =
+        syncedProfile.effectiveApps(installedApps(includeServicesWithoutLauncher))
 
     private data class CachedInstalled(
         val at: Long,

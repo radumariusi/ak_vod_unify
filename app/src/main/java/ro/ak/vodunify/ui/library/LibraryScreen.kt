@@ -92,10 +92,14 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     val spec = layoutSpec()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val status by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val driveConnected by viewModel.driveConnected.collectAsStateWithLifecycle()
+    val driveBusy by viewModel.driveSyncBusy.collectAsStateWithLifecycle()
+    val showSync = ro.ak.vodunify.core.connector.ExternalTrackers.ENABLED || driveConnected
+    val syncRunning = status is SyncStatus.Running || driveBusy
     val actions = LocalCatalogActions.current
 
     if (state.layout == LibraryLayout.ROWS) {
-        LibraryRows(state, status, viewModel)
+        LibraryRows(state, status, showSync, syncRunning, viewModel)
         return
     }
     val grid = rememberRestoringGridState { cardKey ->
@@ -145,11 +149,11 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Fără titlul „Lista mea” (e deja fila curentă din meniu).
-                    if (ro.ak.vodunify.core.connector.ExternalTrackers.ENABLED) {
+                    if (showSync) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (status is SyncStatus.Running) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            if (state.connected) {
-                                OutlinedButton(onClick = viewModel::syncNow, enabled = status !is SyncStatus.Running) { Text("Sincronizează") }
+                            if (syncRunning) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            if (state.connected || driveConnected) {
+                                OutlinedButton(onClick = viewModel::syncNow, enabled = !syncRunning) { Text("Sincronizează") }
                             }
                         }
                     }
@@ -244,13 +248,18 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
 
 /** Lista mea pe rânduri orizontale, câte unul pe categorie și tip (ca în Acasă), fără filtre. */
 @Composable
-private fun LibraryRows(state: LibraryUiState, status: SyncStatus, viewModel: LibraryViewModel) {
+private fun LibraryRows(
+    state: LibraryUiState,
+    status: SyncStatus,
+    header: Boolean,
+    syncRunning: Boolean,
+    viewModel: LibraryViewModel,
+) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
     val list = rememberLazyListState()
     TabBackToStart { list.scrollToItem(0) }
     val scope = rememberCoroutineScope()
-    val header = ro.ak.vodunify.core.connector.ExternalTrackers.ENABLED
     val rowHeight = tvHomeRowHeight(spec)
     val rows = remember(rowHeight, list, scope) { HomeRows(rowHeight, list, scope) }
     val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
@@ -281,9 +290,9 @@ private fun LibraryRows(state: LibraryUiState, status: SyncStatus, viewModel: Li
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                if (status is SyncStatus.Running) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                if (syncRunning) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                 if (state.connected) {
-                                    OutlinedButton(onClick = viewModel::syncNow, enabled = status !is SyncStatus.Running) { Text("Sincronizează") }
+                                    OutlinedButton(onClick = viewModel::syncNow, enabled = !syncRunning) { Text("Sincronizează") }
                                 }
                             }
                         }

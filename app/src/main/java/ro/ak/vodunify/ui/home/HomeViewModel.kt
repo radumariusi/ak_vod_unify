@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -104,7 +105,7 @@ class HomeViewModel @Inject constructor(
         refreshInstalled?.cancel()
         refreshInstalled = viewModelScope.launch {
             val apps = withContext(Dispatchers.IO) {
-                runCatching { resolver.installedApps(includeServicesWithoutLauncher = true) }.getOrNull()
+                runCatching { resolver.profileApps(includeServicesWithoutLauncher = true) }.getOrNull()
             }
             installed.value = apps ?: installed.value.orEmpty()
         }
@@ -298,7 +299,7 @@ class HomeViewModel @Inject constructor(
 
     /** Pachetul aplicației instalate pentru fiecare serviciu din calendar (ex. „netflix”), pentru siglă. */
     private suspend fun servicePackages(): Map<String, String> = withContext(Dispatchers.IO) {
-        val installed = runCatching { resolver.installedApps() }.getOrDefault(emptyMap())
+        val installed = runCatching { resolver.profileApps() }.getOrDefault(emptyMap())
         CALENDAR_TO_SERVICE.mapNotNull { (calendarId, serviceId) ->
             val app = StreamingService.byId(serviceId)?.let { TargetApp.byId(it.appId) } ?: return@mapNotNull null
             installed[app]?.let { calendarId to it.packageName }
@@ -386,7 +387,7 @@ class HomeViewModel @Inject constructor(
     }
 
     init {
-        viewModelScope.launch { AppRegistry.version.collectLatest { refreshApps() } }
+        viewModelScope.launch { merge(AppRegistry.version, resolver.profileVersion).collectLatest { refreshApps() } }
         val initialSnapshot = viewModelScope.launch {
             snapshots.load()?.let { snap ->
                 if (_state.value is LoadState.Loading) snap.catalog?.let { _state.value = LoadState.Data(it.withoutServiceRows()) }
