@@ -207,20 +207,94 @@ fun FixedRowsScroll(enabled: Boolean = true, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalBringIntoViewSpec provides none, LocalDefaultScroll provides default) { content() }
 }
 
-/** Focusul din Detalii derulează doar cât e necesar pentru a vedea elementul. */
+/**
+ * Derulare pentru fișa titlului (Detalii) pe TV: în zona de sus permite derularea normală (ex. descriere lungă),
+ * iar pe secțiunile de jos lasă derularea pe secțiuni întregi (fără tăierea rândurilor) păstrând [DefaultScroll]
+ * orizontal în rândurile de carduri.
+ */
 @Composable
-fun KeepFocusedContentVisible(enabled: Boolean, content: @Composable () -> Unit) {
+fun DetailsSectionScroll(
+    enabled: Boolean,
+    inTopSection: () -> Boolean,
+    topMargin: Dp = 8.dp,
+    bottomMargin: Dp = 16.dp,
+    content: @Composable () -> Unit,
+) {
     if (!enabled) {
         content()
         return
     }
-    val spec = remember {
+    val density = LocalDensity.current
+    val topPx = with(density) { topMargin.toPx() }
+    val bottomPx = with(density) { bottomMargin.toPx() }
+    val default = LocalBringIntoViewSpec.current
+    val spec = remember(topPx, bottomPx, inTopSection) {
         object : BringIntoViewSpec {
             override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-                val end = offset + size
-                if (offset <= 0f && end >= containerSize) return 0f
-                if (offset < 0f) return offset
-                return (end - containerSize).coerceAtLeast(0f)
+                if (!inTopSection()) return 0f
+                val safeEnd = containerSize - bottomPx
+                if (offset <= topPx && offset + size >= safeEnd) return 0f
+                if (offset < topPx) return offset - topPx
+                return (offset + size - safeEnd).coerceAtLeast(0f)
+            }
+        }
+    }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides spec, LocalDefaultScroll provides default, content = content)
+}
+
+/** Focusul din Detalii derulează doar cât e necesar pentru a vedea elementul, păstrând margini comode. */
+@Composable
+fun KeepFocusedContentVisible(
+    enabled: Boolean,
+    topMargin: Dp = 0.dp,
+    bottomMargin: Dp = 0.dp,
+    content: @Composable () -> Unit,
+) {
+    if (!enabled) {
+        content()
+        return
+    }
+    val density = LocalDensity.current
+    val topPx = with(density) { topMargin.toPx() }
+    val bottomPx = with(density) { bottomMargin.toPx() }
+    val spec = remember(topPx, bottomPx) {
+        object : BringIntoViewSpec {
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                val safeEnd = containerSize - bottomPx
+                if (offset <= topPx && offset + size >= safeEnd) return 0f
+                if (offset < topPx) return offset - topPx
+                return (offset + size - safeEnd).coerceAtLeast(0f)
+            }
+        }
+    }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides spec, content = content)
+}
+
+/**
+ * Derulare pentru grile pe TV: cât timp rândul focalizat e complet vizibil între marginile de siguranță,
+ * ecranul nu se mișcă; când treci pe un rând ieșit din ecran, îl aduce curat sus, ca rândurile de dedesubt să
+ * se vadă întregi și nimic să nu rămână tăiat sus sub bara de meniu.
+ */
+@Composable
+fun GridFocusScroll(enabled: Boolean, suppress: () -> Boolean = { false }, content: @Composable () -> Unit) {
+    if (!enabled) {
+        content()
+        return
+    }
+    val density = LocalDensity.current
+    val topPx = with(density) { 10.dp.toPx() }
+    val bottomPx = with(density) { 16.dp.toPx() }
+    val spec = remember(topPx, bottomPx, suppress) {
+        object : BringIntoViewSpec {
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                if (suppress()) return 0f
+                val safeEnd = containerSize - bottomPx
+                if (offset >= topPx - 2f && offset + size <= safeEnd + 2f) return 0f
+                if (size + topPx + bottomPx > containerSize) {
+                    if (offset <= topPx && offset + size >= safeEnd) return 0f
+                    return if (offset < topPx) offset - topPx else (offset + size) - safeEnd
+                }
+                return offset - topPx
             }
         }
     }

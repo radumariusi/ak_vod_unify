@@ -121,4 +121,44 @@ class TmdbMappersTest {
         assertNull(TmdbMappers.cleanOverview("  "))
         assertEquals("Un film din 1999-2005.", TmdbMappers.cleanOverview(" Un film din 1999-2005. "))
     }
+
+    @Test
+    fun `maps crew putting director first and keeping people without photo`() {
+        val credits = ro.ak.vodunify.core.tmdb.TmdbCredits(
+            crew = listOf(
+                ro.ak.vodunify.core.tmdb.TmdbCrew(id = 3, name = "Compozitor", job = "Original Music Composer", profilePath = null),
+                ro.ak.vodunify.core.tmdb.TmdbCrew(id = 1, name = "Regizor", job = "Director", profilePath = "/dir.jpg"),
+                ro.ak.vodunify.core.tmdb.TmdbCrew(id = 1, name = "Regizor", job = "Screenplay", profilePath = "/dir.jpg"),
+                ro.ak.vodunify.core.tmdb.TmdbCrew(id = 2, name = "Producător", job = "Producer", profilePath = null),
+            ),
+        )
+        val creators = listOf(ro.ak.vodunify.core.tmdb.TmdbCreator(id = 4, name = "Creator Serial", profilePath = "/cr.jpg"))
+        val mapped = ro.ak.vodunify.core.catalog.mapTitleCrew(credits, creators)
+        assertEquals(listOf(1L, 3L, 2L, 4L), mapped.map { it.id })
+        assertEquals("Regie · Scenariu", mapped[0].role)
+        assertEquals("https://image.tmdb.org/t/p/w185/dir.jpg", mapped[0].profileUrl)
+        assertEquals("Muzică", mapped[1].role)
+        assertNull(mapped[1].profileUrl)
+        assertEquals("Producător", mapped[2].role)
+        assertEquals("Creator", mapped[3].role)
+    }
+
+    @Test
+    fun `separates person filmography into actor director writer producer categories`() {
+        val cast = listOf(
+            TmdbListItem(id = 10, mediaType = "movie", title = "The Godfather", popularity = 90.0),
+            TmdbListItem(id = 11, mediaType = "movie", title = "Looking for Richard", popularity = 40.0),
+        )
+        val crew = listOf(
+            TmdbListItem(id = 11, mediaType = "movie", title = "Looking for Richard", job = "Director", department = "Directing", popularity = 40.0),
+            TmdbListItem(id = 11, mediaType = "movie", title = "Looking for Richard", job = "Producer", department = "Production", popularity = 40.0),
+            TmdbListItem(id = 12, mediaType = "movie", title = "Local Stigmatic", job = "Writer", department = "Writing", popularity = 25.0),
+        )
+        val groups = ro.ak.vodunify.core.catalog.mapPersonCreditGroups(cast, crew, ContentLanguage.ROMANIAN, primaryDepartment = "Acting")
+        assertEquals(listOf("Actor", "Regizor", "Scenarist", "Producător"), groups.map { it.label })
+        assertEquals(listOf(10L, 11L), groups[0].items.map { it.id })
+        assertEquals(listOf(11L), groups[1].items.map { it.id })
+        assertEquals(listOf(12L), groups[2].items.map { it.id })
+        assertEquals(listOf(11L), groups[3].items.map { it.id })
+    }
 }

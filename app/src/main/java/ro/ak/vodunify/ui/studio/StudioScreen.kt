@@ -1,6 +1,7 @@
 package ro.ak.vodunify.ui.studio
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,14 +12,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -28,7 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ro.ak.vodunify.core.catalog.StudioDetails
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.ErrorPanel
-import ro.ak.vodunify.ui.components.KeepFocusedContentVisible
+import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.LoadState
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.NetworkImage
@@ -57,11 +64,26 @@ private fun StudioContent(
     onLoadMoreShows: () -> Unit,
 ) {
     val spec = layoutSpec()
-    KeepFocusedContentVisible(spec.isTv) {
+    val listState = rememberLazyListState()
+    val movieItems = moviesPaging.items.ifEmpty { studio.movies }
+    val showItems = showsPaging.items.ifEmpty { studio.shows }
+    val hasMovies = movieItems.isNotEmpty()
+    var targetIndex by remember(studio.ref.id) { mutableIntStateOf(0) }
+    var scrollTick by remember(studio.ref.id) { mutableIntStateOf(0) }
+    if (spec.isTv) {
+        LaunchedEffect(scrollTick) {
+            if (scrollTick > 0 && (listState.firstVisibleItemIndex != targetIndex || listState.firstVisibleItemScrollOffset != 0)) {
+                listState.animateScrollToItem(targetIndex)
+            }
+        }
+    }
+
+    FixedRowsScroll(spec.isTv) {
         LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 8.dp else 16.dp),
         ) {
             item(key = "header") {
                 Row(
@@ -103,23 +125,31 @@ private fun StudioContent(
                     }
                 }
             }
-            item(key = "movies") {
-                TitleRow(
-                    "Filme",
-                    moviesPaging.items.ifEmpty { studio.movies },
-                    hasMore = moviesPaging.hasMore,
-                    loadingMore = moviesPaging.loading,
-                    onLoadMore = onLoadMoreMovies,
-                )
+            if (hasMovies) {
+                item(key = "movies") {
+                    Box(Modifier.studioRowFocus(spec.isTv) { targetIndex = 0; scrollTick++ }) {
+                        TitleRow(
+                            "Filme",
+                            movieItems,
+                            hasMore = moviesPaging.hasMore,
+                            loadingMore = moviesPaging.loading,
+                            onLoadMore = onLoadMoreMovies,
+                        )
+                    }
+                }
             }
-            item(key = "shows") {
-                TitleRow(
-                    "Seriale",
-                    showsPaging.items.ifEmpty { studio.shows },
-                    hasMore = showsPaging.hasMore,
-                    loadingMore = showsPaging.loading,
-                    onLoadMore = onLoadMoreShows,
-                )
+            if (showItems.isNotEmpty()) {
+                item(key = "shows") {
+                    Box(Modifier.studioRowFocus(spec.isTv) { targetIndex = if (hasMovies) 1 else 0; scrollTick++ }) {
+                        TitleRow(
+                            "Seriale",
+                            showItems,
+                            hasMore = showsPaging.hasMore,
+                            loadingMore = showsPaging.loading,
+                            onLoadMore = onLoadMoreShows,
+                        )
+                    }
+                }
             }
             if (studio.movies.isEmpty() && studio.shows.isEmpty()) {
                 item(key = "empty") {
@@ -134,3 +164,6 @@ private fun StudioContent(
         }
     }
 }
+
+private fun Modifier.studioRowFocus(isTv: Boolean, onEnter: () -> Unit): Modifier =
+    if (!isTv) this else onFocusChanged { if (it.hasFocus) onEnter() }.focusGroup()

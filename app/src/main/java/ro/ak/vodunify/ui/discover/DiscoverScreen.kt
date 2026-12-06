@@ -32,10 +32,11 @@ import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.ErrorPanel
 import ro.ak.vodunify.ui.components.InfiniteGridEffect
-import ro.ak.vodunify.ui.components.KeepFocusedContentVisible
+import ro.ak.vodunify.ui.components.GridFocusScroll
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.OutlinedButton
 import ro.ak.vodunify.ui.components.PosterCard
+import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.rememberRestoringGridState
 
@@ -56,15 +57,15 @@ fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
     TabBackToStart { grid.scrollToItem(0) }
     InfiniteGridEffect(grid, hasMore = state.canLoadMore, loading = state.loading, onLoadMore = viewModel::loadMore)
 
-    KeepFocusedContentVisible(spec.isTv) {
+    GridFocusScroll(spec.isTv) {
         LazyVerticalGrid(
             state = grid,
-            columns = GridCells.FixedSize(spec.posterWidth),
+            columns = GridCells.Adaptive(spec.gridPosterMinWidth),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
-            // Aceeași distanță între postere și aceeași mărime a posterelor ca pe toate ecranele.
+            contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 4.dp, bottom = 18.dp),
+            // Aceeași distanță între postere și fără coloană lipsă în dreapta pe nicio rezoluție.
             horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            verticalArrangement = Arrangement.spacedBy(rowSpacing()),
+            verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
         ) {
             item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
                 Filters(state.filters, state.genres, state.services, periods, viewModel)
@@ -78,7 +79,7 @@ fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
                     Text("Nimic cu filtrele astea. Încearcă altă combinație.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            items(state.items, key = { it.mediaKey }) { PosterCard(it, rowKey = "discover") }
+            items(state.items, key = { it.mediaKey }) { PosterCard(it, rowKey = "discover", fillCell = true) }
             if (state.loading) {
                 item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LoadingPanel() }
             }
@@ -96,7 +97,7 @@ private fun Filters(
     periods: List<DiscoverPeriod>,
     viewModel: DiscoverViewModel,
 ) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         Dropdown(
             label = null,
             value = f.kind,

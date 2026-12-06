@@ -82,6 +82,7 @@ import ro.ak.vodunify.core.tracking.TitleTrackState
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.Button
 import ro.ak.vodunify.ui.components.DefaultScroll
+import ro.ak.vodunify.ui.components.DetailsSectionScroll
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.ErrorPanel
 import ro.ak.vodunify.ui.components.FocusCard
@@ -97,9 +98,7 @@ import ro.ak.vodunify.ui.components.SectionTitle
 import ro.ak.vodunify.ui.components.TextButton
 import ro.ak.vodunify.ui.components.TitleBackdrop
 import ro.ak.vodunify.ui.components.TitleLogo
-import ro.ak.vodunify.ui.components.KeepFocusedContentVisible
 import ro.ak.vodunify.ui.components.TitleHero
-import ro.ak.vodunify.ui.components.tvTitleHeroHeight
 import ro.ak.vodunify.ui.components.TitleRow
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.openUrl
@@ -238,76 +237,125 @@ private fun Overview(
         }
     }
 
+    val people = details.crew + details.cast
+    val peopleTitle = when {
+        details.crew.isNotEmpty() && details.cast.isNotEmpty() -> "Echipă și distribuție"
+        details.crew.isNotEmpty() -> "Echipă"
+        else -> "Distribuție"
+    }
+    val recItems = recs.items.ifEmpty { details.recommendations }
+    val hasCast = people.isNotEmpty()
+    val hasRecs = recItems.isNotEmpty()
+    val hasStudios = details.studios.isNotEmpty()
+    val hasLowerSections = hasCast || hasRecs || hasStudios
+    val castIndex = if (hasCast) 1 else null
+    val recsIndex = if (hasRecs) 1 + (if (hasCast) 1 else 0) else null
+    val studiosIndex = if (hasStudios) 1 + (if (hasCast) 1 else 0) + (if (hasRecs) 1 else 0) else null
+    var focusedSection by rememberSaveable(details.item.mediaKey) { mutableStateOf("top") }
+    val activeSection = remember(details.item.mediaKey) { mutableStateOf("top") }
+    val enterSection: (String) -> Unit = remember(details.item.mediaKey) {
+        { section ->
+            activeSection.value = section
+            focusedSection = section
+        }
+    }
+    if (spec.isTv) {
+        LaunchedEffect(focusedSection, hasCast, hasRecs, hasStudios) {
+            val target = when (focusedSection) {
+                "top" -> 0
+                "cast" -> castIndex
+                "recs" -> if (hasStudios) recsIndex else (castIndex ?: recsIndex)
+                "studios" -> recsIndex ?: studiosIndex
+                else -> null
+            } ?: return@LaunchedEffect
+            if (listState.firstVisibleItemIndex != target || listState.firstVisibleItemScrollOffset != 0) {
+                listState.animateScrollToItem(target)
+            }
+        }
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val heroHeight = if (spec.isTv) tvTitleHeroHeight(maxHeight, spec) else 0.dp
-        KeepFocusedContentVisible(spec.isTv) {
+        val topMinHeight = if (spec.isTv && hasLowerSections) (maxHeight - 40.dp).coerceAtLeast(0.dp) else 0.dp
+        val heroHeight = if (spec.isTv) 148.dp else 0.dp
+        DetailsSectionScroll(spec.isTv, inTopSection = { activeSection.value == "top" }) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().clipToBounds(),
-                contentPadding = PaddingValues(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 8.dp else 12.dp),
             ) {
-                item(key = "hero") {
-                    DetailsHero(details, heroHeight)
-                }
-                item(key = "header") {
-                    Header(
-                        details,
-                        watch,
-                        Modifier.padding(horizontal = spec.screenPadding),
-                        actionsModifier = if (spec.isTv) Modifier
-                            .onFocusChanged {
-                                if (it.hasFocus && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
-                                    listState.requestScrollToItem(0)
-                                }
-                            }
-                            .focusGroup() else Modifier,
+                item(key = "top") {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = topMinHeight)
+                            .tvSectionFocus(spec.isTv, "top", enterSection),
+                        verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 10.dp else 12.dp),
                     ) {
-                        PrimaryActions(watch, primaryFocus, onPlay, onChoose)
-                        if (isTvShow) {
-                            OutlinedButton(onClick = onEpisodes, modifier = Modifier.focusRequester(episodesFocus)) { Text("Episoade") }
-                        }
-                        if (connected) {
-                            val inList = track?.inMyList == true
-                            OutlinedButton(onClick = { viewModel.toggleWatchlist(details) }, active = inList) {
-                                Text(if (inList) "✓ În Lista mea" else "+ Lista mea")
+                        DetailsHero(details, heroHeight)
+                        Header(details, watch, Modifier.padding(horizontal = spec.screenPadding)) {
+                            PrimaryActions(watch, primaryFocus, onPlay, onChoose)
+                            if (isTvShow) {
+                                OutlinedButton(onClick = onEpisodes, modifier = Modifier.focusRequester(episodesFocus)) { Text("Episoade") }
                             }
-                            // Starea, ca la Lista mea: „✓ Văzut” când e văzut, „Nevăzut” când nu; apăsarea o schimbă.
-                            if (details.item.kind == TitleKind.MOVIE) {
-                                WatchedToggle(track?.watched == true) { viewModel.toggleWatched(details) }
-                            } else if (isTvShow) {
-                                val seriesWatched = track?.resume == null && progress?.let { it.aired > 0 && it.completed >= it.aired } == true
-                                WatchedToggle(seriesWatched, watchedLabel = "✓ Serial văzut", unwatchedLabel = "Marchează serialul văzut") {
-                                    viewModel.toggleSeries(details, seriesWatched)
+                            if (connected) {
+                                val inList = track?.inMyList == true
+                                OutlinedButton(onClick = { viewModel.toggleWatchlist(details) }, active = inList) {
+                                    Text(if (inList) "✓ În Lista mea" else "+ Lista mea")
+                                }
+                                // Starea, ca la Lista mea: „✓ Văzut” când e văzut, „Nevăzut” când nu; apăsarea o schimbă.
+                                if (details.item.kind == TitleKind.MOVIE) {
+                                    WatchedToggle(track?.watched == true) { viewModel.toggleWatched(details) }
+                                } else if (isTvShow) {
+                                    val seriesWatched = track?.resume == null && progress?.let { it.aired > 0 && it.completed >= it.aired } == true
+                                    WatchedToggle(seriesWatched, watchedLabel = "✓ Serial văzut", unwatchedLabel = "Marchează serialul văzut") {
+                                        viewModel.toggleSeries(details, seriesWatched)
+                                    }
                                 }
                             }
+                            TrailerButton(details)
                         }
-                        TrailerButton(details)
+                        if (track != null || progress != null || message != null || busy) {
+                            Column(Modifier.padding(horizontal = spec.screenPadding), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                trackSummary(details.item.kind == TitleKind.MOVIE, track, progress)?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                                }
+                                message?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            }
+                        }
+                        InfoLines(details, Modifier.padding(horizontal = spec.screenPadding))
                     }
                 }
-                item(key = "status") {
-                    Column(Modifier.padding(horizontal = spec.screenPadding), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        trackSummary(details.item.kind == TitleKind.MOVIE, track, progress)?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                if (hasCast) {
+                    item(key = "cast") {
+                        Box(Modifier.tvSectionFocus(spec.isTv, "cast", enterSection)) {
+                            PersonRow(peopleTitle, people)
                         }
-                        message?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     }
                 }
-                item(key = "info") { InfoLines(details, Modifier.padding(horizontal = spec.screenPadding)) }
-                item(key = "cast") { PersonRow("Distribuție", details.cast) }
-                item(key = "recs") {
-                    TitleRow(
-                        "Recomandări",
-                        recs.items.ifEmpty { details.recommendations },
-                        hasMore = recs.hasMore,
-                        loadingMore = recs.loading,
-                        onLoadMore = viewModel::loadMoreRecommendations,
-                    )
+                if (hasRecs) {
+                    item(key = "recs") {
+                        Box(Modifier.tvSectionFocus(spec.isTv, "recs", enterSection)) {
+                            TitleRow(
+                                "Recomandări",
+                                recItems,
+                                hasMore = recs.hasMore,
+                                loadingMore = recs.loading,
+                                onLoadMore = viewModel::loadMoreRecommendations,
+                            )
+                        }
+                    }
                 }
-                item(key = "studios") { StudioRow(details.studios) }
+                if (hasStudios) {
+                    item(key = "studios") {
+                        Box(Modifier.tvSectionFocus(spec.isTv, "studios", enterSection)) {
+                            StudioRow(details.studios)
+                        }
+                    }
+                }
                 item(key = "attribution") { AttributionNote() }
             }
         }
@@ -373,18 +421,19 @@ private fun DetailsHero(details: TitleDetails, heroHeight: Dp) {
     }
 }
 
+private fun Modifier.tvSectionFocus(isTv: Boolean, name: String, onEnter: (String) -> Unit): Modifier =
+    if (!isTv) this else onFocusChanged { if (it.hasFocus) onEnter(name) }.focusGroup()
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Header(
     details: TitleDetails,
     watch: WatchOptions?,
     modifier: Modifier = Modifier,
-    actionsModifier: Modifier = Modifier,
     actions: @Composable () -> Unit,
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(
-            modifier = actionsModifier,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
