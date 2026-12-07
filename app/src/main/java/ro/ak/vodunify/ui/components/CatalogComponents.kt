@@ -296,7 +296,7 @@ fun TitleRow(
 
 /** Actor / membru al echipei, ca în AK VOD Hub: fotografie dreptunghiulară, numele și rolul dedesubt. */
 @Composable
-fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: Boolean = false) {
+fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: Boolean = false, rowKey: String = "person") {
     val actions = LocalCatalogActions.current
     val tv = layoutSpec().isTv
     val w = if (tv) 90.dp else 84.dp
@@ -308,7 +308,7 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
             onClick = { actions.openPerson(person.id) },
             modifier = if (fillCell) Modifier.fillMaxWidth().aspectRatio(2f / 3) else Modifier.size(w, w * 1.5f),
             shape = RoundedCornerShape(10.dp),
-            restoreKey = "person|${person.id}|${person.role}",
+            restoreKey = "$rowKey|${person.id}|${person.role}",
         ) {
             NetworkImage(
                 person.profileUrl,
@@ -342,7 +342,7 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
 private fun initials(name: String) = name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }
 
 @Composable
-fun PersonRow(title: String, people: List<PersonSummary>) {
+fun PersonRow(title: String, people: List<PersonSummary>, rowKey: String = "person") {
     if (people.isEmpty()) return
     val spec = layoutSpec()
     val state = rememberLazyListState()
@@ -355,7 +355,9 @@ fun PersonRow(title: String, people: List<PersonSummary>) {
                     contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
-                    itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }) { _, person -> PersonCard(person) }
+                    itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }) { _, person ->
+                        PersonCard(person, rowKey = rowKey)
+                    }
                 }
             }
         }

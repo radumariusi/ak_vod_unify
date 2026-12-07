@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Cache-ul brut TMDb și Calendar, stocat în `cacheDir/tmdb_cache.db` (separat de `vod.db`), cu plafon
@@ -84,31 +85,59 @@ class DiskTmdbCacheDao(
 
     override suspend fun prune(olderThan: Long) = withContext(Dispatchers.IO) {
         val db = writableDatabase
-        var deleted = db.delete("tmdb_cache", "fetchedAt < ?", arrayOf(olderThan.toString()))
-        val (count, bytes) = stats(db)
-        if (count > maxEntries || bytes > maxBytes) {
-            val excessRows = (count - maxEntries).coerceAtLeast(0)
-            // Dacă depășim bugetul de octeți, mai ștergem din cele mai vechi intrări.
-            val batchDelete = maxOf(excessRows, if (bytes > maxBytes) maxOf(50, count / 4) else 0)
-            if (batchDelete > 0) {
-                db.execSQL(
-                    "DELETE FROM tmdb_cache WHERE `key` IN (SELECT `key` FROM tmdb_cache ORDER BY fetchedAt ASC LIMIT ?)",
-                    arrayOf(batchDelete),
-                )
-                deleted += batchDelete
-            }
-        }
+        val calendarOlderThan = (olderThan - CALENDAR_EXTRA_RETENTION_MS).coerceAtLeast(0L)
+        var deleted = db.delete(
+            "tmdb_cache",
+            "(fetchedAt < ? AND `key` NOT LIKE ?) OR (fetchedAt < ? AND `key` LIKE ?)",
+            arrayOf(olderThan.toString(), CALENDAR_LIKE, calendarOlderThan.toString(), CALENDAR_LIKE),
+        )
+        deleted += evictOverBudget(db, protectCalendar = true)
+        evictOverBudget(db, protectCalendar = false).also { deleted += it }
         if (deleted > 0) {
             runCatching { db.rawQuery("PRAGMA incremental_vacuum(200)", null).close() }
             runCatching { db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null).close() }
         }
     }
 
-    override suspend fun deleteStalePrefix(prefix: String, keepPrefix: String) = withContext(Dispatchers.IO) {
-        if (prefix.isEmpty() || keepPrefix.isEmpty()) return@withContext
+    private fun evictOverBudget(db: SQLiteDatabase, protectCalendar: Boolean): Int {
+        val (count, bytes) = stats(db)
+        if (count <= maxEntries && bytes <= maxBytes) return 0
+        val excessRows = (count - maxEntries).coerceAtLeast(0)
+        // Dacă depășim bugetul de octeți, ștergem mai întâi răspunsurile de catalog, păstrând lunile de Calendar.
+        val batchDelete = maxOf(excessRows, if (bytes > maxBytes) maxOf(50, count / 4) else 0)
+        if (batchDelete <= 0) return 0
+        if (protectCalendar) {
+            db.execSQL(
+                "DELETE FROM tmdb_cache WHERE `key` IN (SELECT `key` FROM tmdb_cache WHERE `key` NOT LIKE ? ORDER BY fetchedAt ASC LIMIT ?)",
+                arrayOf(CALENDAR_LIKE, batchDelete),
+            )
+        } else {
+            db.execSQL(
+                "DELETE FROM tmdb_cache WHERE `key` IN (SELECT `key` FROM tmdb_cache ORDER BY fetchedAt ASC LIMIT ?)",
+                arrayOf(batchDelete),
+            )
+        }
+        return batchDelete
+    }
+
+    override suspend fun deleteStalePrefix(prefix: String, keepPrefix: String) =
+        deleteStalePrefixes(prefix, listOf(keepPrefix))
+
+    override suspend fun deleteStalePrefixes(prefix: String, keepPrefixes: Collection<String>) = withContext(Dispatchers.IO) {
+        val keep = keepPrefixes.filter { it.isNotEmpty() }.distinct()
+        if (prefix.isEmpty() || keep.isEmpty()) return@withContext
+        val notLike = keep.joinToString(" AND ") { "SUBSTR(`key`, 1, ?) != ?" }
+        val args = buildList<Any> {
+            add(prefix.length)
+            add(prefix)
+            keep.forEach {
+                add(it.length)
+                add(it)
+            }
+        }.toTypedArray()
         writableDatabase.execSQL(
-            "DELETE FROM tmdb_cache WHERE SUBSTR(`key`, 1, ?) = ? AND SUBSTR(`key`, 1, ?) != ?",
-            arrayOf(prefix.length, prefix, keepPrefix.length, keepPrefix),
+            "DELETE FROM tmdb_cache WHERE SUBSTR(`key`, 1, ?) = ? AND $notLike",
+            args,
         )
     }
 
@@ -135,6 +164,8 @@ class DiskTmdbCacheDao(
         private const val DB_NAME = "tmdb_cache.db"
         private const val DB_VERSION = 1
         private const val DEFAULT_MAX_BYTES = 24L * 1024L * 1024L
-        private const val DEFAULT_MAX_ENTRIES = 2_500
+        private const val DEFAULT_MAX_ENTRIES = 4_000
+        private const val CALENDAR_LIKE = "calendar:v1:%"
+        private val CALENDAR_EXTRA_RETENTION_MS = TimeUnit.DAYS.toMillis(16)
     }
 }

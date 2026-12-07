@@ -262,6 +262,7 @@ enum class ServiceCatalogStatus { CHECKING, NO_PROVIDER, NO_TITLES, UNAVAILABLE 
 @Serializable
 data class HomeCatalog(val hero: List<CatalogItem>, val rows: List<CatalogRow>)
 
+@Serializable
 data class Genre(val id: Int, val name: String)
 
 enum class SearchType(val label: String) {

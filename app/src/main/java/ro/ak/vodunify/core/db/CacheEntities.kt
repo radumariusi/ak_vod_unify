@@ -42,6 +42,10 @@ interface TmdbCacheDao {
 
     suspend fun deleteStalePrefix(prefix: String, keepPrefix: String) = Unit
 
+    suspend fun deleteStalePrefixes(prefix: String, keepPrefixes: Collection<String>) {
+        keepPrefixes.firstOrNull()?.let { deleteStalePrefix(prefix, it) }
+    }
+
     suspend fun clear()
 }
 

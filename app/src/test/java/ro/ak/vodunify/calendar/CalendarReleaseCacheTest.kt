@@ -28,13 +28,17 @@ class CalendarReleaseCacheTest {
         override suspend fun deleteStalePrefix(prefix: String, keepPrefix: String) {
             rows.keys.removeAll { it.startsWith(prefix) && !it.startsWith(keepPrefix) }
         }
+        override suspend fun deleteStalePrefixes(prefix: String, keepPrefixes: Collection<String>) {
+            rows.keys.removeAll { key -> key.startsWith(prefix) && keepPrefixes.none { key.startsWith(it) } }
+        }
         override suspend fun clear() { rows.clear() }
         fun keys(): Set<String> = rows.keys.toSet()
     }
 
     private val dao = TestCacheDao()
     private var time = 10_000L
-    private val day = LocalDate.of(2026, 11, 24)
+    private var currentDay = LocalDate.of(2026, 11, 24)
+    private val day get() = currentDay
 
     private fun cache(prefix: String = "calendar:v1:episodes:") = CalendarReleaseCache(
         dao, Releases.serializer(),
@@ -43,6 +47,7 @@ class CalendarReleaseCacheTest {
         complete = Releases::complete,
         cachePrefix = prefix,
         now = { time },
+        today = { currentDay },
     )
 
     @Test fun sixtyDaysServeDayAndWeekFromDiskIncludingEmptyDates() = runTest {
@@ -98,22 +103,54 @@ class CalendarReleaseCacheTest {
         cache.load("episodes", today) { _, _ -> Releases(listOf("$day Titlu salvat")) }
         val incomplete = cache.load("episodes", today, force = true) { _, _ -> Releases(emptyList(), complete = false) }
         assertEquals(listOf("$day Titlu salvat"), incomplete.titles)
-        time += TimeUnit.MINUTES.toMillis(16)
+        time += TimeUnit.HOURS.toMillis(2) + 1_000L
         assertFalse(cache.read("episodes", today).fresh)
         assertTrue(cache.load("episodes", today) { _, _ -> Releases(emptyList()) }.titles.isEmpty())
     }
 
-    @Test fun stalePrefixEntriesAreRemovedWhenReleaseKeyChangesWithoutTouchingOtherKind() = runTest {
+    @Test fun pastCompleteDaysStayFreshAcrossRestartsAndPreserveFallbackAcrossKeyChanges() = runTest {
+        val monthStart = day.withDayOfMonth(1)
+        val monthEnd = day.withDayOfMonth(day.lengthOfMonth())
+        val month = CalendarPeriod(monthStart, monthEnd)
+        val pastDay = monthStart
+        val cache = cache()
+
+        cache.load("hashA", month) { _, _ -> Releases(listOf("$pastDay Episod vechi", "$day Episod azi")) }
+        time += TimeUnit.DAYS.toMillis(3)
+        currentDay = day.plusDays(3)
+
+        // Zilele trecute complete rămân fresh 14 zile (nu cer din nou), doar de la ziua anterioară necăutată/curentă.
+        assertTrue(cache.read("hashA", CalendarPeriod(pastDay, pastDay)).fresh)
+        assertFalse(cache.read("hashA", month).fresh)
+
+        // O actualizare scurtă cu o cheie nouă (hashB) păstrează luna hashA ca fallback instant, iar hashC curăță hashA.
+        val singleToday = CalendarPeriod(currentDay, currentDay)
+        cache.load("hashB", singleToday) { _, _ -> Releases(listOf("$currentDay Azi nou")) }
+        val instantMonth = cache.read("hashB", month)
+        assertFalse(instantMonth.fresh)
+        assertTrue(instantMonth.value?.titles.orEmpty().contains("$pastDay Episod vechi"))
+        assertTrue(instantMonth.value?.titles.orEmpty().contains("$currentDay Azi nou"))
+
+        cache.load("hashC", month) { _, _ -> Releases(listOf("$pastDay Nou C")) }
+        val keys = dao.keys()
+        assertTrue(keys.none { it.startsWith("calendar:v1:episodes:hashA:") })
+        assertTrue(keys.any { it.startsWith("calendar:v1:episodes:hashC:") })
+    }
+
+    @Test fun stalePrefixEntriesAreRemovedWhenThirdReleaseKeyChangesWithoutTouchingOtherKind() = runTest {
         val episodes = cache("calendar:v1:episodes:")
         val movies = cache("calendar:v1:movies:")
         val today = CalendarPeriod(day, day)
+        val twoDays = CalendarPeriod(day, day.plusDays(1))
         episodes.load("hashA", today) { _, _ -> Releases(listOf("$day Show A")) }
         movies.load("hashM", today) { _, _ -> Releases(listOf("$day Movie M")) }
-        episodes.load("hashB", today) { _, _ -> Releases(listOf("$day Show B")) }
+        episodes.load("hashB", twoDays) { _, _ -> Releases(listOf("$day Show B")) }
+        episodes.load("hashC", twoDays) { _, _ -> Releases(listOf("$day Show C")) }
 
         val keys = dao.keys()
         assertTrue(keys.none { it.startsWith("calendar:v1:episodes:hashA:") })
         assertTrue(keys.any { it.startsWith("calendar:v1:episodes:hashB:") })
+        assertTrue(keys.any { it.startsWith("calendar:v1:episodes:hashC:") })
         assertTrue(keys.any { it.startsWith("calendar:v1:movies:hashM:") })
     }
 }

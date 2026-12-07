@@ -5,12 +5,15 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.grid.GridCells
 import ro.ak.vodunify.ui.components.rowSpacing
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,7 +59,7 @@ fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
         if (idx >= 0) 1 + idx else null
     }
     TabBackToStart { grid.scrollToItem(0) }
-    InfiniteGridEffect(grid, hasMore = state.canLoadMore, loading = state.loading, onLoadMore = viewModel::loadMore)
+    InfiniteGridEffect(grid, hasMore = state.canLoadMore, loading = state.loading || state.refreshing, onLoadMore = viewModel::loadMore)
 
     GridFocusScroll(spec.isTv) {
         TrackScrollState({ grid.isScrollInProgress }) {
@@ -72,12 +75,17 @@ fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
                 item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
                     Filters(state.filters, state.genres, state.services, periods, viewModel)
                 }
+                if (state.refreshing) {
+                    item(key = "refreshing", span = { GridItemSpan(maxLineSpan) }) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+                    }
+                }
                 val error = state.error
                 when {
                     error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
-                        ErrorPanel(error, onRetry = if (state.items.isNotEmpty()) viewModel::loadMore else viewModel::reload)
+                        ErrorPanel(error, onRetry = if (state.appendError) viewModel::loadMore else viewModel::reload)
                     }
-                    state.items.isEmpty() && !state.loading -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                    state.items.isEmpty() && !state.loading && !state.refreshing -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                         Text("Nimic cu filtrele astea. Încearcă altă combinație.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

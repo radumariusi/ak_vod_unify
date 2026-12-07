@@ -28,6 +28,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Rezultat din cache-ul local TMDb (`fresh = true` dacă nu a depășit TTL-ul). */
+data class CachedValue<T>(val value: T, val fresh: Boolean)
+
 /**
  * Client HTTP minimal pentru TMDb v3, cu cache în Room:
  *  - dacă există o intrare proaspătă (mai nouă decât `ttl`), o folosește fără rețea;
@@ -78,6 +81,24 @@ class TmdbClient @Inject constructor(
         val body = getRaw(path, params, ttlMillis)
         // Decodarea JSON (unele răspunsuri au zeci de KB) nu are voie pe firul interfeței: altfel derularea sacadează.
         return withContext(Dispatchers.Default) { json.decodeFromString(serializer, body) }
+    }
+
+    /** Citește o intrare din memorie sau cache-ul de pe disc chiar dacă TTL-ul a expirat (fără rețea). */
+    suspend fun <T> getCached(
+        path: String,
+        params: Map<String, String?>,
+        serializer: KSerializer<T>,
+        ttlMillis: Long = DEFAULT_TTL,
+    ): CachedValue<T>? = withContext(Dispatchers.IO) {
+        if (auth is TmdbAuth.Missing) return@withContext null
+        val clean = params.filterValues { !it.isNullOrBlank() }.mapValues { it.value!! }
+        val key = cacheKey(path, clean)
+        val entry = memCache[key] ?: cache.get(key)?.also { memCache[key] = it } ?: return@withContext null
+        val value = withContext(Dispatchers.Default) {
+            runCatching { json.decodeFromString(serializer, entry.body) }.getOrNull()
+        } ?: return@withContext null
+        val fresh = (System.currentTimeMillis() - entry.fetchedAt) < ttlMillis
+        CachedValue(value, fresh)
     }
 
     /** Corpul JSON brut (din cache sau rețea), pentru cine își decodează singur DTO-urile (ex. Calendarul). */
