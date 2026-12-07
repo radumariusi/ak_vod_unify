@@ -82,6 +82,5 @@ dependencies {
     implementation(project(":importer"))
     implementation(libs.androidx.work.runtime)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.mlkit.text.recognition)
     testImplementation(libs.junit)
 }

@@ -7,13 +7,10 @@
     Pornim fără el, ca o repornire a serviciului peste Netflix să nu-l activeze. Nu vorbim nimic.
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
     android:accessibilityEventTypes="typeAllMask"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
     android:canRequestTouchExplorationMode="true"
     android:canRetrieveWindowContent="true"
-    android:canTakeScreenshot="true"
     android:description="@string/screen_reader_description"
-    android:notificationTimeout="300"
-    tools:targetApi="r" />
+    android:notificationTimeout="300" />
