@@ -51,6 +51,7 @@ import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.PersonCard
 import ro.ak.vodunify.ui.components.PosterCard
 import ro.ak.vodunify.ui.components.TextInput
+import ro.ak.vodunify.ui.components.TrackScrollState
 import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.rememberRestoringGridState
@@ -88,89 +89,91 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
     InfiniteGridEffect(grid, hasMore = state.canLoadMore, loading = state.loading, onLoadMore = viewModel::loadMore)
 
     GridFocusScroll(spec.isTv) {
-        LazyVerticalGrid(
-            state = grid,
-            columns = GridCells.Adaptive(spec.gridPosterMinWidth),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 4.dp, bottom = 18.dp),
-            // Aceeași distanță între postere și fără coloană lipsă în dreapta pe nicio rezoluție.
-            horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
-        ) {
-            item(key = "query", span = { GridItemSpan(maxLineSpan) }) {
-                if (spec.isTv) {
-                    TextInput(
-                        value = state.query,
-                        onValueChange = viewModel::onQueryChange,
-                        label = "Caută",
-                        placeholder = "Un film, un serial sau o persoană",
-                        imeAction = ImeAction.Search,
-                        onDone = viewModel::submit,
-                        modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = state.query,
-                        onValueChange = viewModel::onQueryChange,
-                        modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
-                        singleLine = true,
-                        placeholder = { Text("Caută un film, un serial sau o persoană") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (state.query.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.onQueryChange("") }) {
-                                    Icon(Icons.Filled.Clear, contentDescription = "Șterge")
+        TrackScrollState({ grid.isScrollInProgress }) {
+            LazyVerticalGrid(
+                state = grid,
+                columns = GridCells.Adaptive(spec.gridPosterMinWidth),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 4.dp, bottom = 18.dp),
+                // Aceeași distanță între postere și fără coloană lipsă în dreapta pe nicio rezoluție.
+                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+                verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
+            ) {
+                item(key = "query", span = { GridItemSpan(maxLineSpan) }) {
+                    if (spec.isTv) {
+                        TextInput(
+                            value = state.query,
+                            onValueChange = viewModel::onQueryChange,
+                            label = "Caută",
+                            placeholder = "Un film, un serial sau o persoană",
+                            imeAction = ImeAction.Search,
+                            onDone = viewModel::submit,
+                            modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = state.query,
+                            onValueChange = viewModel::onQueryChange,
+                            modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
+                            singleLine = true,
+                            placeholder = { Text("Caută un film, un serial sau o persoană") },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (state.query.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.onQueryChange("") }) {
+                                        Icon(Icons.Filled.Clear, contentDescription = "Șterge")
+                                    }
                                 }
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            keyboard?.hide()
-                            focusManager.clearFocus()
-                            viewModel.submit()
-                        }),
-                    )
-                }
-            }
-            item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
-                Filters(state.filters, state.genres, years, viewModel)
-            }
-
-            val error = state.error
-            when {
-                error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
-                    ErrorPanel(error, onRetry = if (state.results.isNotEmpty()) viewModel::loadMore else viewModel::submit)
-                }
-                state.isIdle -> item(key = "hint", span = { GridItemSpan(maxLineSpan) }) {
-                    Text(
-                        "Scrie un titlu sau un nume, ori alege un gen/an ca să răsfoiești catalogul.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                state.results.isEmpty() && !state.loading -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                    Text("Niciun rezultat.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-
-            // Rezultatele pe secțiuni: Filme, Seriale, Persoane (fiecare cu titlul ei, pe tot rândul).
-            groups.forEach { (label, list) ->
-                if (groups.size > 1) {
-                    item(key = "section_$label", span = { GridItemSpan(maxLineSpan) }) {
-                        Text("$label (${list.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = {
+                                keyboard?.hide()
+                                focusManager.clearFocus()
+                                viewModel.submit()
+                            }),
+                        )
                     }
                 }
-                items(list, key = { resultKey(it) }) { result ->
-                    when (result) {
-                        is SearchResult.Title -> PosterCard(result.item, rowKey = "search", fillCell = true)
-                        is SearchResult.Person -> PersonCard(result.person.copy(role = result.knownFor), fillCell = true)
+                item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+                    Filters(state.filters, state.genres, years, viewModel)
+                }
+
+                val error = state.error
+                when {
+                    error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
+                        ErrorPanel(error, onRetry = if (state.results.isNotEmpty()) viewModel::loadMore else viewModel::submit)
+                    }
+                    state.isIdle -> item(key = "hint", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            "Scrie un titlu sau un nume, ori alege un gen/an ca să răsfoiești catalogul.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    state.results.isEmpty() && !state.loading -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                        Text("Niciun rezultat.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-            }
 
-            if (state.loading) {
-                item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LoadingPanel() }
+                // Rezultatele pe secțiuni: Filme, Seriale, Persoane (fiecare cu titlul ei, pe tot rândul).
+                groups.forEach { (label, list) ->
+                    if (groups.size > 1) {
+                        item(key = "section_$label", span = { GridItemSpan(maxLineSpan) }) {
+                            Text("$label (${list.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    items(list, key = { resultKey(it) }) { result ->
+                        when (result) {
+                            is SearchResult.Title -> PosterCard(result.item, rowKey = "search", fillCell = true)
+                            is SearchResult.Person -> PersonCard(result.person.copy(role = result.knownFor), fillCell = true)
+                        }
+                    }
+                }
+
+                if (state.loading) {
+                    item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LoadingPanel() }
+                }
+                item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = false) }
             }
-            item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = false) }
         }
     }
 }

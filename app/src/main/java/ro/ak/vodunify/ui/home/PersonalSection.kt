@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import ro.ak.vodunify.core.tracking.SyncStatus
 import ro.ak.vodunify.core.connector.ExternalTrackers
 import ro.ak.vodunify.ui.components.DefaultScroll
+import ro.ak.vodunify.ui.components.TrackScrollState
 import ro.ak.vodunify.ui.components.peekRow
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.components.FocusCard
@@ -180,12 +181,14 @@ private fun WideRow(title: String, items: List<PersonalItem>) {
         SectionTitle(title)
         DefaultScroll {
             val state = rememberRestoringRowState(title, items) { it.key }
-            LazyRow(
-                state = state,
-                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            ) {
-                items(items, key = { it.key }) { WideCard(it, rowKey = title) }
+            TrackScrollState({ state.isScrollInProgress }) {
+                LazyRow(
+                    state = state,
+                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+                ) {
+                    items(items, key = { it.key }) { WideCard(it, rowKey = title) }
+                }
             }
         }
     }
@@ -210,7 +213,13 @@ private fun WideCard(item: PersonalItem, rowKey: String) {
     ) {
         Box(Modifier.fillMaxSize().semantics { contentDescription = listOfNotNull(item.title, item.subtitle).joinToString(", ") }) {
             // Cardul e mic: imaginea panoramică la 780 px, nu la 1280 (mai puțin de descărcat și decodat).
-            NetworkImage(item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl, item.title, Modifier.fillMaxSize(), fallbackText = item.title)
+            NetworkImage(
+                item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl,
+                item.title,
+                Modifier.fillMaxSize(),
+                fallbackText = item.title,
+                targetSize = spec.cardWidth to spec.cardHeight,
+            )
             Box(
                 Modifier
                     .fillMaxSize()
@@ -259,12 +268,14 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
         SectionTitle(title)
         DefaultScroll {
             val state = rememberRestoringRowState(title, items) { it.key }
-            LazyRow(
-                state = state,
-                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            ) {
-                items(items, key = { it.key }) { PersonalPoster(it, rowKey = title) }
+            TrackScrollState({ state.isScrollInProgress }) {
+                LazyRow(
+                    state = state,
+                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+                ) {
+                    items(items, key = { it.key }) { PersonalPoster(it, rowKey = title) }
+                }
             }
         }
     }
@@ -283,7 +294,13 @@ private fun PersonalPoster(item: PersonalItem, rowKey: String) {
         onLongClick = { item.asCatalogItem()?.let(actions.titleMenu) },
     ) {
         Box(Modifier.fillMaxSize().semantics { contentDescription = listOfNotNull(item.title, item.subtitle).joinToString(", ") }) {
-            NetworkImage(item.posterUrl, item.title, Modifier.fillMaxSize(), fallbackText = item.title)
+            NetworkImage(
+                item.posterUrl,
+                item.title,
+                Modifier.fillMaxSize(),
+                fallbackText = item.title,
+                targetSize = spec.posterWidth to spec.posterHeight,
+            )
             PosterRatings(item.kind, item.tmdbId, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.tmdbId, Modifier.align(Alignment.TopEnd).padding(4.dp))
             // Jos: unde apare (aplicația, cinema RO / SUA) lângă dată.

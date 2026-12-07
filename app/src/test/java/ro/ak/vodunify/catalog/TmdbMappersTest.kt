@@ -36,6 +36,9 @@ class TmdbMappersTest {
 
     @Test fun imageUrls() {
         assertEquals("https://image.tmdb.org/t/p/w342/abc.jpg", TmdbImages.poster("/abc.jpg"))
+        assertEquals("https://image.tmdb.org/t/p/h632/abc.jpg", TmdbImages.profileLarge("/abc.jpg"))
+        assertEquals("https://image.tmdb.org/t/p/w185/abc.jpg", TmdbImages.profileFor("https://image.tmdb.org/t/p/h632/abc.jpg", isTv = true))
+        assertEquals("https://image.tmdb.org/t/p/h632/abc.jpg", TmdbImages.profileFor("https://image.tmdb.org/t/p/h632/abc.jpg", isTv = false))
         assertNull(TmdbImages.poster(null))
         assertNull(TmdbImages.poster(""))
     }

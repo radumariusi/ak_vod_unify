@@ -83,6 +83,7 @@ import ro.ak.vodunify.ui.components.HomeRows
 import ro.ak.vodunify.ui.components.LocalHomeRows
 import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.HomeRowFocus
+import ro.ak.vodunify.ui.components.TrackScrollState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import ro.ak.vodunify.core.prefs.UiPrefs
@@ -200,41 +201,45 @@ private fun HomeContent(
                 // Se vede doar rândul cu focus și, dedesubt, titlul rândului următor (lista e exact atât de înaltă).
                 FixedRowsScroll {
                     CompositionLocalProvider(LocalHomeRows provides rows) {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(listHeight)
-                                .onPreviewKeyEvent { rows.move(it, keys, animate) }
-                                .focusRequester(listFocus),
-                            // Și ultimul rând poate urca sus.
-                            contentPadding = PaddingValues(bottom = slot),
-                        ) {
-                            itemsIndexed(allRows, key = { _, row -> row.key }) { index, row ->
-                                if (row.focusable) HomeRowFocus(row.key, index, row.content) else row.content()
+                        TrackScrollState({ listState.isScrollInProgress }) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(listHeight)
+                                    .onPreviewKeyEvent { rows.move(it, keys, animate) }
+                                    .focusRequester(listFocus),
+                                // Și ultimul rând poate urca sus.
+                                contentPadding = PaddingValues(bottom = slot),
+                            ) {
+                                itemsIndexed(allRows, key = { _, row -> row.key }) { index, row ->
+                                    if (row.focusable) HomeRowFocus(row.key, index, row.content) else row.content()
+                                }
+                                item(key = "attribution") { HomeAttribution(catalog) }
                             }
-                            item(key = "attribution") { HomeAttribution(catalog) }
                         }
                     }
                 }
             }
         }
     } else {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (catalog.hero.isNotEmpty()) {
-                item(key = "hero") { Hero(catalog.hero, viewModel, spec.heroHeight, Modifier.fillMaxWidth().height(spec.heroHeight)) }
+        TrackScrollState({ listState.isScrollInProgress }) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (catalog.hero.isNotEmpty()) {
+                    item(key = "hero") { Hero(catalog.hero, viewModel, spec.heroHeight, Modifier.fillMaxWidth().height(spec.heroHeight)) }
+                }
+                items(personalRows, key = { it.key }) { it.content() }
+                items(catalog.rows, key = { it.id }) { row ->
+                    CatalogHomeRow(row, paging[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
+                }
+                statusRow?.let { item(key = it.key) { it.content() } }
+                item(key = "attribution") { HomeAttribution(catalog) }
             }
-            items(personalRows, key = { it.key }) { it.content() }
-            items(catalog.rows, key = { it.id }) { row ->
-                CatalogHomeRow(row, paging[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
-            }
-            statusRow?.let { item(key = it.key) { it.content() } }
-            item(key = "attribution") { HomeAttribution(catalog) }
         }
     }
 }

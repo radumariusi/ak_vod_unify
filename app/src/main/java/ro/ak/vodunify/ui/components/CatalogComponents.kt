@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -38,15 +39,19 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.PersonSummary
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
@@ -72,6 +77,7 @@ fun NetworkImage(
     fallbackText: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
     placeholderColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+    targetSize: Pair<Dp, Dp>? = null,
 ) {
     Box(modifier.background(placeholderColor), contentAlignment = Alignment.Center) {
         if (url == null) {
@@ -87,8 +93,22 @@ fun NetworkImage(
                 )
             }
         } else {
+            val model: Any = if (targetSize != null) {
+                val context = LocalContext.current
+                val density = LocalDensity.current
+                val wPx = with(density) { targetSize.first.roundToPx() }.coerceAtLeast(1)
+                val hPx = with(density) { targetSize.second.roundToPx() }.coerceAtLeast(1)
+                remember(url, wPx, hPx, context) {
+                    ImageRequest.Builder(context)
+                        .data(url)
+                        .size(wPx, hPx)
+                        .build()
+                }
+            } else {
+                url
+            }
             AsyncImage(
-                model = url,
+                model = model,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
@@ -207,7 +227,13 @@ fun PosterCard(
         onLongClick = longPress ?: { actions.titleMenu(item) },
     ) {
         Box(Modifier.fillMaxSize().semantics { contentDescription = item.title }) {
-            NetworkImage(item.posterUrl, item.title, Modifier.fillMaxSize(), fallbackText = item.title)
+            NetworkImage(
+                item.posterUrl,
+                item.title,
+                Modifier.fillMaxSize(),
+                fallbackText = item.title,
+                targetSize = if (fillCell) null else spec.posterWidth to spec.posterHeight,
+            )
             PosterRatings(item.kind, item.id, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.id, Modifier.align(Alignment.TopEnd).padding(4.dp), episodeCount = item.episodeCount)
             TitleBadge(badge, item.kind, item.id, Modifier.align(Alignment.BottomStart).padding(4.dp))
@@ -248,16 +274,18 @@ fun TitleRow(
             if (onLoadMore != null) {
                 InfiniteRowEffect(state, hasMore = hasMore, loading = loadingMore, onLoadMore = onLoadMore)
             }
-            LazyRow(
-                state = state,
-                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            ) {
-                items(items, key = { it.mediaKey }) { PosterCard(it, rowKey = title, badge = badge) }
-                if (loadingMore) {
-                    item(key = "${title}_more") {
-                        Box(Modifier.size(width = 48.dp, height = spec.posterHeight), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            TrackScrollState({ state.isScrollInProgress }) {
+                LazyRow(
+                    state = state,
+                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+                ) {
+                    items(items, key = { it.mediaKey }) { PosterCard(it, rowKey = title, badge = badge) }
+                    if (loadingMore) {
+                        item(key = "${title}_more") {
+                            Box(Modifier.size(width = 48.dp, height = spec.posterHeight), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                            }
                         }
                     }
                 }
@@ -282,7 +310,13 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
             shape = RoundedCornerShape(10.dp),
             restoreKey = "person|${person.id}|${person.role}",
         ) {
-            NetworkImage(person.profileUrl, person.name, Modifier.fillMaxSize(), fallbackText = initials(person.name))
+            NetworkImage(
+                person.profileUrl,
+                person.name,
+                Modifier.fillMaxSize(),
+                fallbackText = initials(person.name),
+                targetSize = if (fillCell) null else w to (w * 1.5f),
+            )
         }
         Spacer(Modifier.height(4.dp))
         Text(
@@ -311,14 +345,18 @@ private fun initials(name: String) = name.split(" ").filter { it.isNotBlank() }.
 fun PersonRow(title: String, people: List<PersonSummary>) {
     if (people.isEmpty()) return
     val spec = layoutSpec()
+    val state = rememberLazyListState()
     Column {
         SectionTitle(title)
         DefaultScroll {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            ) {
-                itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }) { _, person -> PersonCard(person) }
+            TrackScrollState({ state.isScrollInProgress }) {
+                LazyRow(
+                    state = state,
+                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+                ) {
+                    itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }) { _, person -> PersonCard(person) }
+                }
             }
         }
     }

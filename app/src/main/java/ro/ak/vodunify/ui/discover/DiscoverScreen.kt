@@ -36,6 +36,7 @@ import ro.ak.vodunify.ui.components.GridFocusScroll
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.OutlinedButton
 import ro.ak.vodunify.ui.components.PosterCard
+import ro.ak.vodunify.ui.components.TrackScrollState
 import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.rememberRestoringGridState
@@ -58,32 +59,34 @@ fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
     InfiniteGridEffect(grid, hasMore = state.canLoadMore, loading = state.loading, onLoadMore = viewModel::loadMore)
 
     GridFocusScroll(spec.isTv) {
-        LazyVerticalGrid(
-            state = grid,
-            columns = GridCells.Adaptive(spec.gridPosterMinWidth),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 4.dp, bottom = 18.dp),
-            // Aceeași distanță între postere și fără coloană lipsă în dreapta pe nicio rezoluție.
-            horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
-        ) {
-            item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
-                Filters(state.filters, state.genres, state.services, periods, viewModel)
-            }
-            val error = state.error
-            when {
-                error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
-                    ErrorPanel(error, onRetry = if (state.items.isNotEmpty()) viewModel::loadMore else viewModel::reload)
+        TrackScrollState({ grid.isScrollInProgress }) {
+            LazyVerticalGrid(
+                state = grid,
+                columns = GridCells.Adaptive(spec.gridPosterMinWidth),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 4.dp, bottom = 18.dp),
+                // Aceeași distanță între postere și fără coloană lipsă în dreapta pe nicio rezoluție.
+                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+                verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
+            ) {
+                item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+                    Filters(state.filters, state.genres, state.services, periods, viewModel)
                 }
-                state.items.isEmpty() && !state.loading -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                    Text("Nimic cu filtrele astea. Încearcă altă combinație.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val error = state.error
+                when {
+                    error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
+                        ErrorPanel(error, onRetry = if (state.items.isNotEmpty()) viewModel::loadMore else viewModel::reload)
+                    }
+                    state.items.isEmpty() && !state.loading -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                        Text("Nimic cu filtrele astea. Încearcă altă combinație.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
+                items(state.items, key = { it.mediaKey }) { PosterCard(it, rowKey = "discover", fillCell = true) }
+                if (state.loading) {
+                    item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LoadingPanel() }
+                }
+                item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = state.filters.service != null) }
             }
-            items(state.items, key = { it.mediaKey }) { PosterCard(it, rowKey = "discover", fillCell = true) }
-            if (state.loading) {
-                item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LoadingPanel() }
-            }
-            item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = state.filters.service != null) }
         }
     }
 }
