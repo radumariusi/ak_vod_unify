@@ -21,6 +21,7 @@ import ro.ak.vodunify.BuildConfig
 import ro.ak.vodunify.core.connector.MediaRef
 import ro.ak.vodunify.core.connector.MediaType
 import ro.ak.vodunify.core.connector.WatchEvent
+import ro.ak.vodunify.core.db.ResumePointEntity
 import ro.ak.vodunify.core.db.TrackingDao
 import ro.ak.vodunify.core.publish.LOCAL_SOURCE
 import ro.ak.vodunify.core.publish.PublishRepository
@@ -463,6 +464,93 @@ class ScrobbleRepository @Inject constructor(
         prefs.edit().putLong(KEY_LAST_RETRY, nextRetryMark).apply()
     }
 
+    /** Importă o vizionare terminată adusă din Trakt (ex. DebridStream v4) direct în istoricul local. */
+    suspend fun importTraktWatched(
+        media: MediaRef,
+        atMs: Long,
+        pkg: String,
+        appLabel: String,
+    ): ScrobbleResult {
+        ensureLoaded()
+        if (!_enabled.value) return ScrobbleResult.DISABLED
+        if (media.type == MediaType.SHOW) return ScrobbleResult.IGNORED
+        val duration = runCatching { matcher.runtimeFor(media) }.getOrNull()
+        return mutex.withLock {
+            if (!_enabled.value) return@withLock ScrobbleResult.DISABLED
+            rememberApp(media, pkg)
+            markWatchedLocally(media, atMs, pkg)
+            val synthetic = ScrobbleEvent(
+                pkg = pkg,
+                app = appLabel,
+                reason = "trakt",
+                state = "stopped",
+                positionMs = duration ?: 0L,
+                durationMs = duration ?: -1L,
+                at = atMs,
+                fields = mapOf("title_source" to "trakt"),
+            )
+            appendLog(entry(synthetic, "Trakt (văzut)", media, duration, ScrobbleResult.WATCHED, duration ?: 0L, fromQueue = false))
+            recordProof(synthetic, fromServiceCode = false, media = media)
+            ScrobbleResult.WATCHED
+        }
+    }
+
+    /** Importă o poziție de pauză adusă din Trakt (ex. DebridStream v4) în „Continuă vizionarea” local. */
+    suspend fun importTraktProgress(
+        media: MediaRef,
+        progress: Float,
+        atMs: Long,
+        pkg: String,
+        appLabel: String,
+    ): ScrobbleResult {
+        ensureLoaded()
+        if (!_enabled.value) return ScrobbleResult.DISABLED
+        if (media.type == MediaType.SHOW) return ScrobbleResult.IGNORED
+        val pct = progress.coerceIn(0f, 1f)
+        if (ScrobbleRules.isFinished(pct, _watchedPercent.value / 100f)) {
+            return importTraktWatched(media, atMs, pkg, appLabel)
+        }
+        val duration = runCatching { matcher.runtimeFor(media) }.getOrNull()
+        val posMs = duration?.let { (it * pct).toLong().coerceAtLeast(1_000L) }
+        return mutex.withLock {
+            if (!_enabled.value) return@withLock ScrobbleResult.DISABLED
+            if (trackingDao.hasWatchAtOrAfter(LOCAL_SOURCE, media.titleKey, media.season, media.episode, atMs)) {
+                return@withLock ScrobbleResult.IGNORED
+            }
+            rememberApp(media, pkg)
+            if (posMs != null && duration != null) {
+                publisher.setManualPosition(media, posMs, duration, publish = false, appPackage = pkg, recordedAt = atMs)
+            } else {
+                trackingDao.upsertResumeIfNewer(
+                    ResumePointEntity(
+                        id = "$LOCAL_SOURCE|${media.itemKey}",
+                        source = LOCAL_SOURCE,
+                        ref = TrackingEntities.ref(media),
+                        progress = pct,
+                        updatedAt = atMs,
+                        remoteId = null,
+                        positionMs = null,
+                        appPackage = pkg,
+                    ),
+                )
+            }
+            val synthetic = ScrobbleEvent(
+                pkg = pkg,
+                app = appLabel,
+                reason = "trakt",
+                state = "paused",
+                positionMs = posMs ?: 0L,
+                durationMs = duration ?: -1L,
+                at = atMs,
+                fields = mapOf("title_source" to "trakt"),
+            )
+            val pctLabel = (pct * 100f).toInt().coerceIn(0, 100)
+            appendLog(entry(synthetic, "Trakt ($pctLabel%)", media, duration, ScrobbleResult.SAVED, posMs ?: 0L, fromQueue = false))
+            recordProof(synthetic, fromServiceCode = false, media = media)
+            ScrobbleResult.SAVED
+        }
+    }
+
     private suspend fun markWatchedLocally(media: MediaRef, at: Long, appPackage: String) {
         val key = "watched_${media.itemKey}"
         val packageKey = "${key}_package"
@@ -636,6 +724,7 @@ data class AppProof(
     companion object {
         fun method(titleSource: String?, fromServiceCode: Boolean, estimated: Boolean): String {
             val base = when {
+                titleSource == "trakt" -> "Trakt (DebridStream)"
                 titleSource == "netflix_activity" -> "Activitatea Netflix"
                 fromServiceCode -> "Sesiune media + codul titlului din serviciu"
                 titleSource == "screen" -> "Cititor de ecran"

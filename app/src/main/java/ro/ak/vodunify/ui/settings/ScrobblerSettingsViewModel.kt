@@ -6,14 +6,24 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import ro.ak.vodunify.core.connector.ConnectorAccount
+import ro.ak.vodunify.core.connector.DeviceAuthConnector
+import ro.ak.vodunify.core.connector.DeviceAuthPoll
+import ro.ak.vodunify.core.scrobble.DebridStreamTraktSync
 import ro.ak.vodunify.core.scrobble.ScrobbleLogEntry
 import ro.ak.vodunify.core.scrobble.ScrobblePuller
 import ro.ak.vodunify.core.scrobble.ScrobbleRepository
+import java.io.IOException
 import javax.inject.Inject
 
 @HiltViewModel
@@ -21,6 +31,7 @@ class ScrobblerSettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val repository: ScrobbleRepository,
     private val puller: ScrobblePuller,
+    private val debridTrakt: DebridStreamTraktSync,
 ) : ViewModel() {
     val log: StateFlow<List<ScrobbleLogEntry>> = repository.log
     val enabled: StateFlow<Boolean> = repository.enabled
@@ -31,6 +42,21 @@ class ScrobblerSettingsViewModel @Inject constructor(
     private val _retryStatus = MutableStateFlow<String?>(null)
     val retryStatus = _retryStatus.asStateFlow()
     private var retrying = false
+
+    val traktConnector: DeviceAuthConnector get() = debridTrakt.connector
+    val traktConfigured: Boolean get() = debridTrakt.isConfigured
+    val traktAccount: StateFlow<ConnectorAccount?> = debridTrakt.account
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val traktEnabled: StateFlow<Boolean> = debridTrakt.enabled
+    val traktStatus: StateFlow<String?> = debridTrakt.status
+
+    private val _traktLogin = MutableStateFlow<LoginState>(LoginState.Idle)
+    val traktLogin: StateFlow<LoginState> = _traktLogin.asStateFlow()
+
+    private val _traktSyncing = MutableStateFlow(false)
+    val traktSyncing: StateFlow<Boolean> = _traktSyncing.asStateFlow()
+
+    private var traktLoginJob: Job? = null
 
     fun setWatchedPercent(value: Int) = repository.setWatchedPercent(value)
 
@@ -68,14 +94,92 @@ class ScrobblerSettingsViewModel @Inject constructor(
         return null
     }
 
+    fun setTraktEnabled(value: Boolean) = debridTrakt.setEnabled(value)
+
+    fun startTraktLogin() {
+        traktLoginJob?.cancel()
+        traktLoginJob = viewModelScope.launch {
+            _traktLogin.value = LoginState.Requesting
+            val code = try {
+                traktConnector.startDeviceAuth()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _traktLogin.value = LoginState.Error("Nu am putut obține codul Trakt: ${e.message}")
+                return@launch
+            }
+            _traktLogin.value = LoginState.WaitingForUser(code)
+            var interval = code.intervalSeconds.toLong()
+            while (isActive) {
+                delay(interval * 1_000L)
+                val result = try {
+                    traktConnector.pollDeviceAuth(code)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: IOException) {
+                    continue
+                } catch (e: Exception) {
+                    DeviceAuthPoll.Failed(e.message ?: "Eroare necunoscută")
+                }
+                when (result) {
+                    DeviceAuthPoll.Pending -> Unit
+                    DeviceAuthPoll.SlowDown -> interval += 5
+                    is DeviceAuthPoll.Approved -> {
+                        _traktLogin.value = LoginState.Idle
+                        debridTrakt.onAccountConnected()
+                        syncTraktNow()
+                        return@launch
+                    }
+                    DeviceAuthPoll.Denied -> {
+                        _traktLogin.value = LoginState.Error("Accesul a fost refuzat pe Trakt.")
+                        return@launch
+                    }
+                    DeviceAuthPoll.Expired -> {
+                        _traktLogin.value = LoginState.Error("Codul a expirat. Cere unul nou.")
+                        return@launch
+                    }
+                    is DeviceAuthPoll.Failed -> {
+                        _traktLogin.value = LoginState.Error(result.message)
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelTraktLogin() {
+        traktLoginJob?.cancel()
+        traktLoginJob = null
+        _traktLogin.value = LoginState.Idle
+    }
+
+    fun syncTraktNow() {
+        if (_traktSyncing.value) return
+        viewModelScope.launch {
+            _traktSyncing.value = true
+            try {
+                debridTrakt.sync(force = true)
+            } finally {
+                _traktSyncing.value = false
+            }
+        }
+    }
+
+    fun signOutTrakt() {
+        cancelTraktLogin()
+        viewModelScope.launch {
+            debridTrakt.signOut()
+        }
+    }
+
     fun retryIdentification() {
         if (retrying) return
         retrying = true
-        _retryStatus.value = "Preiau evenimentele din AK Scrobbler, reîncerc TMDb și verific activitatea Netflix."
+        _retryStatus.value = "Preiau evenimentele din AK Scrobbler, verific Trakt (DebridStream), TMDb și Netflix."
         viewModelScope.launch {
             try {
                 puller.pullInForeground(forceRetryUnresolved = true)
-                _retryStatus.value = "Verificarea TMDb și activitatea Netflix s-au încheiat."
+                _retryStatus.value = "Verificarea s-a încheiat."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
