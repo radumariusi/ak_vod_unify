@@ -22,6 +22,8 @@ class ScreenReaderService : AccessibilityService() {
     private var pendingPackage: String? = null
     private val lastLogged = HashMap<String, String>()
     private var lastSnapshotAt = 0L
+    private var lastOcrAt = 0L
+    private var lastOcrError: Int? = null
     private var nodeCount = 0
     private val classes = HashMap<String, Int>()
 
@@ -342,6 +344,7 @@ class ScreenReaderService : AccessibilityService() {
         ScreenState.onSnapshotRequest = null
         ScreenState.onReaderArm = null
         handler.removeCallbacksAndMessages(null)
+        ScreenOcr.close()
         DiagLog.add("Citirea ecranului (accesibilitate) s-a oprit")
         super.onDestroy()
     }
@@ -371,12 +374,53 @@ class ScreenReaderService : AccessibilityService() {
             all.forEach(::recycleLegacy)
         }
 
+        if (items.isEmpty() && nodeCount <= 6 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            OCR_FALLBACK_PREFIXES.any { pkg.startsWith(it) }
+        ) {
+            requestOcr(pkg)
+            return
+        }
+
+        val tree = "noduri=$nodeCount ferestre=${roots.size} tipuri=" + classes.entries.sortedByDescending { it.value }.take(6).joinToString { "${it.key}×${it.value}" }
+        publishSnapshot(pkg, items, ranges, labelSuffix = "", tree = tree)
+    }
+
+    private fun requestOcr(pkg: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastOcrAt < OCR_MIN_GAP_MS) return
+        if (frontApp() != pkg) return
+        lastOcrAt = now
+        ScreenOcr.capture(
+            service = this,
+            onResult = { ocrItems ->
+                if (frontApp() != pkg) return@capture
+                lastOcrError = null
+                publishSnapshot(pkg, ocrItems, emptyList(), labelSuffix = " (OCR)", tree = "ocr=${ocrItems.size} fragmente")
+            },
+            onError = { code ->
+                if (lastOcrError != code) {
+                    lastOcrError = code
+                    DiagLog.add("Ecran ${appLabel(pkg)} (OCR): eroare captură cod=$code")
+                }
+            },
+        )
+    }
+
+    private fun publishSnapshot(
+        pkg: String,
+        items: List<ScreenItem>,
+        ranges: List<ScreenRange>,
+        labelSuffix: String,
+        tree: String,
+    ) {
+        val now = SystemClock.elapsedRealtime()
         val app = ScrobblerState.live.firstOrNull { it.packageName == pkg }?.appLabel ?: appLabel(pkg)
         val guess = ScreenText.guess(items, app)
         val times = ScreenText.times(items, ranges)
         val snap = ScreenSnapshot(
             pkg,
-            lastSnapshotAt,
+            now,
             guess,
             times,
             ScreenText.hasPlayButton(items),
@@ -393,8 +437,7 @@ class ScreenReaderService : AccessibilityService() {
             lastLogged[pkg] = summary
             val sample = items.take(25).joinToString(" | ") { it.text.take(60) + (it.viewId?.substringAfterLast('/')?.let { id -> " #$id" } ?: "") }
             val t = times.let { "minut=${it.positionMs?.let(StatusActivity::clock) ?: "-"} durată=${it.durationMs?.let(StatusActivity::clock) ?: "-"} rămas=${it.remainingMs?.let(StatusActivity::clock) ?: "-"}" }
-            val tree = "noduri=$nodeCount ferestre=${roots.size} tipuri=" + classes.entries.sortedByDescending { it.value }.take(6).joinToString { "${it.key}×${it.value}" }
-            DiagLog.add("Ecran $app: $summary · $t\n  $tree\n  texte (${items.size}): $sample")
+            DiagLog.add("Ecran $app$labelSuffix: $summary · $t\n  $tree\n  texte (${items.size}): $sample")
         }
     }
 
@@ -443,7 +486,10 @@ class ScreenReaderService : AccessibilityService() {
          * deci, pornit în lansator, Netflix, Peacock & co. porneau cu el și vorbeau tot timpul.
          */
         const val QUIET_MS = 20_000L
-        val READER_PREFIXES = listOf("com.apple.atve.", "com.nuvio", "app.nuvio", "com.debridstream")
+        val READER_PREFIXES = listOf("com.apple.atve.", "com.nuvio", "app.nuvio")
+        /** Aplicații randate nativ (Rust/Skia) fără noduri de accesibilitate: fallback OCR pe Android 11+. */
+        val OCR_FALLBACK_PREFIXES = listOf("com.debridstream")
+        const val OCR_MIN_GAP_MS = 3_500L
 
         /**
          * Doar Unify ține modul pornit, cât e armat chiar înainte să deschidă Apple TV. NU lansatorul:
