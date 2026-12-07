@@ -5,12 +5,15 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ro.ak.vodunify.core.db.TmdbCacheDao
@@ -90,6 +93,31 @@ class TmdbClientTest {
         assertEquals(1, dao.gets)
         assertEquals("""{"id":100}""", client.getRaw("movie/100", emptyMap()))
         assertEquals(1, dao.gets)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Serializable
+    private data class MiniPayload(val id: Long)
+
+    @Test
+    fun `getCached returns both fresh and expired disk entries without hitting network`() = runTest {
+        val dao = FakeTmdbCacheDao()
+        val key = TmdbClient.cacheKey("movie/505", emptyMap())
+        dao.put(TmdbCacheEntity(key, """{"id":505}""", fetchedAt = 1L))
+        val client = newClient(dao)
+
+        val stale = client.getCached("movie/505", emptyMap(), MiniPayload.serializer(), ttlMillis = 1_000L)
+        assertNotNull(stale)
+        assertEquals(505L, stale?.value?.id)
+        assertFalse(stale!!.fresh)
+        assertEquals(0, server.requestCount)
+
+        dao.clear()
+        server.enqueue(MockResponse().setBody("""{"id":606}"""))
+        assertEquals(606L, client.get("movie/606", emptyMap(), MiniPayload.serializer()).id)
+        val fresh = client.getCached("movie/606", emptyMap(), MiniPayload.serializer())
+        assertTrue(fresh?.fresh == true)
+        assertEquals(606L, fresh?.value?.id)
         assertEquals(1, server.requestCount)
     }
 }

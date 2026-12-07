@@ -8,6 +8,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.onFocusChanged
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.ui.components.PosterRatings
@@ -46,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -129,13 +131,23 @@ private fun HomeContent(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    // Pe TV focusul pornește pe primul poster (nu mai e buton „Detalii”: OK pe orice poster deschide fișa);
-    // la întoarcerea dintr-o fișă focusul revine pe cardul deschis (vezi FocusRestore).
-    // Acasă pornește mereu de sus, de la Continuă vizionarea: focusul se pune abia după ce rândurile personale
-    // sunt pe ecran (altfel ar cădea pe primul rând din catalog, iar rândurile apărute deasupra l-ar lăsa jos).
+    val allRows = personalRows + catalog.rows.map { row ->
+        val page = paging[row.id]
+        HomeRow(row.id, row.items.isNotEmpty() || row.serviceFallback != null) {
+            CatalogHomeRow(row, page, viewModel::openService) { viewModel.loadMoreRow(row.id) }
+        }
+    } + listOfNotNull(statusRow)
+    val keys = allRows.map { row -> row.key.takeIf { row.focusable } }
+    val firstFocusableIndex = keys.indexOfFirst { it != null }.takeIf { it >= 0 }
+    val firstFocusableKey = firstFocusableIndex?.let { keys[it] }
+    val hasRows = firstFocusableIndex != null
+    var started by rememberSaveable { mutableStateOf(false) }
+    var userMoved by rememberSaveable { mutableStateOf(false) }
+
+    // Pe TV focusul pornește mereu pe primul rând focusabil de sus (Continuă vizionarea), nu pe Filme populare:
+    // dacă catalogul apare înaintea rândurilor personale sau acestea poposesc ulterior, readucem lista la 0
+    // cât timp utilizatorul nu a navigat deja în jos.
     if (spec.isTv) {
-        var started by rememberSaveable { mutableStateOf(false) }
-        val hasRows = personalRows.any { it.focusable } || catalog.rows.isNotEmpty() || statusRow?.focusable == true
         LaunchedEffect(personalReady, hasRows, returning) {
             if (started) return@LaunchedEffect
             if (returning != null) {
@@ -144,13 +156,29 @@ private fun HomeContent(
             }
             if (!hasRows) return@LaunchedEffect
             if (!personalReady) delay(PERSONAL_WAIT_MS)
-            if (listState.firstVisibleItemIndex != 0) {
-                started = true
-                return@LaunchedEffect
-            }
             started = true
-            listState.scrollToItem(0)
+            if (!userMoved) {
+                listState.scrollToItem(0)
+                withFrameNanos { }
+                runCatching { listFocus.requestFocus() }
+            }
+        }
+        LaunchedEffect(firstFocusableKey, started, userMoved, returning) {
+            if (!started || userMoved || returning != null || firstFocusableKey == null) return@LaunchedEffect
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(0)
+            }
+            withFrameNanos { }
             runCatching { listFocus.requestFocus() }
+        }
+    } else {
+        LaunchedEffect(listState.isScrollInProgress) {
+            if (listState.isScrollInProgress && listState.firstVisibleItemIndex > 0) userMoved = true
+        }
+        LaunchedEffect(personalRows.firstOrNull()?.key, userMoved) {
+            if (!userMoved && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
+                listState.scrollToItem(0)
+            }
         }
     }
     // Înapoi de pe un rând de jos urcă la primul rând; abia de acolo întreabă dacă ieși din aplicație.
@@ -158,8 +186,10 @@ private fun HomeContent(
     val clearFocus = clearReturningFocus()
     BackHandler(enabled = scrolled) {
         clearFocus()
+        userMoved = false
         scope.launch {
             listState.scrollToItem(0)
+            withFrameNanos { }
             runCatching { listFocus.requestFocus() }
         }
     }
@@ -175,14 +205,10 @@ private fun HomeContent(
             val heroHeight = tvTitleHeroHeight(maxHeight, spec)
             val listHeight = maxHeight - heroHeight
             val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
-            val rows = remember(slot, listState, scope) { HomeRows(slot, listState, scope) }
-            val allRows = personalRows + catalog.rows.map { row ->
-                val page = paging[row.id]
-                HomeRow(row.id, row.items.isNotEmpty() || row.serviceFallback != null) {
-                    CatalogHomeRow(row, page, viewModel::openService) { viewModel.loadMoreRow(row.id) }
-                }
-            } + listOfNotNull(statusRow)
-            val keys = allRows.map { row -> row.key.takeIf { row.focusable } }
+            val canScrollOnEnter by rememberUpdatedState { index: Int ->
+                started && (userMoved || firstFocusableIndex == null || index != firstFocusableIndex || listState.firstVisibleItemIndex != 0)
+            }
+            val rows = remember(slot, listState, scope) { HomeRows(slot, listState, scope, { canScrollOnEnter(it) }) }
             val returningRow = keys.indexOf(returning?.homeRow).takeIf { returning?.homeRow != null }
             LaunchedEffect(returning, returningRow) {
                 if (returningRow != null && returningRow >= 0 &&
@@ -207,7 +233,14 @@ private fun HomeContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(listHeight)
-                                    .onPreviewKeyEvent { rows.move(it, keys, animate) }
+                                    .onPreviewKeyEvent { event ->
+                                        if (rows.move(event, keys, animate)) {
+                                            userMoved = true
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
                                     .focusRequester(listFocus),
                                 // Și ultimul rând poate urca sus.
                                 contentPadding = PaddingValues(bottom = slot),

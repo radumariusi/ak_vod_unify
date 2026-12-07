@@ -237,20 +237,17 @@ private fun Overview(
         }
     }
 
-    val people = details.crew + details.cast
-    val peopleTitle = when {
-        details.crew.isNotEmpty() && details.cast.isNotEmpty() -> "Echipă și distribuție"
-        details.crew.isNotEmpty() -> "Echipă"
-        else -> "Distribuție"
-    }
     val recItems = recs.items.ifEmpty { details.recommendations }
-    val hasCast = people.isNotEmpty()
+    val hasCast = details.cast.isNotEmpty()
+    val hasCrew = details.crew.isNotEmpty()
     val hasRecs = recItems.isNotEmpty()
     val hasStudios = details.studios.isNotEmpty()
-    val hasLowerSections = hasCast || hasRecs || hasStudios
-    val castIndex = if (hasCast) 1 else null
-    val recsIndex = if (hasRecs) 1 + (if (hasCast) 1 else 0) else null
-    val studiosIndex = if (hasStudios) 1 + (if (hasCast) 1 else 0) + (if (hasRecs) 1 else 0) else null
+    val hasLowerSections = hasCast || hasCrew || hasRecs || hasStudios
+    var nextIndex = 1
+    val castIndex = if (hasCast) nextIndex++ else null
+    val crewIndex = if (hasCrew) nextIndex++ else null
+    val recsIndex = if (hasRecs) nextIndex++ else null
+    val studiosIndex = if (hasStudios) nextIndex else null
     var focusedSection by rememberSaveable(details.item.mediaKey) { mutableStateOf("top") }
     val activeSection = remember(details.item.mediaKey) { mutableStateOf("top") }
     val enterSection: (String) -> Unit = remember(details.item.mediaKey) {
@@ -260,12 +257,13 @@ private fun Overview(
         }
     }
     if (spec.isTv) {
-        LaunchedEffect(focusedSection, hasCast, hasRecs, hasStudios) {
+        LaunchedEffect(focusedSection, hasCast, hasCrew, hasRecs, hasStudios) {
             val target = when (focusedSection) {
                 "top" -> 0
                 "cast" -> castIndex
-                "recs" -> if (hasStudios) recsIndex else (castIndex ?: recsIndex)
-                "studios" -> recsIndex ?: studiosIndex
+                "crew" -> if (hasRecs || hasStudios) crewIndex else (castIndex ?: crewIndex)
+                "recs" -> if (hasStudios) recsIndex else (crewIndex ?: castIndex ?: recsIndex)
+                "studios" -> recsIndex ?: crewIndex ?: castIndex ?: studiosIndex
                 else -> null
             } ?: return@LaunchedEffect
             if (listState.firstVisibleItemIndex != target || listState.firstVisibleItemScrollOffset != 0) {
@@ -332,7 +330,14 @@ private fun Overview(
                 if (hasCast) {
                     item(key = "cast") {
                         Box(Modifier.tvSectionFocus(spec.isTv, "cast", enterSection)) {
-                            PersonRow(peopleTitle, people)
+                            PersonRow("Distribuție", details.cast, rowKey = "cast")
+                        }
+                    }
+                }
+                if (hasCrew) {
+                    item(key = "crew") {
+                        Box(Modifier.tvSectionFocus(spec.isTv, "crew", enterSection)) {
+                            PersonRow("Echipă", details.crew, rowKey = "crew")
                         }
                     }
                 }

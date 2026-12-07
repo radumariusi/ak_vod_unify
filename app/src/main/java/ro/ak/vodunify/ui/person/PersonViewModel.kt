@@ -32,8 +32,15 @@ class PersonViewModel @Inject constructor(
     val state: StateFlow<LoadState<PersonDetails>> = combine(prefs.settings, reload) { s, _ -> s }
         .flatMapLatest { s ->
             flow {
-                emit(LoadState.Loading)
-                emit(loadCatching { catalog.person(id, s) })
+                val cached = runCatching { catalog.cachedPerson(id, s) }.getOrNull()
+                if (cached != null) {
+                    emit(LoadState.Data(cached.value))
+                    if (cached.fresh) return@flow
+                } else {
+                    emit(LoadState.Loading)
+                }
+                val loaded = loadCatching { catalog.person(id, s) }
+                if (loaded is LoadState.Data || cached == null) emit(loaded)
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LoadState.Loading)

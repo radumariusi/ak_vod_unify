@@ -35,6 +35,7 @@ internal class CalendarReleaseCache<T>(
     private val complete: (T) -> Boolean,
     private val cachePrefix: String = "calendar:v1:",
     private val now: () -> Long = System::currentTimeMillis,
+    private val today: () -> LocalDate = { LocalDate.now() },
 ) {
     @Serializable
     private data class Day<T>(val query: CalendarPeriod, val value: T)
@@ -44,12 +45,41 @@ internal class CalendarReleaseCache<T>(
     private val json = Json { ignoreUnknownKeys = true }
     private val rowSerializer = Day.serializer(serializer)
     private val fetchLock = Mutex()
+    private val metaBase = if (cachePrefix.startsWith("calendar:v1:")) {
+        "calendar:v1:meta:${cachePrefix.removePrefix("calendar:v1:")}"
+    } else {
+        "${cachePrefix}meta:"
+    }
+    private val latestKeyEntry = "${metaBase}latest_key"
+    private val fallbackKeyEntry = "${metaBase}fallback_key"
 
     suspend fun read(key: String, period: CalendarPeriod): CachedCalendar<T> {
-        val days = readDays(key, period)
-        if (days.isEmpty()) return CachedCalendar(null, false)
+        val primary = readDays(key, period)
+        val expected = period.days().toList()
+        val combined: Map<LocalDate, SavedDay<T>> = if (primary.size < expected.size) {
+            val merged = LinkedHashMap<LocalDate, SavedDay<T>>(expected.size)
+            val fallbackKeys = listOfNotNull(readMetaKey(latestKeyEntry), readMetaKey(fallbackKeyEntry))
+                .distinct()
+                .filter { it != key }
+            for (fbKey in fallbackKeys) {
+                val fb = readDays(fbKey, period)
+                for ((date, saved) in fb) {
+                    if (date !in merged) merged[date] = saved
+                }
+            }
+            merged.putAll(primary)
+            merged
+        } else {
+            primary
+        }
+        if (combined.isEmpty()) return CachedCalendar(null, false)
         val time = now()
-        return CachedCalendar(result(period, days), period.days().all { days[it]?.isFresh(time) == true })
+        val currentDate = today()
+        val fresh = expected.all { date ->
+            val saved = primary[date] ?: return@all false
+            saved.isFresh(date, time, currentDate)
+        }
+        return CachedCalendar(result(period, combined), fresh)
     }
 
     suspend fun load(
@@ -62,7 +92,10 @@ internal class CalendarReleaseCache<T>(
         // O notificare sau preîncălzirea din Acasă poate fi terminat între timp aceeași cerere.
         val days = readDays(key, period).toMutableMap()
         val time = now()
-        val missing = if (force) listOf(period) else missingCalendarPeriods(period) { days[it]?.isFresh(time) == true }
+        val currentDate = today()
+        val missing = if (force) listOf(period) else missingCalendarPeriods(period) { date ->
+            days[date]?.isFresh(date, time, currentDate) == true
+        }
         missing.forEach { gap ->
             val progress: (suspend (T) -> Unit)? = if (onProgress == null) null else { partial ->
                 val combined = withContext(Dispatchers.Default) {
@@ -88,8 +121,15 @@ internal class CalendarReleaseCache<T>(
         result(period, days)
     }
 
-    private fun SavedDay<T>.isFresh(time: Long): Boolean =
-        time - fetchedAt < if (complete(day.value)) DAY_TTL else PARTIAL_TTL
+    private fun SavedDay<T>.isFresh(date: LocalDate, time: Long, currentDate: LocalDate): Boolean {
+        val ttl = when {
+            !complete(day.value) -> PARTIAL_TTL
+            // Zilele trecute complete nu mai primesc episoade/lansări noi: le păstrăm 14 zile fără re-descărcare la repornire.
+            date.isBefore(currentDate) -> PAST_DAY_TTL
+            else -> DAY_TTL
+        }
+        return time - fetchedAt < ttl
+    }
 
     private suspend fun result(period: CalendarPeriod, days: Map<LocalDate, SavedDay<T>>): T = withContext(Dispatchers.Default) {
         val ordered = days.toSortedMap().values
@@ -100,6 +140,9 @@ internal class CalendarReleaseCache<T>(
         }
         merge(ordered.map { it.day.value }, summary)
     }
+
+    private suspend fun readMetaKey(metaKey: String): String? =
+        runCatching { dao.get(metaKey)?.body?.takeIf { it.isNotBlank() } }.getOrNull()
 
     private suspend fun readDays(key: String, period: CalendarPeriod): Map<LocalDate, SavedDay<T>> =
         withContext(Dispatchers.Default) {
@@ -124,10 +167,23 @@ internal class CalendarReleaseCache<T>(
         try {
             withContext(Dispatchers.Default) {
                 val keepPrefix = "$cachePrefix$key:"
+                val time = now()
+                val prevLatest = readMetaKey(latestKeyEntry)
+                var prevFallback = readMetaKey(fallbackKeyEntry)
+                if (prevLatest != null && prevLatest != key && (prevFallback == null || days.size >= 2)) {
+                    prevFallback = prevLatest
+                    dao.put(TmdbCacheEntity(fallbackKeyEntry, prevLatest, time))
+                }
+                dao.put(TmdbCacheEntity(latestKeyEntry, key, time))
                 dao.putAll(days.map { (date, saved) ->
                     TmdbCacheEntity("$keepPrefix$date", json.encodeToString(rowSerializer, saved.day), saved.fetchedAt)
                 })
-                dao.deleteStalePrefix(cachePrefix, keepPrefix)
+                val keepPrefixes = listOfNotNull(
+                    keepPrefix,
+                    prevFallback?.takeIf { it != key }?.let { "$cachePrefix$it:" },
+                    metaBase,
+                )
+                dao.deleteStalePrefixes(cachePrefix, keepPrefixes)
             }
         } catch (e: CancellationException) {
             throw e
@@ -137,8 +193,9 @@ internal class CalendarReleaseCache<T>(
     }
 
     private companion object {
+        val PAST_DAY_TTL = TimeUnit.DAYS.toMillis(14)
         val DAY_TTL = TimeUnit.DAYS.toMillis(1)
-        val PARTIAL_TTL = TimeUnit.MINUTES.toMillis(15)
+        val PARTIAL_TTL = TimeUnit.HOURS.toMillis(2)
     }
 }
 

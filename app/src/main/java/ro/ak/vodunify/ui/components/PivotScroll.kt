@@ -111,6 +111,7 @@ class HomeRows(
     val slotHeight: Dp,
     private val state: LazyListState,
     private val scope: CoroutineScope,
+    private val canScrollOnEnter: (Int) -> Boolean = { true },
 ) {
     private val requesters = mutableMapOf<String, FocusRequester>()
     private var focused: String? = null
@@ -124,7 +125,7 @@ class HomeRows(
 
     fun entered(key: String, index: Int) {
         focused = key
-        if (moving != null || (state.firstVisibleItemIndex == index && state.firstVisibleItemScrollOffset == 0)) return
+        if (!canScrollOnEnter(index) || moving != null || (state.firstVisibleItemIndex == index && state.firstVisibleItemScrollOffset == 0)) return
         scroll?.cancel()
         scroll = scope.launch { state.scrollToItem(index) }
     }

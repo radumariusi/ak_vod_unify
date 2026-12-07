@@ -58,13 +58,23 @@ class StudioViewModel @Inject constructor(
         .flatMapLatest { s ->
             currentSettings = s
             flow {
-                emit(LoadState.Loading)
+                val cached = runCatching { catalog.cachedStudio(kind, id, s) }.getOrNull()
+                if (cached != null) {
+                    _moviesPaging.value = RowPaging(cached.value.movies, nextPage = 2, hasMore = cached.value.moviesHasMore)
+                    _showsPaging.value = RowPaging(cached.value.shows, nextPage = 2, hasMore = cached.value.showsHasMore)
+                    emit(LoadState.Data(cached.value))
+                    if (cached.fresh) return@flow
+                } else {
+                    emit(LoadState.Loading)
+                }
                 val loaded = loadCatching { catalog.studio(kind, id, s) }
                 if (loaded is LoadState.Data) {
                     _moviesPaging.value = RowPaging(loaded.value.movies, nextPage = 2, hasMore = loaded.value.moviesHasMore)
                     _showsPaging.value = RowPaging(loaded.value.shows, nextPage = 2, hasMore = loaded.value.showsHasMore)
+                    emit(loaded)
+                } else if (cached == null) {
+                    emit(loaded)
                 }
-                emit(loaded)
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LoadState.Loading)

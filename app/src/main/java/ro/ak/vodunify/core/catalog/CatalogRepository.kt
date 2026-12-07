@@ -14,6 +14,7 @@ import ro.ak.vodunify.core.db.MediaDao
 import ro.ak.vodunify.core.db.MediaEntity
 import ro.ak.vodunify.core.prefs.CatalogSettings
 import ro.ak.vodunify.core.prefs.ContentLanguage
+import ro.ak.vodunify.core.tmdb.CachedValue
 import ro.ak.vodunify.core.tmdb.TmdbClient
 import ro.ak.vodunify.core.tmdb.TmdbGenreList
 import ro.ak.vodunify.core.tmdb.TmdbImages
@@ -351,20 +352,34 @@ class CatalogRepository @Inject constructor(
 
     // ---------- Detalii ----------
 
-    suspend fun details(kind: TitleKind, id: Long, settings: CatalogSettings): TitleDetails {
+    private fun detailsParams(settings: CatalogSettings): Map<String, String?> {
         val append = buildList {
             add("credits"); add("watch/providers"); add("recommendations"); add("external_ids"); add("videos"); add("images")
         }.joinToString(",")
-        val dto = tmdb.get(
-            "${kind.path}/$id",
-            mapOf(
-                "language" to settings.apiLanguage,
-                "append_to_response" to append,
-                "include_video_language" to "ro,en,null",
-                "include_image_language" to logoLanguages(settings),
-            ),
-            TmdbTitleDetails.serializer(),
+        return mapOf(
+            "language" to settings.apiLanguage,
+            "append_to_response" to append,
+            "include_video_language" to "ro,en,null",
+            "include_image_language" to logoLanguages(settings),
         )
+    }
+
+    /** Detaliile din cache-ul local (inclusiv expirate), pentru afișare instantanee înainte de reîmprospătare. */
+    suspend fun cachedDetails(kind: TitleKind, id: Long, settings: CatalogSettings): CachedValue<TitleDetails>? {
+        val cached = tmdb.getCached("${kind.path}/$id", detailsParams(settings), TmdbTitleDetails.serializer())
+            ?: return null
+        val dto = cached.value
+        val overview = TmdbMappers.cleanOverview(dto.overview) ?: if (settings.language == ContentLanguage.ROMANIAN) {
+            tmdb.getCached("${kind.path}/$id", mapOf("language" to "en-US"), TmdbTitleDetails.serializer())
+                ?.value?.overview?.let(TmdbMappers::cleanOverview).orEmpty()
+        } else {
+            ""
+        }
+        return CachedValue(mapDetails(kind, dto, overview, settings), cached.fresh)
+    }
+
+    suspend fun details(kind: TitleKind, id: Long, settings: CatalogSettings): TitleDetails {
+        val dto = tmdb.get("${kind.path}/$id", detailsParams(settings), TmdbTitleDetails.serializer())
         // Multe titluri nu au descriere în română: cădem pe engleză.
         val overview = TmdbMappers.cleanOverview(dto.overview) ?: if (settings.language == ContentLanguage.ROMANIAN) {
             runCatching {
@@ -517,18 +532,10 @@ class CatalogRepository @Inject constructor(
 
     // ---------- Persoane și studiouri ----------
 
-    suspend fun person(id: Long, settings: CatalogSettings): PersonDetails {
-        val dto = tmdb.get(
-            "person/$id",
-            mapOf("language" to settings.apiLanguage, "append_to_response" to "combined_credits"),
-            TmdbPersonDetails.serializer(),
-        )
-        val bio = dto.biography?.takeIf { it.isNotBlank() } ?: if (settings.language == ContentLanguage.ROMANIAN) {
-            runCatching { tmdb.get("person/$id", mapOf("language" to "en-US"), TmdbPersonDetails.serializer()).biography }
-                .getOrNull().orEmpty()
-        } else {
-            ""
-        }
+    private fun personParams(settings: CatalogSettings): Map<String, String?> =
+        mapOf("language" to settings.apiLanguage, "append_to_response" to "combined_credits")
+
+    private fun mapPersonDetails(dto: TmdbPersonDetails, bio: String, settings: CatalogSettings): PersonDetails {
         val credits = dto.combinedCredits
         val groups = mapPersonCreditGroups(
             cast = credits?.cast.orEmpty(),
@@ -555,30 +562,85 @@ class CatalogRepository @Inject constructor(
         )
     }
 
+    /** Detaliile persoanei din cache-ul local (inclusiv expirate), pentru afișare instantanee. */
+    suspend fun cachedPerson(id: Long, settings: CatalogSettings): CachedValue<PersonDetails>? {
+        val cached = tmdb.getCached("person/$id", personParams(settings), TmdbPersonDetails.serializer())
+            ?: return null
+        val dto = cached.value
+        val bio = dto.biography?.takeIf { it.isNotBlank() } ?: if (settings.language == ContentLanguage.ROMANIAN) {
+            tmdb.getCached("person/$id", mapOf("language" to "en-US"), TmdbPersonDetails.serializer())
+                ?.value?.biography.orEmpty()
+        } else {
+            ""
+        }
+        return CachedValue(mapPersonDetails(dto, bio, settings), cached.fresh)
+    }
+
+    suspend fun person(id: Long, settings: CatalogSettings): PersonDetails {
+        val dto = tmdb.get("person/$id", personParams(settings), TmdbPersonDetails.serializer())
+        val bio = dto.biography?.takeIf { it.isNotBlank() } ?: if (settings.language == ContentLanguage.ROMANIAN) {
+            runCatching { tmdb.get("person/$id", mapOf("language" to "en-US"), TmdbPersonDetails.serializer()).biography }
+                .getOrNull().orEmpty()
+        } else {
+            ""
+        }
+        return mapPersonDetails(dto, bio, settings)
+    }
+
+    private fun studioMoviesParams(id: Long, settings: CatalogSettings): Map<String, String?> =
+        mapOf("language" to settings.apiLanguage, "sort_by" to "popularity.desc", "with_companies" to id.toString())
+
+    private fun studioShowsParams(kind: StudioKind, id: Long, settings: CatalogSettings): Map<String, String?> =
+        mapOf(
+            "language" to settings.apiLanguage,
+            "sort_by" to "popularity.desc",
+            (if (kind == StudioKind.NETWORK) "with_networks" else "with_companies") to id.toString(),
+        )
+
+    private fun mapStudioDetails(
+        kind: StudioKind,
+        dto: TmdbStudioDetails,
+        moviePage: TmdbPage<TmdbListItem>?,
+        showPage: TmdbPage<TmdbListItem>,
+        settings: CatalogSettings,
+    ) = StudioDetails(
+        ref = StudioRef(dto.id, kind, dto.name, TmdbImages.url("w300", dto.logoPath)),
+        description = dto.description?.takeIf { it.isNotBlank() },
+        headquarters = dto.headquarters?.takeIf { it.isNotBlank() },
+        country = dto.originCountry?.takeIf { it.isNotBlank() },
+        movies = moviePage?.results?.let { TmdbMappers.items(it, settings.language, TitleKind.MOVIE) }.orEmpty(),
+        shows = TmdbMappers.items(showPage.results, settings.language, TitleKind.TV),
+        moviesHasMore = moviePage != null && moviePage.page < minOf(moviePage.totalPages, MAX_ROW_PAGES),
+        showsHasMore = showPage.page < minOf(showPage.totalPages, MAX_ROW_PAGES),
+    )
+
+    /** Detaliile studioului / rețelei TV din cache-ul local (inclusiv expirate), pentru afișare instantanee. */
+    suspend fun cachedStudio(kind: StudioKind, id: Long, settings: CatalogSettings): CachedValue<StudioDetails>? {
+        val pageSerializer = TmdbPage.serializer(TmdbListItem.serializer())
+        val info = tmdb.getCached("${kind.path}/$id", emptyMap(), TmdbStudioDetails.serializer(), TmdbClient.LONG_TTL)
+            ?: return null
+        val showPage = tmdb.getCached("discover/tv", studioShowsParams(kind, id, settings), pageSerializer)
+            ?: return null
+        val moviePage = if (kind == StudioKind.COMPANY) {
+            tmdb.getCached("discover/movie", studioMoviesParams(id, settings), pageSerializer) ?: return null
+        } else {
+            null
+        }
+        val fresh = info.fresh && showPage.fresh && (moviePage?.fresh ?: true)
+        return CachedValue(mapStudioDetails(kind, info.value, moviePage?.value, showPage.value, settings), fresh)
+    }
+
     suspend fun studio(kind: StudioKind, id: Long, settings: CatalogSettings): StudioDetails = coroutineScope {
         val info = async { tmdb.get("${kind.path}/$id", emptyMap(), TmdbStudioDetails.serializer(), TmdbClient.LONG_TTL) }
-        val base = mapOf("language" to settings.apiLanguage, "sort_by" to "popularity.desc")
         val movies = if (kind == StudioKind.COMPANY) {
-            async { list("discover/movie", base + ("with_companies" to id.toString())) }
+            async { list("discover/movie", studioMoviesParams(id, settings)) }
         } else {
             null
         }
         val shows = async {
-            list("discover/tv", base + ((if (kind == StudioKind.NETWORK) "with_networks" else "with_companies") to id.toString()))
+            list("discover/tv", studioShowsParams(kind, id, settings))
         }
-        val dto = info.await()
-        val moviePage = movies?.await()
-        val showPage = shows.await()
-        StudioDetails(
-            ref = StudioRef(dto.id, kind, dto.name, TmdbImages.url("w300", dto.logoPath)),
-            description = dto.description?.takeIf { it.isNotBlank() },
-            headquarters = dto.headquarters?.takeIf { it.isNotBlank() },
-            country = dto.originCountry?.takeIf { it.isNotBlank() },
-            movies = moviePage?.results?.let { TmdbMappers.items(it, settings.language, TitleKind.MOVIE) }.orEmpty(),
-            shows = TmdbMappers.items(showPage.results, settings.language, TitleKind.TV),
-            moviesHasMore = moviePage != null && moviePage.page < minOf(moviePage.totalPages, MAX_ROW_PAGES),
-            showsHasMore = showPage.page < minOf(showPage.totalPages, MAX_ROW_PAGES),
-        )
+        mapStudioDetails(kind, info.await(), movies?.await(), shows.await(), settings)
     }
 
     /** Încarcă pagina următoare de filme sau seriale ale unui studio / rețea TV (infinite scroll). */
@@ -603,6 +665,18 @@ class CatalogRepository @Inject constructor(
     suspend fun genresFor(kind: TitleKind, settings: CatalogSettings): List<Genre> =
         tmdb.get("genre/${kind.path}/list", mapOf("language" to settings.apiLanguage), TmdbGenreList.serializer(), TmdbClient.LONG_TTL)
             .genres.map { Genre(it.id, it.name.replaceFirstChar { c -> c.uppercase() }) }.sortedBy { it.name }
+
+    /** Descoperă: răspunsul din cache-ul local (inclusiv expirat), pentru afișare instantanee la schimbarea filtrelor. */
+    suspend fun cachedDiscoverTitles(filters: DiscoverFilters, settings: CatalogSettings, page: Int): CachedValue<SearchPage>? {
+        val cached = tmdb.getCached(
+            "discover/${filters.kind.path}",
+            DiscoverQuery.params(filters, page, settings.apiLanguage),
+            TmdbPage.serializer(TmdbListItem.serializer()),
+        ) ?: return null
+        val r = cached.value
+        val items = TmdbMappers.items(r.results, settings.language, filters.kind)
+        return CachedValue(SearchPage(items.map { SearchResult.Title(it) }, r.page, minOf(r.totalPages, 500)), cached.fresh)
+    }
 
     /** Descoperă: /discover cu toate filtrele, o pagină. */
     suspend fun discoverTitles(filters: DiscoverFilters, settings: CatalogSettings, page: Int): SearchPage {

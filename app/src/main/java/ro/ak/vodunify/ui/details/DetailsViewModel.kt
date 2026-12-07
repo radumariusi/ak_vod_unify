@@ -82,7 +82,18 @@ class DetailsViewModel @Inject constructor(
         .flatMapLatest { s ->
             currentSettings = s
             flow {
-                emit(LoadState.Loading)
+                val cached = runCatching { catalog.cachedDetails(kind, id, s) }.getOrNull()
+                if (cached != null) {
+                    _recsPaging.value = RecsPaging(
+                        items = cached.value.recommendations,
+                        nextPage = 2,
+                        hasMore = cached.value.recommendationsHasMore,
+                    )
+                    emit(LoadState.Data(cached.value))
+                    if (cached.fresh) return@flow
+                } else {
+                    emit(LoadState.Loading)
+                }
                 val loaded = loadCatching { catalog.details(kind, id, s) }
                 if (loaded is LoadState.Data) {
                     _recsPaging.value = RecsPaging(
@@ -90,8 +101,10 @@ class DetailsViewModel @Inject constructor(
                         nextPage = 2,
                         hasMore = loaded.value.recommendationsHasMore,
                     )
+                    emit(loaded)
+                } else if (cached == null) {
+                    emit(loaded)
                 }
-                emit(loaded)
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LoadState.Loading)
