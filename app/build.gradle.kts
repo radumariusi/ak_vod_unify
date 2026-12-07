@@ -131,6 +131,7 @@ dependencies {
     implementation(libs.androidx.work.runtime)
     implementation(libs.androidx.tvprovider)
     implementation(libs.androidx.profileinstaller)
+    implementation(libs.play.services.mlkit.text.recognition)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

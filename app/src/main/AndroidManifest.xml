@@ -126,5 +126,10 @@
             android:exported="true"
             android:permission="${applicationId}.permission.SCROBBLE" />
 
+        <!-- Model OCR Latin descărcat din Google Play Services (0 MB în APK, 0 biblioteci în Scrobbler). -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ocr" />
+
     </application>
 </manifest>

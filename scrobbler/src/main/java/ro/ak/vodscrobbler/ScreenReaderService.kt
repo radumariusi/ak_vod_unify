@@ -22,6 +22,7 @@ class ScreenReaderService : AccessibilityService() {
     private var pendingPackage: String? = null
     private val lastLogged = HashMap<String, String>()
     private var lastSnapshotAt = 0L
+    private var lastCaptureAt = 0L
     private var nodeCount = 0
     private val classes = HashMap<String, Int>()
 
@@ -34,6 +35,7 @@ class ScreenReaderService : AccessibilityService() {
             // Aplicația din față, după ferestre (lansatorul e ignorat la evenimente, deci nu ne-am baza pe ele).
             val front = frontApp()
             if (ScreenState.screenOnlyPackages.isNotEmpty()) front?.let { ScreenState.foregroundPackage = it }
+            ScreenCaptureStore.get(this@ScreenReaderService).onForegroundChanged(front)
             // Verificăm des și modul cititor de ecran (complet doar în Apple TV/Nuvio/DebridStream).
             updateReaderMode(front)
             val fg = ScreenState.foregroundPackage
@@ -88,7 +90,9 @@ class ScreenReaderService : AccessibilityService() {
             // ne arată textele): cât e Netflix în față, nu ne mai prezentăm ca cititor de ecran.
             // Decidem după fereastra aplicației din față, nu după cine a trimis evenimentul (bara
             // de volum sau o notificare peste Netflix nu înseamnă că Netflix a ieșit).
-            updateReaderMode(frontApp() ?: pkg.takeUnless { it == packageName || IGNORED.any { p -> it.startsWith(p) } })
+            val visible = frontApp()
+            ScreenCaptureStore.get(this).onForegroundChanged(visible ?: pkg.takeUnless { it == packageName })
+            updateReaderMode(visible ?: pkg.takeUnless { it == packageName || IGNORED.any { p -> it.startsWith(p) } })
         }
         if (pkg == packageName || IGNORED.any { pkg.startsWith(it) }) return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
@@ -342,6 +346,7 @@ class ScreenReaderService : AccessibilityService() {
         ScreenState.onSnapshotRequest = null
         ScreenState.onReaderArm = null
         handler.removeCallbacksAndMessages(null)
+        ScreenCaptureStore.get(this).onForegroundChanged(null)
         DiagLog.add("Citirea ecranului (accesibilitate) s-a oprit")
         super.onDestroy()
     }
@@ -372,6 +377,24 @@ class ScreenReaderService : AccessibilityService() {
         }
 
         val app = ScrobblerState.live.firstOrNull { it.packageName == pkg }?.appLabel ?: appLabel(pkg)
+        if (items.isEmpty() && nodeCount <= OCR_MAX_EMPTY_NODES &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            OCR_FALLBACK_PREFIXES.any { pkg.startsWith(it) }
+        ) {
+            if (frontApp() == pkg) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastCaptureAt >= OCR_CAPTURE_GAP_MS) {
+                    lastCaptureAt = now
+                    ScreenCaptureStore.get(this).capture(this, pkg, app)
+                }
+                val summary = "captură OCR delegată la Unify (noduri=$nodeCount)"
+                if (lastLogged[pkg] != summary) {
+                    lastLogged[pkg] = summary
+                    DiagLog.add("Ecran $app: 0 texte accesibile (noduri=$nodeCount) -> salvez cadre mici JPEG pentru OCR în AK VOD Unify")
+                }
+            }
+            return
+        }
         val guess = ScreenText.guess(items, app)
         val times = ScreenText.times(items, ranges)
         val snap = ScreenSnapshot(
@@ -443,7 +466,12 @@ class ScreenReaderService : AccessibilityService() {
          * deci, pornit în lansator, Netflix, Peacock & co. porneau cu el și vorbeau tot timpul.
          */
         const val QUIET_MS = 20_000L
-        val READER_PREFIXES = listOf("com.apple.atve.", "com.nuvio", "app.nuvio", "com.debridstream")
+        val READER_PREFIXES = listOf("com.apple.atve.", "com.nuvio", "app.nuvio")
+
+        /** Aplicații cu player nativ (ex. Rust+Skia) fără noduri de accesibilitate: salvăm cadre mici JPEG pentru Unify. */
+        val OCR_FALLBACK_PREFIXES = listOf("com.debridstream")
+        const val OCR_MAX_EMPTY_NODES = 6
+        const val OCR_CAPTURE_GAP_MS = 4_500L
 
         /**
          * Doar Unify ține modul pornit, cât e armat chiar înainte să deschidă Apple TV. NU lansatorul:

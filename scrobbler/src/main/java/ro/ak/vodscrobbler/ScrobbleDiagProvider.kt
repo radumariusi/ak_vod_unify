@@ -58,6 +58,19 @@ class ScrobbleDiagProvider : ContentProvider() {
                     addRow(arrayOf(arr.toString()))
                 }
             }
+            "ocr_frames" -> {
+                val metaJson = ScreenCaptureStore.get(ctx).listMetaJson()
+                MatrixCursor(arrayOf("frames_json")).apply {
+                    addRow(arrayOf(metaJson))
+                }
+            }
+            "ocr_frame" -> {
+                val id = uri.getQueryParameter("id").orEmpty()
+                val b64 = ScreenCaptureStore.get(ctx).readFrameBase64(id)
+                MatrixCursor(arrayOf("frame_b64")).apply {
+                    if (b64 != null) addRow(arrayOf(b64))
+                }
+            }
             "netflix_recent" -> {
                 val trigger = uri.getQueryParameter("trigger") == "1"
                 val json = if (!NetflixRecent.hasSession()) {
@@ -132,6 +145,7 @@ class ScrobbleDiagProvider : ContentProvider() {
             appendLine("Mod cititor: ${ScreenState.readerModeLabel} · vorbitor permis=${ScreenState.spokenModeAllowed} · motoare voce=${ScreenState.ttsEngines?.joinToString()?.ifBlank { "niciunul" } ?: "?"}")
             appendLine("SkipScreen pkgs: ${ScreenState.skipScreenForPackages.joinToString().ifBlank { "-" }}")
             appendLine("Pending queue: ${Forwarder.get(ctx).pendingCount()}")
+            appendLine("Pending OCR frames: ${ScreenCaptureStore.get(ctx).pendingCount()}")
             appendLine()
             appendLine("--- Sesiuni active acum ---")
             val live = ScrobblerState.live
@@ -169,7 +183,7 @@ class ScrobbleDiagProvider : ContentProvider() {
     override fun insert(uri: Uri, values: ContentValues?): Uri? {
         enforceTrustedCaller()
         val ctx = context ?: return null
-        if (uri.lastPathSegment == "ack") {
+        if (uri.lastPathSegment == "ack" || uri.lastPathSegment == "ocr_ack") {
             val raw = values?.getAsString("ids") ?: return null
             val ids = runCatching {
                 val arr = JSONArray(raw)
@@ -179,7 +193,11 @@ class ScrobbleDiagProvider : ContentProvider() {
                     }
                 }
             }.getOrNull() ?: return null
-            val removed = Forwarder.get(ctx).ackIds(ids)
+            val removed = if (uri.lastPathSegment == "ocr_ack") {
+                ScreenCaptureStore.get(ctx).ackIds(ids)
+            } else {
+                Forwarder.get(ctx).ackIds(ids)
+            }
             return uri.buildUpon().appendPath(removed.toString()).build()
         }
         return null
