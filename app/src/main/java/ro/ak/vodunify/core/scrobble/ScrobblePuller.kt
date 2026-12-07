@@ -5,7 +5,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
-import android.util.Base64
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +33,7 @@ import javax.inject.Singleton
 class ScrobblePuller @Inject constructor(
     @ApplicationContext private val context: Context,
     private val repository: ScrobbleRepository,
+    private val debridTraktSync: DebridStreamTraktSync,
     private val json: Json,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -81,10 +81,10 @@ class ScrobblePuller @Inject constructor(
                     }
                     if (batch.size < BATCH_SIZE || confirmedIds.isEmpty()) break
                 }
-                totalAcked += runCatching { pullOcrFrames(auth) }
-                    .onFailure { AppDiagLog.add("ScrobblePuller OCR eroare: ${it.javaClass.simpleName}: ${it.message}") }
-                    .getOrDefault(0)
             }
+            totalAcked += runCatching { debridTraktSync.sync(force = forceRetryUnresolved) }
+                .onFailure { AppDiagLog.add("ScrobblePuller Trakt (DebridStream) eroare: ${it.javaClass.simpleName}: ${it.message}") }
+                .getOrDefault(0)
             if (forceRetryUnresolved || repository.unresolved.value > 0) {
                 if (repository.hasRecentUnresolvedNetflix()) {
                     runCatching { scanNetflixInForeground(auth) }
@@ -164,91 +164,6 @@ class ScrobblePuller @Inject constructor(
         return runCatching { json.decodeFromString(eventsSerializer, raw) }
             .onFailure { AppDiagLog.add("ScrobblePuller: JSON invalid din coadă: ${it.message}") }
             .getOrNull()
-    }
-
-    private suspend fun pullOcrFrames(authority: String): Int {
-        val metas = queryOcrFrames(authority) ?: return 0
-        if (metas.isEmpty()) return 0
-        val loaded = ArrayList<Pair<OcrFrameMeta, ByteArray>>(metas.size)
-        val missingIds = mutableListOf<String>()
-        for (meta in metas) {
-            val bytes = queryOcrFrameBytes(authority, meta.id)
-            if (bytes != null && bytes.isNotEmpty()) {
-                loaded.add(meta to bytes)
-            } else {
-                missingIds.add(meta.id)
-            }
-        }
-        val result = OcrFrameProcessor.recognizeBatch(loaded)
-        val events = OcrSessionReplayer.buildEvents(result.recognized)
-        var imported = 0
-        if (events.isNotEmpty()) {
-            val confirmed = repository.importBatch(events)
-            imported = confirmed.size
-            AppDiagLog.add("ScrobblePuller OCR: ${loaded.size} cadre -> ${events.size} evenimente, importate=$imported")
-        } else if (result.processedIds.isNotEmpty()) {
-            AppDiagLog.add("ScrobblePuller OCR: ${result.processedIds.size} cadre citite, niciun player activ detectat")
-        }
-        val toAck = (missingIds + result.processedIds).distinct()
-        if (toAck.isNotEmpty()) {
-            ackOcrFrames(authority, toAck)
-        }
-        return imported
-    }
-
-    private fun queryOcrFrames(authority: String): List<OcrFrameMeta>? {
-        val uri = Uri.parse("content://$authority/ocr_frames")
-        val raw = withUnstableClient(uri) { client ->
-            client.query(uri, null, null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }
-        } ?: return null
-        if (raw.isBlank() || raw == "[]") return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("id")
-                    if (id.isBlank()) continue
-                    add(
-                        OcrFrameMeta(
-                            id = id,
-                            sessionId = o.optString("session_id").ifBlank { id },
-                            pkg = o.optString("pkg"),
-                            app = o.optString("app").ifBlank { o.optString("pkg") },
-                            at = o.optLong("at"),
-                            elapsedMs = o.optLong("elapsed_ms"),
-                            lastSeenAt = o.optLong("last_seen_at", o.optLong("at")),
-                            ended = o.optBoolean("ended", false),
-                        ),
-                    )
-                }
-            }
-        }.onFailure { AppDiagLog.add("ScrobblePuller: JSON invalid din /ocr_frames: ${it.message}") }.getOrNull()
-    }
-
-    private fun queryOcrFrameBytes(authority: String, id: String): ByteArray? {
-        val uri = Uri.parse("content://$authority/ocr_frame").buildUpon().appendQueryParameter("id", id).build()
-        val b64 = withUnstableClient(uri) { client ->
-            client.query(uri, null, null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }
-        } ?: return null
-        return runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
-    }
-
-    private fun ackOcrFrames(authority: String, ids: List<String>): Int {
-        val uri = Uri.parse("content://$authority/ocr_ack")
-        val values = ContentValues().apply {
-            val arr = JSONArray()
-            ids.forEach { arr.put(it) }
-            put("ids", arr.toString())
-        }
-        val res = withUnstableClient(uri) { client ->
-            client.insert(uri, values)?.lastPathSegment?.toIntOrNull()
-        }
-        return res ?: 0
     }
 
     private fun ackQueue(authority: String, ids: List<String>): Int {

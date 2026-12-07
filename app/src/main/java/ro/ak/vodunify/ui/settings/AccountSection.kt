@@ -137,7 +137,7 @@ private fun LoginFlow(connector: DeviceAuthConnector, login: LoginState, viewMod
 }
 
 @Composable
-private fun CodePanel(connector: DeviceAuthConnector, code: DeviceCode, onCancel: () -> Unit) {
+internal fun CodePanel(connector: DeviceAuthConnector, code: DeviceCode, onCancel: () -> Unit) {
     val spec = layoutSpec()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -183,7 +183,7 @@ private fun secondsLeft(code: DeviceCode): Long =
     ((code.expiresAt.toEpochMilli() - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
 
 @Composable
-private fun MissingKeys(connector: DeviceAuthConnector) {
+internal fun MissingKeys(connector: DeviceAuthConnector) {
     val steps = when (connector.id) {
         "trakt" ->
             "1. Pe trakt.tv/oauth/applications → New Application (Redirect uri: urn:ietf:wg:oauth:2.0:oob).\n" +
