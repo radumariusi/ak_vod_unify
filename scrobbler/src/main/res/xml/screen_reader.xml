@@ -4,13 +4,18 @@
     Pe TV, modul „cititor de ecran” (feedbackSpoken + explorare la atingere) îl pornește codul doar
     cât e în față Apple TV (își expune textele doar așa); restul aplicațiilor (Netflix, YouTube) ar
     citi cu voce butoanele.
-    Pornim fără el, ca o repornire a serviciului peste Netflix să nu-l activeze. Nu vorbim nimic.
+    canTakeScreenshot (Android 11+) e folosit strict pentru playerele native fără noduri (DebridStream v4),
+    salvând cadre mici JPEG pe disc pe care le citește AK VOD Unify (0 biblioteci grele în Scrobbler).
+    Pornim fără modul cititor, ca o repornire a serviciului peste Netflix să nu-l activeze. Nu vorbim nimic.
 -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:accessibilityEventTypes="typeAllMask"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
     android:canRequestTouchExplorationMode="true"
     android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
     android:description="@string/screen_reader_description"
-    android:notificationTimeout="300" />
+    android:notificationTimeout="300"
+    tools:targetApi="r" />
