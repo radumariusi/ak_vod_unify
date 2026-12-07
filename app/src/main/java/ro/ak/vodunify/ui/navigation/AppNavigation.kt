@@ -54,7 +54,12 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -130,14 +135,29 @@ fun AppNavigation() {
         )
     }
 
+    var splashVisible by rememberSaveable { mutableStateOf(true) }
+    var homeReady by remember { mutableStateOf(false) }
+
     // Notificarea / canalul „Azi apare” deschid direct Calendarul.
     val activity = LocalContext.current as? android.app.Activity
     LaunchedEffect(activity) {
         val intent = activity?.intent
         if (intent?.getBooleanExtra(CalendarWork.EXTRA_OPEN_CALENDAR, false) == true) {
             intent.removeExtra(CalendarWork.EXTRA_OPEN_CALENDAR)
+            splashVisible = false
             nav.navigateTop(TopDestination.CALENDAR)
         }
+    }
+
+    LaunchedEffect(splashVisible) {
+        if (!splashVisible) return@LaunchedEffect
+        delay(MIN_SPLASH_MS)
+        if (!homeReady) {
+            withTimeoutOrNull(MAX_SPLASH_MS - MIN_SPLASH_MS) {
+                snapshotFlow { homeReady }.first { it }
+            }
+        }
+        splashVisible = false
     }
 
     val backdrop = remember { BackdropState() }
@@ -222,7 +242,12 @@ fun AppNavigation() {
                     onSelect = { nav.navigateTop(it) },
                 )
                 NavHost(nav, startDestination = TopDestination.HOME.route, modifier = Modifier.fillMaxSize()) {
-                    composable(TopDestination.HOME.route) { HomeScreen() }
+                    composable(TopDestination.HOME.route) {
+                        HomeScreen(
+                            splashVisible = splashVisible,
+                            onStartupReady = { homeReady = true },
+                        )
+                    }
                     composable(TopDestination.SEARCH.route) { SearchScreen() }
                     composable(TopDestination.DISCOVER.route) { DiscoverScreen() }
                     composable(TopDestination.CALENDAR.route) { CalendarScreen(onBackdropChange = showCalendarBackdrop) }
@@ -249,6 +274,7 @@ fun AppNavigation() {
                     ) { StudioScreen() }
                 }
             }
+            StartupSplashOverlay(visible = splashVisible)
         }
     }
 }
@@ -424,3 +450,6 @@ private fun NavHostController.navigateTop(dest: TopDestination) {
         restoreState = true
     }
 }
+
+private const val MIN_SPLASH_MS = 1_600L
+private const val MAX_SPLASH_MS = 3_500L

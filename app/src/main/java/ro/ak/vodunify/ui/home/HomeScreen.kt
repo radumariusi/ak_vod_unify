@@ -98,8 +98,16 @@ import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
 
 @Composable
-fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
+fun HomeScreen(
+    splashVisible: Boolean = false,
+    onStartupReady: () -> Unit = {},
+    viewModel: HomeViewModel = hiltViewModel(),
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val startupSettled by viewModel.startupSettled.collectAsStateWithLifecycle()
+    LaunchedEffect(startupSettled) {
+        if (startupSettled) onStartupReady()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshApps() }
     val personal by viewModel.personal.collectAsStateWithLifecycle()
     val sync by viewModel.syncStatus.collectAsStateWithLifecycle()
@@ -111,7 +119,7 @@ fun HomeScreen(viewModel: HomeViewModel = hiltViewModel()) {
         is LoadState.Failed -> HomeRow("home-error", true) { ErrorPanel(current.error, onRetry = viewModel::retry) }
         is LoadState.Data -> null
     }
-    HomeContent(catalog, personalRows, statusRow, paging, viewModel, personalReady = personal.state != PersonalState.LOADING)
+    HomeContent(catalog, personalRows, statusRow, paging, viewModel, personalReady = personal.state != PersonalState.LOADING, splashVisible = splashVisible)
 }
 
 private val EmptyCatalog = HomeCatalog(emptyList(), emptyList())
@@ -124,6 +132,7 @@ private fun HomeContent(
     paging: Map<String, HomeRowPaging>,
     viewModel: HomeViewModel,
     personalReady: Boolean,
+    splashVisible: Boolean,
 ) {
     val spec = layoutSpec()
     val listFocus = remember { FocusRequester() }
@@ -148,8 +157,8 @@ private fun HomeContent(
     // dacă catalogul apare înaintea rândurilor personale sau acestea poposesc ulterior, readucem lista la 0
     // cât timp utilizatorul nu a navigat deja în jos.
     if (spec.isTv) {
-        LaunchedEffect(personalReady, hasRows, returning) {
-            if (started) return@LaunchedEffect
+        LaunchedEffect(personalReady, hasRows, returning, splashVisible) {
+            if (splashVisible || started) return@LaunchedEffect
             if (returning != null) {
                 started = true
                 return@LaunchedEffect
@@ -163,8 +172,8 @@ private fun HomeContent(
                 runCatching { listFocus.requestFocus() }
             }
         }
-        LaunchedEffect(firstFocusableKey, started, userMoved, returning) {
-            if (!started || userMoved || returning != null || firstFocusableKey == null) return@LaunchedEffect
+        LaunchedEffect(firstFocusableKey, started, userMoved, returning, splashVisible) {
+            if (splashVisible || !started || userMoved || returning != null || firstFocusableKey == null) return@LaunchedEffect
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
                 listState.scrollToItem(0)
             }
