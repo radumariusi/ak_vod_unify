@@ -97,6 +97,10 @@ class HomeViewModel @Inject constructor(
     private var refreshInstalled: Job? = null
     private val _rowPaging = MutableStateFlow<Map<String, HomeRowPaging>>(emptyMap())
     val rowPaging: StateFlow<Map<String, HomeRowPaging>> = _rowPaging.asStateFlow()
+    private val _catalogHydrated = MutableStateFlow(false)
+    private val _resumeHydrated = MutableStateFlow(false)
+    val startupSettled: StateFlow<Boolean> = combine(_catalogHydrated, _resumeHydrated) { c, r -> c && r }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     @Volatile private var currentSettings = CatalogSettings()
     @Volatile private var currentShelves = emptyMap<String, ServiceShelf>()
     private var generation = 0L
@@ -450,6 +454,7 @@ class HomeViewModel @Inject constructor(
                     _state.value = LoadState.Data(complete)
                     snapshots.saveCatalog(complete)
                 } else _state.value = result
+                _catalogHydrated.value = true
             }
         }
         viewModelScope.launch {
@@ -479,6 +484,7 @@ class HomeViewModel @Inject constructor(
                         }.awaitAll()
                     }
                     publishResume(status, enriched)
+                    _resumeHydrated.value = true
                 }
         }
         viewModelScope.launch {
