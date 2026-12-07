@@ -16,9 +16,6 @@ import ro.ak.vodunify.ui.theme.FocusBorder
 import ro.ak.vodunify.ui.components.AppIconBadge
 import ro.ak.vodunify.ui.components.CinemaBadges
 import android.view.KeyEvent as AndroidKeyEvent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -68,7 +65,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -94,6 +90,8 @@ import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.HomeRowFocus
 import ro.ak.vodunify.ui.components.HomeRows
 import ro.ak.vodunify.ui.components.LocalHomeRows
+import ro.ak.vodunify.ui.components.TrackScrollState
+import ro.ak.vodunify.ui.components.focusScaleLayer
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.components.tvHomeRowHeight
@@ -121,22 +119,13 @@ fun PressableCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focusedState = interaction.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(
-        targetValue = if (focusedState.value) focusScale else 1f,
-        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
-        label = "calendarCardScale",
-    )
     val click by rememberUpdatedState(onClick)
     val longClick by rememberUpdatedState(onLongClick)
     var longFired by remember { mutableStateOf(false) }
     val corner = 10.dp
     Surface(
         modifier = modifier
-            .graphicsLayer {
-                val s = scaleState.value
-                scaleX = s
-                scaleY = s
-            }
+            .focusScaleLayer(focusedState.value, focusScale)
             .restoreCardFocus(restoreKey)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
@@ -285,14 +274,16 @@ internal fun CalendarPosterRow(
 ) {
     val spec = layoutSpec()
     DefaultScroll {
-        LazyRow(
-            state = state,
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
-        ) {
-            items(entries, key = { it.key }) { item ->
-                CalendarPosterCard(item, "$rowKey|${item.key}", onFocus, actions.open, onLongClick)
+        TrackScrollState({ state.isScrollInProgress }) {
+            LazyRow(
+                state = state,
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+            ) {
+                items(entries, key = { it.key }) { item ->
+                    CalendarPosterCard(item, "$rowKey|${item.key}", onFocus, actions.open, onLongClick)
+                }
             }
         }
     }
@@ -331,8 +322,9 @@ internal fun WeekList(
 
     FixedRowsScroll(spec.isTv) {
         CompositionLocalProvider(LocalHomeRows provides rows.takeIf { spec.isTv }) {
-            LazyColumn(
-                state = listState,
+            TrackScrollState({ listState.isScrollInProgress }) {
+                LazyColumn(
+                    state = listState,
                 verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 0.dp else 8.dp),
                 contentPadding = if (spec.isTv) PaddingValues(bottom = slot) else PaddingValues(vertical = 8.dp),
                 modifier = Modifier.fillMaxSize().clipToBounds()
@@ -366,6 +358,7 @@ internal fun WeekList(
                     }
                     if (entries.isEmpty()) content() else HomeRowFocus(rowKey, index, content)
                 }
+            }
             }
         }
     }

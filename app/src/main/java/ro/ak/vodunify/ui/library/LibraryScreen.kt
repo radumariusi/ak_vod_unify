@@ -42,6 +42,7 @@ import ro.ak.vodunify.ui.components.GridFocusScroll
 import ro.ak.vodunify.ui.components.InfiniteGridEffect
 import ro.ak.vodunify.ui.components.InfiniteRowEffect
 import ro.ak.vodunify.ui.components.SectionTitle
+import ro.ak.vodunify.ui.components.TrackScrollState
 import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.peekRow
 import ro.ak.vodunify.ui.components.rowSpacing
@@ -139,15 +140,16 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     InfiniteGridEffect(grid, hasMore = state.hasMore, loading = state.loading, onLoadMore = viewModel::loadMoreGrid)
 
     GridFocusScroll(spec.isTv) {
-        LazyVerticalGrid(
-            state = grid,
-            columns = GridCells.Adaptive(spec.gridPosterMinWidth),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 4.dp, bottom = 18.dp),
-            // Aceeași distanță între postere și fără coloană lipsă în dreapta pe nicio rezoluție.
-            horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
-        ) {
+        TrackScrollState({ grid.isScrollInProgress }) {
+            LazyVerticalGrid(
+                state = grid,
+                columns = GridCells.Adaptive(spec.gridPosterMinWidth),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 4.dp, bottom = 18.dp),
+                // Aceeași distanță între postere și fără coloană lipsă în dreapta pe nicio rezoluție.
+                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+                verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
+            ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Fără titlul „Lista mea” (e deja fila curentă din meniu).
@@ -245,6 +247,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                 else -> items(state.items, key = { it.key }) { item -> LibraryCard(item, fillCell = true) }
             }
         }
+        }
     }
 }
 
@@ -333,12 +336,14 @@ private fun LibraryRows(
                                             loading = false,
                                             onLoadMore = { viewModel.loadMoreRow(row.key) },
                                         )
-                                        LazyRow(
-                                            state = rowState,
-                                            contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-                                        ) {
-                                            items(row.items, key = { it.key }) { LibraryCard(it, rowKey = row.key) }
+                                        TrackScrollState({ rowState.isScrollInProgress }) {
+                                            LazyRow(
+                                                state = rowState,
+                                                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+                                            ) {
+                                                items(row.items, key = { it.key }) { LibraryCard(it, rowKey = row.key) }
+                                            }
                                         }
                                     }
                                 }
@@ -386,7 +391,13 @@ private fun LibraryCard(item: LibraryItem, rowKey: String = "library", fillCell:
         },
     ) {
         Box(Modifier.fillMaxSize().semantics { contentDescription = listOf(item.title, item.subtitle).filter { it.isNotBlank() }.joinToString(", ") }) {
-            NetworkImage(item.posterUrl, item.title, Modifier.fillMaxSize(), fallbackText = item.title)
+            NetworkImage(
+                item.posterUrl,
+                item.title,
+                Modifier.fillMaxSize(),
+                fallbackText = item.title,
+                targetSize = if (fillCell) null else spec.posterWidth to spec.posterHeight,
+            )
             PosterRatings(item.kind, item.tmdbId, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.tmdbId, Modifier.align(Alignment.TopEnd).padding(4.dp), stage = item.posterStage)
             // Jos, ca pe toate posterele: sigla aplicației și eticheta (episodul / progresul).

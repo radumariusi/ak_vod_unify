@@ -9,7 +9,12 @@ object TmdbImages {
     fun backdrop(path: String?) = url("w1280", path)
     fun still(path: String?) = url("w300", path)
     fun profile(path: String?) = url("w185", path)
+    fun profileLarge(path: String?) = url("h632", path)
     fun logo(path: String?) = url("w154", path)
+
+    /** Pe TV avatarul e mic (~184px): păstrăm w185; pe telefon folosim h632. */
+    fun profileFor(url: String?, isTv: Boolean): String? =
+        if (isTv) url?.replace("/t/p/h632/", "/t/p/w185/") else url
 
     /** Sigla unui titlu (logo-ul cu numele), destul de clară pe TV. */
     fun titleLogo(path: String?) = url("w500", path)

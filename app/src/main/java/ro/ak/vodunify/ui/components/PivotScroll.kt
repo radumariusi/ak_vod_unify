@@ -353,3 +353,14 @@ fun InfiniteGridEffect(
             .collect { currentOnLoadMore() }
     }
 }
+
+/** Spune copiilor (ex. etichetelor de pe postere) dacă o listă/grilă părinte se derulează activ chiar acum. */
+val LocalScrollActive = staticCompositionLocalOf<() -> Boolean> { { false } }
+
+@Composable
+fun TrackScrollState(isScrolling: () -> Boolean, content: @Composable () -> Unit) {
+    val parent = LocalScrollActive.current
+    val currentScrolling by rememberUpdatedState(isScrolling)
+    val combined = remember(parent) { { parent() || currentScrolling() } }
+    CompositionLocalProvider(LocalScrollActive provides combined, content = content)
+}

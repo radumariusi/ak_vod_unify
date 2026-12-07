@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -53,7 +55,11 @@ import android.content.Context
 import android.util.LruCache
 import androidx.compose.ui.graphics.painter.Painter
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -119,6 +125,13 @@ class ServiceLogoLookup(val byPackage: KeyLookup, val byService: KeyLookup)
 
 val LocalServiceLogos = staticCompositionLocalOf<ServiceLogoLookup?> { null }
 
+/** Cât timp lista chiar se derulează rapid, amânăm interogările până la oprire; în repaus pornesc imediat (0 ms). */
+private suspend fun awaitScrollIdle(scrollActive: () -> Boolean) {
+    if (!scrollActive()) return
+    snapshotFlow { scrollActive() }.filter { !it }.first()
+    delay(40)
+}
+
 /**
  * Ce se știe deja (din [KeyLookup.peek]) se arată din primul cadru; altfel se află în fundal. [ready] devine
  * true după răspuns (cu sau fără siglă).
@@ -128,8 +141,10 @@ private fun rememberKeyLookup(lookup: KeyLookup?, key: String?): Pair<String?, B
     val initial = remember(lookup, key) { if (lookup == null || key == null) null else lookup.peek(key) }
     var url by remember(lookup, key) { mutableStateOf(initial) }
     var ready by remember(lookup, key) { mutableStateOf(lookup == null || key == null || initial != null) }
+    val scrollActive = LocalScrollActive.current
     if (!ready && lookup != null && key != null) {
         LaunchedEffect(lookup, key) {
+            awaitScrollIdle(scrollActive)
             url = runCatching { lookup.load(key) }.getOrNull()
             ready = true
         }
@@ -162,8 +177,16 @@ private object AppIcons {
 /** O siglă pătrată (imagine), cât o etichetă, cu aceleași colțuri, fără chenar. */
 @Composable
 private fun SquareLogo(url: String, fallback: Painter?, modifier: Modifier = Modifier, onLoadError: () -> Unit = {}) {
+    val context = LocalContext.current
+    val sizePx = with(LocalDensity.current) { BadgeHeight.roundToPx() }.coerceAtLeast(16)
+    val model = remember(url, sizePx, context) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .size(sizePx, sizePx)
+            .build()
+    }
     AsyncImage(
-        model = url,
+        model = model,
         contentDescription = null,
         contentScale = ContentScale.Crop,
         placeholder = fallback,
@@ -204,8 +227,12 @@ fun AppIconBadge(
     preferInstalledIcon: Boolean = false,
 ) {
     val context = LocalContext.current
+    val scrollActive = LocalScrollActive.current
     var installed by remember(packageName) { mutableStateOf(AppIcons.peek(packageName)) }
-    if (installed == null) LaunchedEffect(packageName) { installed = AppIcons.load(context, packageName) }
+    if (installed == null) LaunchedEffect(packageName) {
+        awaitScrollIdle(scrollActive)
+        installed = AppIcons.load(context, packageName)
+    }
     val icon = installed?.bitmap
     val isService = remember(packageName) { TargetApp.byPackage(packageName)?.role == AppRole.OFFICIAL }
     val lookupOnline = isService && (!preferInstalledIcon || installed != null && icon == null)
@@ -256,8 +283,12 @@ val LocalPosterEpisodeTotal = staticCompositionLocalOf<TitleLookup<Int>?> { null
 private fun <T : Any> rememberTitleLookup(lookup: TitleLookup<T>?, kind: TitleKind, id: Long?, refresh: Boolean = false): T? {
     val initial = remember(lookup, kind, id) { if (lookup == null || id == null) null else lookup.peek(kind, id) }
     var value by remember(lookup, kind, id) { mutableStateOf(initial) }
+    val scrollActive = LocalScrollActive.current
     if ((initial == null || refresh) && lookup != null && id != null) {
-        LaunchedEffect(lookup, kind, id) { lookup.load(kind, id)?.let { value = it } }
+        LaunchedEffect(lookup, kind, id) {
+            awaitScrollIdle(scrollActive)
+            lookup.load(kind, id)?.let { value = it }
+        }
     }
     return value
 }
@@ -329,27 +360,47 @@ fun PlatformBadge(
 ) {
     val lookup = LocalPosterBadge.current
     val activityState = LocalPosterActivity.current
+    val scrollActive = LocalScrollActive.current
     val activity by remember(kind, id, activityState) {
         derivedStateOf { id?.let { activityState.value[mediaKey(kind, it)] } }
     }
     val request = PosterBadgeRequest(kind, id, stage, activity, confirmedService)
     val initial = remember(lookup, request) { lookup?.peek?.invoke(request) }
     var badges by remember(lookup, request) { mutableStateOf(initial.orEmpty()) }
-    if (initial == null && lookup != null) LaunchedEffect(lookup, request) { badges = lookup.load(request) }
-    if (badges.isEmpty() && label.isNullOrBlank()) return
-    FlowRow(
-        modifier,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        badges.forEach { badge ->
-            val iconModifier = Modifier.semantics { contentDescription = badge.label }
-            val pkg = badge.packageName
-            if (pkg == null) ServiceLogoBadge(badge.serviceId, badge.label, iconModifier)
-            else AppIconBadge(pkg, iconModifier, fallbackLabel = badge.label)
-        }
-        label?.takeIf { it.isNotBlank() }?.let { PosterLabel(it) }
+    if (initial == null && lookup != null) LaunchedEffect(lookup, request) {
+        awaitScrollIdle(scrollActive)
+        badges = lookup.load(request)
     }
+    if (badges.isEmpty() && label.isNullOrBlank()) return
+    // Row simplu pentru cazul comun (1–4 sigle fără text); FlowRow doar când poate trece pe rândul 2.
+    if (badges.size <= 4 && label.isNullOrBlank()) {
+        Row(
+            modifier,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PlatformBadgesContent(badges, label)
+        }
+    } else {
+        FlowRow(
+            modifier,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            PlatformBadgesContent(badges, label)
+        }
+    }
+}
+
+@Composable
+private fun PlatformBadgesContent(badges: List<PosterBadge>, label: String?) {
+    badges.forEach { badge ->
+        val iconModifier = Modifier.semantics { contentDescription = badge.label }
+        val pkg = badge.packageName
+        if (pkg == null) ServiceLogoBadge(badge.serviceId, badge.label, iconModifier)
+        else AppIconBadge(pkg, iconModifier, fallbackLabel = badge.label)
+    }
+    label?.takeIf { it.isNotBlank() }?.let { PosterLabel(it) }
 }
 
 /**
@@ -469,12 +520,11 @@ fun PosterRatings(kind: TitleKind, id: Long?, tmdb: Double?, modifier: Modifier 
 }
 
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
 fun PosterRatingChips(tmdb: Double?, imdb: Double?, modifier: Modifier = Modifier) {
     val t = tmdb?.takeIf { it > 0 }
     val i = imdb?.takeIf { it > 0 }
     if (t == null && i == null) return
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
         t?.let { RatingChip(it) }
         i?.let { ImdbChip(it) }
     }

@@ -39,6 +39,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ro.ak.vodunify.core.catalog.PersonCreditGroup
 import ro.ak.vodunify.core.catalog.PersonDetails
+import ro.ak.vodunify.core.tmdb.TmdbImages
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.ErrorPanel
 import ro.ak.vodunify.ui.components.FilterChip
@@ -48,6 +49,7 @@ import ro.ak.vodunify.ui.components.LoadState
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.NetworkImage
 import ro.ak.vodunify.ui.components.PosterCard
+import ro.ak.vodunify.ui.components.TrackScrollState
 import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.rememberRestoringGridState
@@ -112,33 +114,40 @@ private fun PersonContent(person: PersonDetails) {
     }
 
     GridFocusScroll(spec.isTv, suppress = { activeHeader.value && !expanded }) {
-        LazyVerticalGrid(
-            state = grid,
-            columns = GridCells.Adaptive(spec.gridPosterMinWidth),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 8.dp, bottom = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
-        ) {
-            item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
-                val headerFocusMod = if (spec.isTv) {
-                    Modifier
-                        .onFocusChanged {
-                            activeHeader.value = it.hasFocus
-                            if (it.hasFocus) headerFocusTick++
-                        }
-                        .focusGroup()
-                } else {
-                    Modifier
-                }
-                Column(Modifier.fillMaxWidth().then(headerFocusMod), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        NetworkImage(
-                            person.profileUrl,
-                            person.name,
-                            Modifier.size(if (spec.isTv) 92.dp else 104.dp, if (spec.isTv) 138.dp else 156.dp).clip(RoundedCornerShape(10.dp)),
-                            fallbackText = initials(person.name),
-                        )
+        TrackScrollState({ grid.isScrollInProgress }) {
+            LazyVerticalGrid(
+                state = grid,
+                columns = GridCells.Adaptive(spec.gridPosterMinWidth),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = spec.screenPadding, end = spec.screenPadding, top = 8.dp, bottom = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+                verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
+            ) {
+                item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
+                    val headerFocusMod = if (spec.isTv) {
+                        Modifier
+                            .onFocusChanged {
+                                activeHeader.value = it.hasFocus
+                                if (it.hasFocus) headerFocusTick++
+                            }
+                            .focusGroup()
+                    } else {
+                        Modifier
+                    }
+                    val avatarW = if (spec.isTv) 92.dp else 104.dp
+                    val avatarH = if (spec.isTv) 138.dp else 156.dp
+                    val avatarUrl = remember(person.profileUrl, spec.isTv) {
+                        TmdbImages.profileFor(person.profileUrl, isTv = spec.isTv)
+                    }
+                    Column(Modifier.fillMaxWidth().then(headerFocusMod), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                            NetworkImage(
+                                avatarUrl,
+                                person.name,
+                                Modifier.size(avatarW, avatarH).clip(RoundedCornerShape(10.dp)),
+                                fallbackText = initials(person.name),
+                                targetSize = avatarW to avatarH,
+                            )
                         Column(Modifier.widthIn(max = 820.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (person.biography.isNotBlank()) {
                                 Text(person.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -224,6 +233,7 @@ private fun PersonContent(person: PersonDetails) {
                 }
             }
             item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = false) }
+            }
         }
     }
 }

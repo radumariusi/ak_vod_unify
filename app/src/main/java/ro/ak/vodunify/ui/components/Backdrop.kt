@@ -2,7 +2,6 @@ package ro.ak.vodunify.ui.components
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -15,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -74,9 +74,10 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
         if (shown != null && url != shown) delay(settleMillis)
         shown = url
     }
+    val isTv = layoutSpec().isTv
     val background = MaterialTheme.colorScheme.background
     Box(modifier.clipToBounds()) {
-        Crossfade(shown, animationSpec = tween(220), label = "backdrop") { image ->
+        Crossfade(shown, animationSpec = tween(if (isTv) 110 else 220), label = "backdrop") { image ->
             if (image != null) {
                 AsyncImage(
                     model = image,
@@ -88,15 +89,19 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
             }
         }
         Box(
-            Modifier.fillMaxSize().background(
-                Brush.horizontalGradient(
+            Modifier.fillMaxSize().drawWithCache {
+                val horizontal = Brush.horizontalGradient(
                     0f to background,
                     0.40f to background.copy(alpha = 0.78f),
                     0.72f to background.copy(alpha = 0.15f),
                     1f to Color.Transparent,
-                ),
-            ),
+                )
+                val vertical = Brush.verticalGradient(0.45f to Color.Transparent, 1f to background)
+                onDrawBehind {
+                    drawRect(horizontal)
+                    drawRect(vertical)
+                }
+            },
         )
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to background)))
     }
 }

@@ -67,11 +67,6 @@ fun FocusCard(
     val interaction = remember { MutableInteractionSource() }
     val focusedState = interaction.collectIsFocusedAsState()
     val focused = focusedState.value
-    val scaleState = animateFloatAsState(
-        targetValue = if (focused) focusScale else 1f,
-        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
-        label = "cardScale",
-    )
     val restore = LocalFocusRestore.current
     val entry = focusEntryId()
     val homeRow = LocalHomeRowKey.current
@@ -98,11 +93,7 @@ fun FocusCard(
         onClick()
     }
     val base = modifier
-        .graphicsLayer {
-            val s = scaleState.value
-            scaleX = s
-            scaleY = s
-        }
+        .focusScaleLayer(focused, focusScale)
         .focusRequester(requester)
         .onFocusChanged {
             if (it.isFocused) {
@@ -196,5 +187,25 @@ private fun FocusBorderBox(
         propagateMinConstraints = true,
     ) {
         content()
+    }
+}
+
+/** Aplică layer GPU doar când cardul are focus sau e în animație (cardurile nemișcate nu consumă layer). */
+@Composable
+internal fun Modifier.focusScaleLayer(focused: Boolean, focusScale: Float): Modifier {
+    if (focusScale == 1f) return this
+    val scaleState = animateFloatAsState(
+        targetValue = if (focused) focusScale else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "cardScale",
+    )
+    return if (focused || scaleState.value != 1f) {
+        graphicsLayer {
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+        }
+    } else {
+        this
     }
 }
