@@ -334,7 +334,6 @@ private fun DiscoverTvScreen(
                                                     item = item,
                                                     rowKey = "discover",
                                                     fillCell = true,
-                                                    targetSize = metrics.posterWidth to metrics.rowHeight,
                                                     modifier = Modifier
                                                         .focusRequester(req)
                                                         .onFocusChanged { fs ->

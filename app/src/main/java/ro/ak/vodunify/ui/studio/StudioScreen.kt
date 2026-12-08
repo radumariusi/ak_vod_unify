@@ -107,6 +107,7 @@ private fun StudioContent(
                                 Modifier.fillMaxSize().padding(12.dp),
                                 contentScale = ContentScale.Fit,
                                 placeholderColor = Color.Transparent,
+                                targetSize = 176.dp to 76.dp,
                             )
                         }
                     }

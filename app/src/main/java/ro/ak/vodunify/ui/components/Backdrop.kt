@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
+import coil.size.Scale
 import kotlinx.coroutines.delay
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.TitleKind
@@ -73,6 +74,8 @@ data class FocusedTitle(
 
 val LocalBackdrop = staticCompositionLocalOf<BackdropState?> { null }
 
+internal fun tvBackdropUrl(url: String?): String? = url?.replace("/t/p/w1280/", "/t/p/w780/")
+
 /** Imaginea de fundal cu degradeurile AK VOD: stânga și jos se topesc în culoarea fundalului. */
 @Composable
 fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 0.86f, settleMillis: Long = 240) {
@@ -90,7 +93,7 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
     Box(modifier.clipToBounds()) {
         if (isTv) {
             var lastLoadedKey by remember { mutableStateOf<coil.memory.MemoryCache.Key?>(null) }
-            val currentShown = shown
+            val currentShown = tvBackdropUrl(shown)
             if (currentShown == null) {
                 lastLoadedKey = null
             } else {
@@ -99,6 +102,7 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
                         .data(currentShown)
                         .size(targetW, targetH)
                         .precision(Precision.INEXACT)
+                        .scale(Scale.FILL)
                         .apply { lastLoadedKey?.let { placeholderMemoryCacheKey(it) } }
                         .build()
                 }
