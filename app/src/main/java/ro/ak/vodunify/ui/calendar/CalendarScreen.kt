@@ -205,14 +205,15 @@ fun CalendarScreen(
                         shown == null -> Info(if (state.loading) "Se încarcă perioada…" else "Nimic în perioada asta după filtrele tale.")
                         else -> BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                             // Lasă loc posterelor și când bara se așază pe două rânduri pe un ecran îngust.
-                            val ideal = if (spec.isTv) tvTitleHeroHeight(maxHeight, spec).coerceAtLeast(150.dp) else spec.heroHeight
-                            val posterSpace = if (state.mode.isDay) spec.posterHeight + 20.dp else tvHomeRowHeight(spec)
-                            val limit = if (spec.isTv) (maxHeight - posterSpace).coerceAtLeast(0.dp) else maxHeight * 0.55f
-                            val heroHeight = ideal.coerceAtMost(limit)
+                            val heroHeight = if (spec.isTv) {
+                                (maxHeight - tvHomeRowHeight(spec)).coerceAtLeast(0.dp)
+                            } else {
+                                spec.heroHeight.coerceAtMost(maxHeight * 0.55f)
+                            }
                             Column(Modifier.fillMaxSize()) {
                                 CalendarHero(shown, heroHeight, logoLanguage, showDate = !state.mode.isDay, loadLogo = viewModel::titleLogo)
                                 if (state.mode.isDay) {
-                                    DayView(grouped, dayRow, itemActions, onFocus)
+                                    DayView(grouped, state.from, state.tab.noun, dayRow, itemActions, onFocus)
                                 } else {
                                     WeekList(
                                         state.days, grouped, weekList, state.tab.noun, itemActions, onFocus,

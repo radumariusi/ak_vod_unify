@@ -14,14 +14,14 @@ import androidx.compose.ui.unit.dp
 
 private val TV_ROW_TITLE = 40.dp
 private val TV_CARD_PADDING = 24.dp
-private val TV_ROW_GAP = 18.dp
+private val TV_ROW_GAP = 14.dp
 
 /** Același loc pentru carduri landscape și portrait. Spațiul liber de sub ele revine zonei hero. */
 fun tvHomeRowHeight(spec: LayoutSpec): Dp =
     TV_ROW_TITLE + maxOf(spec.posterHeight, spec.cardHeight) + TV_CARD_PADDING + TV_ROW_GAP
 
 fun tvTitleHeroHeight(viewport: Dp, spec: LayoutSpec): Dp =
-    (viewport - tvHomeRowHeight(spec) - TV_ROW_TITLE).coerceAtLeast(0.dp)
+    (viewport - tvHomeRowHeight(spec)).coerceAtLeast(0.dp)
 
 /** Sigla, metadatele și descrierea pornesc din aceleași coordonate în Acasă și în fișa titlului. */
 @Composable
@@ -57,6 +57,12 @@ fun TitleHero(
             maxWidth = if (spec.isTv) 430.dp else 380.dp,
             textStyle = if (compactTv || spec.isCompact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
         )
-        content(if (compactTv && heroHeight < 158.dp) 2 else 3)
+        content(
+            when {
+                heroHeight >= 210.dp -> 4
+                compactTv && heroHeight < 158.dp -> 2
+                else -> 3
+            },
+        )
     }
 }

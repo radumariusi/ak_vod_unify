@@ -365,7 +365,7 @@ internal fun WeekList(
                     state = listState,
                 verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 0.dp else 8.dp),
                 contentPadding = if (spec.isTv) PaddingValues(bottom = slot) else PaddingValues(vertical = 8.dp),
-                modifier = Modifier.fillMaxSize().clipToBounds()
+                modifier = (if (spec.isTv) Modifier.fillMaxWidth().height(slot) else Modifier.fillMaxSize()).clipToBounds()
                     .onPreviewKeyEvent { spec.isTv && rows.move(it, keys, animate) },
             ) {
                 itemsIndexed(

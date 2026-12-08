@@ -25,7 +25,7 @@ val LocalLayoutSpec = compositionLocalOf { layoutSpecFor(isTv = false, widthDp =
 fun layoutSpecFor(isTv: Boolean, widthDp: Int): LayoutSpec {
     val compact = !isTv && widthDp < 600
     return when {
-        isTv -> LayoutSpec(true, false, 40.dp, 230.dp, 129.dp, 250.dp, 112.dp, 168.dp, 104.dp)
+        isTv -> LayoutSpec(true, false, 40.dp, 298.dp, 168.dp, 250.dp, 112.dp, 168.dp, 104.dp)
         compact -> LayoutSpec(false, true, 16.dp, 200.dp, 112.dp, 260.dp, 110.dp, 165.dp, 98.dp)
         else -> LayoutSpec(false, false, 32.dp, 220.dp, 124.dp, 320.dp, 130.dp, 195.dp, 120.dp)
     }
