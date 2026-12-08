@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -29,7 +30,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,7 +56,12 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
+import coil.size.Precision
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.PersonSummary
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
@@ -102,6 +112,7 @@ fun NetworkImage(
                     ImageRequest.Builder(context)
                         .data(url)
                         .size(wPx, hPx)
+                        .precision(Precision.INEXACT)
                         .build()
                 }
             } else {
@@ -136,11 +147,14 @@ private val LogoText = TextStyle(
     platformStyle = PlatformTextStyle(includeFontPadding = false),
     lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
 )
+private val CardCornerShape = RoundedCornerShape(10.dp)
+private val TmdbLogoBrush = Brush.horizontalGradient(listOf(Color(0xFF90CEA1), Color(0xFF01B4E4)))
+private val TmdbLogoStyle = LogoText.copy(brush = TmdbLogoBrush, fontSize = 6.5.sp, lineHeight = 6.5.sp, fontWeight = FontWeight.Black)
+private val ImdbLogoStyle = LogoText.copy(color = Color.Black, fontSize = 5.5.sp, lineHeight = 5.5.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.2).sp)
 
 /** Sigla pătrată TMDb: pătrat bleumarin cu „TM / DB” în degradeul verde → albastru TMDb. */
 @Composable
 fun TmdbSquareLogo(modifier: Modifier = Modifier) {
-    val gradient = remember { Brush.horizontalGradient(listOf(Color(0xFF90CEA1), Color(0xFF01B4E4))) }
     Box(
         modifier
             .size(BadgeHeight)
@@ -148,12 +162,14 @@ fun TmdbSquareLogo(modifier: Modifier = Modifier) {
             .semantics { contentDescription = "TMDb" },
         contentAlignment = Alignment.Center,
     ) {
-        // Degradeul direct pe TextStyle (fără layer offscreen pe GPU per poster).
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            val style = LogoText.copy(brush = gradient, fontSize = 6.5.sp, lineHeight = 6.5.sp, fontWeight = FontWeight.Black)
-            Text("TM", style = style, maxLines = 1, softWrap = false)
-            Text("DB", style = style, maxLines = 1, softWrap = false)
-        }
+        // Degradeul direct pe TextStyle într-un singur nod Text (fără layer offscreen sau Column per poster).
+        Text(
+            "TM\nDB",
+            style = TmdbLogoStyle,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            softWrap = false,
+        )
     }
 }
 
@@ -169,7 +185,7 @@ fun ImdbSquareLogo(modifier: Modifier = Modifier) {
     ) {
         Text(
             "IMDb",
-            style = LogoText.copy(color = Color.Black, fontSize = 5.5.sp, lineHeight = 5.5.sp, fontWeight = FontWeight.Black, letterSpacing = (-0.2).sp),
+            style = ImdbLogoStyle,
             maxLines = 1,
             softWrap = false,
         )
@@ -232,7 +248,7 @@ fun PosterCard(
                 item.title,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
-                targetSize = if (fillCell) null else spec.posterWidth to spec.posterHeight,
+                targetSize = if (fillCell) (spec.posterWidth * 1.35f) to (spec.posterHeight * 1.35f) else spec.posterWidth to spec.posterHeight,
             )
             PosterRatings(item.kind, item.id, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.id, Modifier.align(Alignment.TopEnd).padding(4.dp), episodeCount = item.episodeCount)
@@ -274,15 +290,16 @@ fun TitleRow(
             if (onLoadMore != null) {
                 InfiniteRowEffect(state, hasMore = hasMore, loading = loadingMore, onLoadMore = onLoadMore)
             }
+            PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) { items[it].posterUrl }
             TrackScrollState({ state.isScrollInProgress }) {
                 LazyRow(
                     state = state,
                     contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
-                    items(items, key = { it.mediaKey }) { PosterCard(it, rowKey = title, badge = badge) }
+                    items(items, key = { it.mediaKey }, contentType = { "poster" }) { PosterCard(it, rowKey = title, badge = badge) }
                     if (loadingMore) {
-                        item(key = "${title}_more") {
+                        item(key = "${title}_more", contentType = "loading") {
                             Box(Modifier.size(width = 48.dp, height = spec.posterHeight), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                             }
@@ -307,7 +324,7 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
         FocusCard(
             onClick = { actions.openPerson(person.id) },
             modifier = if (fillCell) Modifier.fillMaxWidth().aspectRatio(2f / 3) else Modifier.size(w, w * 1.5f),
-            shape = RoundedCornerShape(10.dp),
+            shape = CardCornerShape,
             restoreKey = "$rowKey|${person.id}|${person.role}",
         ) {
             NetworkImage(
@@ -315,7 +332,7 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
                 person.name,
                 Modifier.fillMaxSize(),
                 fallbackText = initials(person.name),
-                targetSize = if (fillCell) null else w to (w * 1.5f),
+                targetSize = if (fillCell) (w * 1.35f) to (w * 1.5f * 1.35f) else w to (w * 1.5f),
             )
         }
         Spacer(Modifier.height(4.dp))
@@ -345,7 +362,9 @@ private fun initials(name: String) = name.split(" ").filter { it.isNotBlank() }.
 fun PersonRow(title: String, people: List<PersonSummary>, rowKey: String = "person") {
     if (people.isEmpty()) return
     val spec = layoutSpec()
+    val w = if (spec.isTv) 90.dp else 84.dp
     val state = rememberLazyListState()
+    PrefetchRowImages(state, people.size, w, w * 1.5f) { people[it].profileUrl }
     Column {
         SectionTitle(title)
         DefaultScroll {
@@ -355,7 +374,7 @@ fun PersonRow(title: String, people: List<PersonSummary>, rowKey: String = "pers
                     contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
-                    itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }) { _, person ->
+                    itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }, contentType = { _, _ -> "person" }) { _, person ->
                         PersonCard(person, rowKey = rowKey)
                     }
                 }
@@ -428,6 +447,59 @@ fun PlaceholderRow(title: String, message: String) {
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
         }
+    }
+}
+
+/** Indicii următoarelor carduri dintr-un rând orizontal, de preîncărcat înainte să intre în ecran. */
+internal fun prefetchRowIndices(lastVisibleIndex: Int, totalCount: Int, ahead: Int = 3): IntRange =
+    if (lastVisibleIndex >= 0 && lastVisibleIndex + 1 < totalCount && ahead > 0) {
+        (lastVisibleIndex + 1)..minOf(totalCount - 1, lastVisibleIndex + ahead)
+    } else {
+        IntRange.EMPTY
+    }
+
+/** Preîncarcă imaginile următoarelor carduri după ce derularea se oprește scurt, fără risipă la fling rapid. */
+@Composable
+fun PrefetchRowImages(
+    state: LazyListState,
+    count: Int,
+    width: Dp,
+    height: Dp,
+    ahead: Int = 3,
+    urlAt: (Int) -> String?,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val currentUrlAt by rememberUpdatedState(urlAt)
+    val wPx = with(density) { width.roundToPx() }.coerceAtLeast(1)
+    val hPx = with(density) { height.roundToPx() }.coerceAtLeast(1)
+    val seen = remember(wPx, hPx) { LinkedHashSet<String>() }
+    LaunchedEffect(state, count, wPx, hPx, ahead) {
+        snapshotFlow { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+            .distinctUntilChanged()
+            .collectLatest { last ->
+                if (last == null) return@collectLatest
+                delay(60L)
+                for (i in prefetchRowIndices(last, count, ahead)) {
+                    val url = currentUrlAt(i)?.takeIf { it.isNotBlank() } ?: continue
+                    if (url in seen) continue
+                    if (seen.size >= 120) {
+                        val eldest = seen.iterator()
+                        if (eldest.hasNext()) {
+                            eldest.next()
+                            eldest.remove()
+                        }
+                    }
+                    seen.add(url)
+                    context.imageLoader.enqueue(
+                        ImageRequest.Builder(context)
+                            .data(url)
+                            .size(wPx, hPx)
+                            .precision(Precision.INEXACT)
+                            .build(),
+                    )
+                }
+            }
     }
 }
 

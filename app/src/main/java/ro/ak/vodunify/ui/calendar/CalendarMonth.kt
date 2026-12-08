@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -54,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import ro.ak.vodunify.core.calendar.format.weekLabel
@@ -109,6 +113,10 @@ private data class MonthFocus(val date: LocalDate, val week: Boolean = false) {
 }
 
 private val shortWeekdays = listOf("Lun.", "Mar.", "Mie.", "Joi", "Vin.", "Sâm.", "Dum.")
+private val MonthCellShape = RoundedCornerShape(10.dp)
+private val MonthPosterShape = RoundedCornerShape(4.dp)
+private val MonthBadgeShape = RoundedCornerShape(3.dp)
+private val MonthActiveBorder = BorderStroke(2.dp, Accent)
 
 @Composable
 internal fun MonthCalendar(
@@ -135,11 +143,12 @@ internal fun MonthCalendar(
         generateSequence(monthMonday(from)) { it.plusWeeks(1) }.takeWhile { it <= to }
             .map { MonthWeek(it, maxOf(it, from), minOf(it.plusDays(6), to)) }.toList()
     }
-    val titlesByDay = remember(items, now) { items.groupBy { it.date }.mapValues { monthPreview(it.value, now) } }
+    val effectiveNow = if (today in from..to) now else remember(from, to) { now }
+    val titlesByDay = remember(items, effectiveNow) { items.groupBy { it.date }.mapValues { monthPreview(it.value, effectiveNow) } }
     val selectedDay = remember(selectedDate, from, to) {
         selectedDate?.let(LocalDate::parse)?.takeIf { it in from..to } ?: from
     }
-    var focus by remember(from) { mutableStateOf<MonthFocus?>(null) }
+    val focusState = remember(from) { mutableStateOf<MonthFocus?>(null) }
     val requesters = remember(weeks) {
         buildMap {
             weeks.forEach { week ->
@@ -165,7 +174,7 @@ internal fun MonthCalendar(
         if (spec.isTv && target != null && restoreKey != null) {
             repeat(4) {
                 withFrameNanos { }
-                if (focus == target) return@LaunchedEffect
+                if (focusState.value == target) return@LaunchedEffect
                 runCatching { requesters[target.key]?.requestFocus() }
             }
         } else if (target != null && restoreKey != null) {
@@ -197,17 +206,14 @@ internal fun MonthCalendar(
         val posterWidth = minOf(preferredPosterWidth, ((weekHeight - baseHeight) / 1.5f).coerceAtLeast(0.dp))
 
         Column(Modifier.fillMaxSize().padding(vertical = verticalPadding)) {
-            Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 3.dp), contentAlignment = Alignment.CenterStart) {
-                val monday = focus?.takeIf { it.week }?.monday
-                val titles = if (monday == null) titlesByDay[selectedDay].orEmpty() else emptyList()
-                MonthTitleLogos(titles, logoLanguage, loadLogo)
-                if (monday != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Săptămâna ${monthWeekNumber(monday)}", style = MaterialTheme.typography.labelLarge)
-                        Text(weekLabel(monday, monday.plusDays(6)), style = MaterialTheme.typography.titleLarge)
-                    }
-                }
-            }
+            MonthHeader(
+                focusState = focusState,
+                titlesByDay = titlesByDay,
+                selectedDay = selectedDay,
+                logoLanguage = logoLanguage,
+                loadLogo = loadLogo,
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 3.dp),
+            )
             FixedRowsScroll(spec.isTv) {
                 LazyColumn(
                     state = listState,
@@ -223,11 +229,11 @@ internal fun MonthCalendar(
                                 else -> return@onPreviewKeyEvent false
                             }
                             if (moving?.isActive == true) {
-                                val baseIndex = targetWeekIndex ?: weeks.indexOfFirst { it.monday == focus?.monday }
+                                val baseIndex = targetWeekIndex ?: weeks.indexOfFirst { it.monday == focusState.value?.monday }
                                 if (baseIndex < 0) return@onPreviewKeyEvent true
                                 val nextIndex = baseIndex + step
                                 val week = weeks.getOrNull(nextIndex) ?: return@onPreviewKeyEvent (step > 0)
-                                val current = focus ?: return@onPreviewKeyEvent true
+                                val current = focusState.value ?: return@onPreviewKeyEvent true
                                 val next = if (current.week) MonthFocus(week.monday, week = true)
                                     else MonthFocus(week.day(current.date.dayOfWeek.value - 1))
                                 val requester = requesters.getValue(next.key)
@@ -240,7 +246,7 @@ internal fun MonthCalendar(
                                         repeat(4) {
                                             withFrameNanos { }
                                             runCatching { requester.requestFocus() }
-                                            if (focus == next) return@launch
+                                            if (focusState.value == next) return@launch
                                         }
                                     } finally {
                                         if (targetWeekIndex == nextIndex) targetWeekIndex = null
@@ -248,7 +254,7 @@ internal fun MonthCalendar(
                                 }
                                 return@onPreviewKeyEvent true
                             }
-                            val current = focus ?: return@onPreviewKeyEvent false
+                            val current = focusState.value ?: return@onPreviewKeyEvent false
                             val nextIndex = weeks.indexOfFirst { it.monday == current.monday } + step
                             val week = weeks.getOrNull(nextIndex) ?: return@onPreviewKeyEvent (step > 0)
                             val next = if (current.week) MonthFocus(week.monday, week = true)
@@ -265,7 +271,7 @@ internal fun MonthCalendar(
                                         repeat(4) {
                                             withFrameNanos { }
                                             runCatching { requester.requestFocus() }
-                                            if (focus == next) return@launch
+                                            if (focusState.value == next) return@launch
                                         }
                                     } finally {
                                         if (targetWeekIndex == nextIndex) targetWeekIndex = null
@@ -275,7 +281,7 @@ internal fun MonthCalendar(
                             true
                         },
                 ) {
-                    items(weeks, key = { it.key }) { week ->
+                    items(weeks, key = { it.key }, contentType = { "month_week" }) { week ->
                         Row(Modifier.fillMaxWidth().height(weekHeight), horizontalArrangement = Arrangement.spacedBy(gap)) {
                             val number = monthWeekNumber(week.monday)
                             val openWeek = { onOpenWeek(week.monday) }
@@ -286,10 +292,10 @@ internal fun MonthCalendar(
                                     .focusRequester(requesters.getValue(week.key))
                                     .onFocusChanged {
                                         if (it.isFocused) {
-                                            focus = weekFocus
+                                            focusState.value = weekFocus
                                             if (restoreKey == week.key) onFocusRestored()
-                                        } else if (focus == weekFocus) {
-                                            focus = null
+                                        } else if (focusState.value == weekFocus) {
+                                            focusState.value = null
                                         }
                                     }
                                     .semantics { contentDescription = "Săptămâna $number" },
@@ -309,7 +315,7 @@ internal fun MonthCalendar(
                                             cellPadding, headingHeight, stackedHeading, slots, posterWidth, posterGap,
                                             modifier = Modifier.focusRequester(requesters.getValue(cellKey)).onFocusChanged {
                                                 if (it.isFocused) {
-                                                    focus = MonthFocus(day)
+                                                    focusState.value = MonthFocus(day)
                                                     onSelectDate(day)
                                                     if (restoreKey == cellKey) onFocusRestored()
                                                 }
@@ -328,6 +334,29 @@ internal fun MonthCalendar(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Antet separat ca citirea focusState.value să nu recompună grila lunii. */
+@Composable
+private fun MonthHeader(
+    focusState: State<MonthFocus?>,
+    titlesByDay: Map<LocalDate, List<CalendarItem>>,
+    selectedDay: LocalDate,
+    logoLanguage: String?,
+    loadLogo: suspend (CalendarItem) -> String?,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier, contentAlignment = Alignment.CenterStart) {
+        val monday = focusState.value?.takeIf { it.week }?.monday
+        val titles = if (monday == null) titlesByDay[selectedDay].orEmpty() else emptyList()
+        MonthTitleLogos(titles, logoLanguage, loadLogo)
+        if (monday != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("Săptămâna ${monthWeekNumber(monday)}", style = MaterialTheme.typography.labelLarge)
+                Text(weekLabel(monday, monday.plusDays(6)), style = MaterialTheme.typography.titleLarge)
             }
         }
     }
@@ -354,10 +383,14 @@ private fun MonthDayCell(
     val remaining = (items.size - shown).coerceAtLeast(0)
     val badgeColor = MaterialTheme.colorScheme.onSurfaceVariant
     val dayColor = if (isToday) Accent else MaterialTheme.colorScheme.onSurface
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val posterWidthPx = with(density) { posterWidth.roundToPx() }.coerceAtLeast(1)
+    val posterHeightPx = (posterWidthPx * 3 / 2).coerceAtLeast(1)
     PressableCard(
         onClick = onClick, onLongClick = onOpen, focusScale = 1f, restoreKey = monthDayKey(day),
         modifier = modifier.fillMaxSize()
-            .then(if (isToday || selected) Modifier.border(BorderStroke(2.dp, Accent), RoundedCornerShape(10.dp)) else Modifier)
+            .then(if (isToday || selected) Modifier.border(MonthActiveBorder, MonthCellShape) else Modifier)
             .semantics { contentDescription = "${day.dayOfMonth} ($weekday): ${items.size} titluri" },
     ) {
         Box(Modifier.fillMaxSize().padding(padding)) {
@@ -381,13 +414,20 @@ private fun MonthDayCell(
                         items.take(shown).forEach { item ->
                             Box(
                                 Modifier.width(posterWidth).aspectRatio(2f / 3f)
-                                    .clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surface)
+                                    .clip(MonthPosterShape).background(MaterialTheme.colorScheme.surface)
                                     .alpha(if (item.passed) 1f else 0.5f),
                             ) {
                                 if (item.posterUrl == null) {
                                     Text(item.title, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 } else {
-                                    AsyncImage(item.posterUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    val request = remember(item.posterUrl, posterWidthPx, posterHeightPx, context) {
+                                        ImageRequest.Builder(context)
+                                            .data(item.posterUrl)
+                                            .size(posterWidthPx, posterHeightPx)
+                                            .precision(Precision.INEXACT)
+                                            .build()
+                                    }
+                                    AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                                 }
                                 if ((item.watched || item.inProgress) && posterWidth > 12.dp) {
                                     ViewingStatusBadge(
@@ -412,7 +452,7 @@ private fun MonthDayCell(
                 Text(
                     "+$remaining", fontSize = 9.sp, lineHeight = 10.sp, color = badgeColor,
                     modifier = Modifier.align(Alignment.BottomEnd)
-                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(3.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant, MonthBadgeShape)
                         .padding(horizontal = 2.dp),
                 )
             }

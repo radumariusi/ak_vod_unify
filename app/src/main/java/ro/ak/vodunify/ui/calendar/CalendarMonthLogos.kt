@@ -20,12 +20,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -95,6 +98,9 @@ internal fun MonthTitleLogos(
         val width = with(density) { grid.width.toDp() }
         val height = with(density) { grid.height.toDp() }
         val gap = with(density) { grid.gap.toDp() }
+        val context = LocalContext.current
+        val targetW = grid.width.coerceAtLeast(1)
+        val targetH = grid.height.coerceAtLeast(1)
         Column(verticalArrangement = Arrangement.spacedBy(gap)) {
             var start = 0
             monthLogoRowSizes(titles.size, grid.columns).forEach { count ->
@@ -108,8 +114,15 @@ internal fun MonthTitleLogos(
                             var failed by remember(url) { mutableStateOf(false) }
                             Box(Modifier.size(width, height), contentAlignment = Alignment.CenterStart) {
                                 if (url != null && !failed) {
+                                    val request = remember(url, targetW, targetH, context) {
+                                        ImageRequest.Builder(context)
+                                            .data(url)
+                                            .size(targetW, targetH)
+                                            .precision(Precision.INEXACT)
+                                            .build()
+                                    }
                                     AsyncImage(
-                                        model = url, contentDescription = item.title, contentScale = ContentScale.Fit,
+                                        model = request, contentDescription = item.title, contentScale = ContentScale.Fit,
                                         alignment = Alignment.CenterStart, modifier = Modifier.fillMaxSize(),
                                         onError = { failed = true },
                                     )

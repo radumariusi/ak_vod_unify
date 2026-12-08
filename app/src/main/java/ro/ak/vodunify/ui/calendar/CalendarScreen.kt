@@ -109,7 +109,7 @@ fun CalendarScreen(
     val focusTop = LocalTabTopFocus.current
     val clearFocus = clearReturningFocus()
     val period = "${state.tab}-${state.from}-${state.to}"
-    var focusedTitle by rememberSaveable(period) { mutableStateOf<String?>(null) }
+    val focusedTitleState = rememberSaveable(period) { mutableStateOf<String?>(null) }
     LaunchedEffect(state.mode, period) {
         when {
             state.mode.isDay -> {
@@ -131,7 +131,7 @@ fun CalendarScreen(
         val origin = viewModel.back()
         monthReturnKey = origin
         if (origin == null) {
-            focusedTitle = null
+            focusedTitleState.value = null
             scope.launch {
                 dayRow.scrollToItem(0)
                 focusTop()
@@ -139,8 +139,10 @@ fun CalendarScreen(
         }
     }
 
-    val open: (CalendarItem) -> Unit = { actions.openTitle(if (it.isMovie) TitleKind.MOVIE else TitleKind.TV, it.tmdbId) }
-    val itemActions = remember(viewModel) {
+    val open: (CalendarItem) -> Unit = remember(actions) {
+        { actions.openTitle(if (it.isMovie) TitleKind.MOVIE else TitleKind.TV, it.tmdbId) }
+    }
+    val itemActions = remember(viewModel, open) {
         CalendarItemActions(
             open = open,
             watch = viewModel::chooseWhere,
@@ -163,14 +165,14 @@ fun CalendarScreen(
     val visible = remember(state) { state.visible }
     val inMonth = state.mode == CalendarMode.MONTH
     val grouped = remember(visible) { groupSameDayReleases(visible) }
-    var settledTitle by rememberSaveable(period) { mutableStateOf(focusedTitle) }
-    LaunchedEffect(focusedTitle, grouped) {
-        val target = focusedTitle
+    var settledTitle by rememberSaveable(period) { mutableStateOf(focusedTitleState.value) }
+    LaunchedEffect(focusedTitleState.value, grouped) {
+        val target = focusedTitleState.value
         if (settledTitle != null && target != null && settledTitle != target) delay(85)
         settledTitle = target
     }
     val shown = if (inMonth) null else grouped.firstOrNull { it.key == settledTitle } ?: grouped.firstOrNull()
-    val onFocus: (CalendarItem) -> Unit = { focusedTitle = it.key }
+    val onFocus: (CalendarItem) -> Unit = remember(focusedTitleState) { { focusedTitleState.value = it.key } }
     SideEffect { onBackdropChange(shown?.backdropUrl) }
     DisposableEffect(onBackdropChange) {
         onDispose { onBackdropChange(null) }

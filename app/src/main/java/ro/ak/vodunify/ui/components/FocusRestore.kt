@@ -6,6 +6,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -24,6 +26,7 @@ import kotlinx.coroutines.delay
  * Întoarcerea din fișă: cardul de pe care ai deschis-o primește din nou focusul (ca în AK VOD Hub),
  * în loc să pornești D-pad-ul de la începutul ecranului.
  */
+@Stable
 class FocusRestore {
     data class Position(val entry: String, val cardKey: String, val homeRow: String?)
 
@@ -80,13 +83,18 @@ internal fun Modifier.restoreCardFocus(cardKey: String?): Modifier {
     if (cardKey == null || entry == null || !layoutSpec().isTv) return this
     val restore = LocalFocusRestore.current
     val row = LocalHomeRowKey.current
-    val position = restore.pending?.takeIf { it.entry == entry && it.cardKey == cardKey && it.homeRow == row }
+    val position by remember(restore, entry, cardKey, row) {
+        derivedStateOf {
+            restore.pending?.takeIf { it.entry == entry && it.cardKey == cardKey && it.homeRow == row }
+        }
+    }
     val requester = remember { FocusRequester() }
     if (position != null) {
         LaunchedEffect(position) {
+            val target = position ?: return@LaunchedEffect
             repeat(4) {
                 withFrameNanos { }
-                if (restore.pending != position) return@LaunchedEffect
+                if (restore.pending != target) return@LaunchedEffect
                 runCatching { requester.requestFocus() }
             }
         }

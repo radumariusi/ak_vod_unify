@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,7 +19,10 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import kotlinx.coroutines.delay
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.TitleKind
@@ -27,6 +31,7 @@ import ro.ak.vodunify.core.catalog.TitleKind
  * Fundalul panoramic din Acasă (ca în AK VOD Hub): imaginea titlului cu focus acoperă tot ecranul, sub meniu,
  * și se schimbă după un focus stabil, nu la fiecare poster peste care treci.
  */
+@Stable
 class BackdropState {
     var url: String? by mutableStateOf(null)
 
@@ -76,11 +81,21 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
     }
     val isTv = layoutSpec().isTv
     val background = MaterialTheme.colorScheme.background
+    val context = LocalContext.current
+    val targetW = if (isTv) 1280 else 960
+    val targetH = if (isTv) 720 else 540
     Box(modifier.clipToBounds()) {
         Crossfade(shown, animationSpec = tween(if (isTv) 110 else 220), label = "backdrop") { image ->
             if (image != null) {
+                val request = remember(image, targetW, targetH, context) {
+                    ImageRequest.Builder(context)
+                        .data(image)
+                        .size(targetW, targetH)
+                        .precision(Precision.INEXACT)
+                        .build()
+                }
                 AsyncImage(
-                    model = image,
+                    model = request,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alpha = opacity,

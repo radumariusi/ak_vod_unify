@@ -72,28 +72,28 @@ fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
             ) {
-                item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "filters", span = { GridItemSpan(maxLineSpan) }, contentType = "filters") {
                     Filters(state.filters, state.genres, state.services, periods, viewModel)
                 }
                 if (state.refreshing) {
-                    item(key = "refreshing", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "refreshing", span = { GridItemSpan(maxLineSpan) }, contentType = "refreshing") {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                     }
                 }
                 val error = state.error
                 when {
-                    error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
+                    error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }, contentType = "error") {
                         ErrorPanel(error, onRetry = if (state.appendError) viewModel::loadMore else viewModel::reload)
                     }
-                    state.items.isEmpty() && !state.loading && !state.refreshing -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                    state.items.isEmpty() && !state.loading && !state.refreshing -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
                         Text("Nimic cu filtrele astea. Încearcă altă combinație.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                items(state.items, key = { it.mediaKey }) { PosterCard(it, rowKey = "discover", fillCell = true) }
+                items(state.items, key = { it.mediaKey }, contentType = { "poster" }) { PosterCard(it, rowKey = "discover", fillCell = true) }
                 if (state.loading) {
-                    item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LoadingPanel() }
+                    item(key = "loading", span = { GridItemSpan(maxLineSpan) }, contentType = "loading") { LoadingPanel() }
                 }
-                item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = state.filters.service != null) }
+                item(key = "attribution", span = { GridItemSpan(maxLineSpan) }, contentType = "attribution") { AttributionNote(includeJustWatch = state.filters.service != null) }
             }
         }
     }

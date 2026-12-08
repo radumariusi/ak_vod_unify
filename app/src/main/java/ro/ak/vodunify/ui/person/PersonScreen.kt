@@ -88,6 +88,9 @@ private fun PersonContent(person: PersonDetails) {
     val visibleGroups = remember(groups, activeGroupId) {
         if (activeGroupId == null) groups else groups.filter { it.id == activeGroupId }
     }
+    val totalDistinct = remember(groups) {
+        groups.flatMapTo(HashSet()) { g -> g.items.map { it.mediaKey } }.size
+    }
     val focus = remember { FocusRequester() }
     val grid = rememberRestoringGridState { cardKey ->
         var idx = 1 // header
@@ -123,7 +126,7 @@ private fun PersonContent(person: PersonDetails) {
                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
             ) {
-                item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
                     val headerFocusMod = if (spec.isTv) {
                         Modifier
                             .onFocusChanged {
@@ -196,7 +199,6 @@ private fun PersonContent(person: PersonDetails) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(0.dp),
                         ) {
-                            val totalDistinct = groups.flatMap { g -> g.items.map { it.mediaKey } }.distinct().size
                             FilterChip(
                                 selected = activeGroupId == null,
                                 onClick = { selectedCategory = null },
@@ -220,7 +222,7 @@ private fun PersonContent(person: PersonDetails) {
             }
             visibleGroups.forEach { group ->
                 if (visibleGroups.size > 1) {
-                    item(key = "section_${group.id}", span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "section_${group.id}", span = { GridItemSpan(maxLineSpan) }, contentType = "section") {
                         Text(
                             "${group.label} (${group.items.size})",
                             style = MaterialTheme.typography.titleMedium,
@@ -228,11 +230,11 @@ private fun PersonContent(person: PersonDetails) {
                         )
                     }
                 }
-                items(group.items, key = { "${group.id}:${it.mediaKey}" }) { item ->
+                items(group.items, key = { "${group.id}:${it.mediaKey}" }, contentType = { "poster" }) { item ->
                     PosterCard(item, rowKey = "person_${group.id}", fillCell = true)
                 }
             }
-            item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = false) }
+            item(key = "attribution", span = { GridItemSpan(maxLineSpan) }, contentType = "attribution") { AttributionNote(includeJustWatch = false) }
             }
         }
     }

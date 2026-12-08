@@ -12,6 +12,7 @@ import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import ro.ak.vodimport.WebViewCleanup
@@ -44,18 +45,22 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
         // Setările de interfață (derulare Acasă, aspect Lista mea).
         ro.ak.vodunify.core.prefs.UiPrefs.init(this)
         val startup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        // Amânăm lucrările de fundal neesențiale ca pornirea inițială (Acasă + Splash + imagini) să rămână fluentă.
         startup.launch {
+            delay(STARTUP_SERVICES_DELAY_MS)
+            // Calendar: notificarea zilnică și canalul „Azi apare”, după ce ecranul Acasă e gata.
+            runCatching { CalendarWork.start(this@VodUnifyApp) }
+            runCatching { publisher.get() }
+            runCatching { driveSync.get().startAutoSync() }
+        }
+        startup.launch {
+            delay(STARTUP_MAINTENANCE_DELAY_MS)
+            runCatching { HistoryImportRepository.resumeIfPending(this@VodUnifyApp) }
             runCatching { WebViewCleanup.pruneBeforeInit(this@VodUnifyApp) }
             runCatching { cleanTempFiles() }
             runCatching { compactVodDbOnce() }
             runCatching { tmdbCache.get().prune(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(14)) }
-            publisher.get()
-            driveSync.get().startAutoSync()
         }
-        // Calendar: notificarea zilnică și canalul „Azi apare”, după setări.
-        CalendarWork.start(this)
-        // Nu citim coada de import de pe firul interfeței.
-        startup.launch { HistoryImportRepository.resumeIfPending(this@VodUnifyApp) }
     }
 
     private fun cleanTempFiles() {
@@ -90,7 +95,7 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "image_cache"))
-                    .maxSizeBytes(64L * 1024 * 1024)
+                    .maxSizeBytes(96L * 1024 * 1024)
                     .build()
             }
             .crossfade(if (isTv) 0 else 150)
@@ -100,5 +105,7 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
 
     private companion object {
         const val KEY_VACUUM_V9 = "vacuum_v9"
+        const val STARTUP_SERVICES_DELAY_MS = 3_000L
+        const val STARTUP_MAINTENANCE_DELAY_MS = 8_000L
     }
 }

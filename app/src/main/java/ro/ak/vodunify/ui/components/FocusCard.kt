@@ -1,7 +1,7 @@
 package ro.ak.vodunify.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -15,12 +15,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
@@ -47,6 +50,8 @@ const val CARD_FOCUS_SCALE = 1.05f
 /** Grosimea conturului de focus: vizibil de la 3 m pe orice poster sau fundal. */
 val FocusBorderWidth = 3.dp
 
+private val DefaultCardShape = RoundedCornerShape(10.dp)
+
 /**
  * Card care funcționează și cu D-pad (focus vizibil: mărire pe GPU + contur alb) și cu touch (tap).
  * [restoreKey]: cheia cardului; la întoarcerea dintr-o fișă deschisă de pe acest card, focusul revine aici.
@@ -56,7 +61,7 @@ val FocusBorderWidth = 3.dp
 fun FocusCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(10.dp),
+    shape: Shape = DefaultCardShape,
     restoreKey: String? = null,
     onFocused: (() -> Unit)? = null,
     focusScale: Float = CARD_FOCUS_SCALE,
@@ -66,19 +71,23 @@ fun FocusCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focusedState = interaction.collectIsFocusedAsState()
-    val focused = focusedState.value
     val restore = LocalFocusRestore.current
     val entry = focusEntryId()
     val homeRow = LocalHomeRowKey.current
     val isTv = layoutSpec().isTv
     val requester = remember { FocusRequester() }
-    val position = restore.pending?.takeIf { it.entry == entry && it.cardKey == restoreKey && it.homeRow == homeRow }
+    val position by remember(restore, entry, restoreKey, homeRow) {
+        derivedStateOf {
+            restore.pending?.takeIf { it.entry == entry && it.cardKey == restoreKey && it.homeRow == homeRow }
+        }
+    }
     if (isTv && position != null) {
         LaunchedEffect(position) {
+            val target = position ?: return@LaunchedEffect
             repeat(4) {
                 withFrameNanos { }
                 if (focusedState.value) {
-                    restore.consume(position)
+                    restore.consume(target)
                     return@LaunchedEffect
                 }
                 runCatching { requester.requestFocus() }
@@ -93,7 +102,7 @@ fun FocusCard(
         onClick()
     }
     val base = modifier
-        .focusScaleLayer(focused, focusScale)
+        .focusScaleLayer(focusedState, focusScale)
         .focusRequester(requester)
         .onFocusChanged {
             if (it.isFocused) {
@@ -190,18 +199,31 @@ private fun FocusBorderBox(
     }
 }
 
-/** Aplică layer GPU doar când cardul are focus sau e în animație (cardurile nemișcate nu consumă layer). */
+/** Aplică layer GPU doar când cardul are focus sau e în animație (fără recompuneri per-cadru sau layere pe cardurile nemișcate). */
 @Composable
-internal fun Modifier.focusScaleLayer(focused: Boolean, focusScale: Float): Modifier {
+internal fun Modifier.focusScaleLayer(focusedState: State<Boolean>, focusScale: Float): Modifier {
     if (focusScale == 1f) return this
-    val scaleState = animateFloatAsState(
-        targetValue = if (focused) focusScale else 1f,
-        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
-        label = "cardScale",
-    )
-    return if (focused || scaleState.value != 1f) {
+    val anim = remember { Animatable(1f) }
+    var layerActive by remember { mutableStateOf(false) }
+    LaunchedEffect(focusedState, focusScale) {
+        snapshotFlow { focusedState.value }
+            .distinctUntilChanged()
+            .collect { isFocused ->
+                val target = if (isFocused) focusScale else 1f
+                if (isFocused) {
+                    layerActive = true
+                    anim.animateTo(target, tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                } else {
+                    if (anim.value != 1f) {
+                        anim.animateTo(1f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                    }
+                    layerActive = false
+                }
+            }
+    }
+    return if (layerActive) {
         graphicsLayer {
-            val s = scaleState.value
+            val s = anim.value
             scaleX = s
             scaleY = s
         }

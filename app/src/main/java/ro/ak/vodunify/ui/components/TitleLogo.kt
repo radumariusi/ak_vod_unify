@@ -16,12 +16,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 
 /**
  * Titlul ca siglă (ca în AK VOD Hub): logo-ul TMDb al titlului, aliniat la stânga. Numele (text) apare doar
@@ -51,8 +55,19 @@ fun TitleLogo(
             )
         }
         if (logoUrl != null) {
+            val context = LocalContext.current
+            val density = LocalDensity.current
+            val maxWpx = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
+            val hPx = with(density) { height.roundToPx() }.coerceAtLeast(1)
+            val request = remember(logoUrl, maxWpx, hPx, context) {
+                ImageRequest.Builder(context)
+                    .data(logoUrl)
+                    .size(maxWpx, hPx)
+                    .precision(Precision.INEXACT)
+                    .build()
+            }
             AsyncImage(
-                model = logoUrl,
+                model = request,
                 contentDescription = title,
                 contentScale = ContentScale.Fit,
                 alignment = Alignment.CenterStart,

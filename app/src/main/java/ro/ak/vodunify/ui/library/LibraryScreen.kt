@@ -105,26 +105,35 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
         LibraryRows(state, status, showSync, syncRunning, viewModel)
         return
     }
+    val groupedItems = state.filter.tab == LibraryTab.ALL || state.filter.tab == LibraryTab.WATCHLIST
+    val started = remember(state.items, groupedItems) {
+        if (groupedItems) state.items.filter { it.posterStage == PosterStage.IN_PROGRESS } else emptyList()
+    }
+    val savedMovies = remember(state.items, groupedItems) {
+        if (groupedItems) state.items.filter { it.posterStage == PosterStage.UNWATCHED && it.kind == TitleKind.MOVIE } else emptyList()
+    }
+    val savedShows = remember(state.items, groupedItems) {
+        if (groupedItems) state.items.filter { it.posterStage == PosterStage.UNWATCHED && it.kind == TitleKind.TV } else emptyList()
+    }
+    val watched = remember(state.items, groupedItems) {
+        if (groupedItems) state.items.filter { it.posterStage == PosterStage.WATCHED } else emptyList()
+    }
     val grid = rememberRestoringGridState { cardKey ->
         if (!state.connected || state.loading) return@rememberRestoringGridState null
         var idx = 1 // header
-        if (state.filter.tab == LibraryTab.ALL || state.filter.tab == LibraryTab.WATCHLIST) {
-            val started = state.items.filter { it.posterStage == PosterStage.IN_PROGRESS }
+        if (groupedItems) {
             if (started.isNotEmpty()) {
                 idx++
                 val pos = started.indexOfFirst { "library|${it.key}" == cardKey }
                 if (pos >= 0) return@rememberRestoringGridState idx + pos
                 idx += started.size
             }
-            val saved = state.items.filter { it.posterStage == PosterStage.UNWATCHED }
-            for (kind in listOf(TitleKind.MOVIE, TitleKind.TV)) {
+            listOf(savedMovies, savedShows).forEach { part ->
                 idx++
-                val part = saved.filter { it.kind == kind }
                 val pos = part.indexOfFirst { "library|${it.key}" == cardKey }
                 if (pos >= 0) return@rememberRestoringGridState idx + pos
                 idx += part.size
             }
-            val watched = state.items.filter { it.posterStage == PosterStage.WATCHED }
             if (watched.isNotEmpty()) {
                 idx++
                 val pos = watched.indexOfFirst { "library|${it.key}" == cardKey }
@@ -150,7 +159,7 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
             ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
+            item(span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Fără titlul „Lista mea” (e deja fila curentă din meniu).
                     if (showSync) {
@@ -199,10 +208,10 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
             }
 
             when {
-                state.loading -> item(span = { GridItemSpan(maxLineSpan) }) {
+                state.loading -> item(span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 }
-                !state.connected -> item(span = { GridItemSpan(maxLineSpan) }) {
+                !state.connected -> item(span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             "Conectează Trakt sau SIMKL ca să-ți vezi aici istoricul, progresul și lista „De văzut”, din toate sursele la un loc.",
@@ -211,40 +220,36 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
                         Button(onClick = actions.openSettings) { Text("Deschide Setări") }
                     }
                 }
-                state.filter.tab == LibraryTab.ALL || state.filter.tab == LibraryTab.WATCHLIST -> {
-                    val started = state.items.filter { it.posterStage == PosterStage.IN_PROGRESS }
+                groupedItems -> {
                     if (started.isNotEmpty()) {
-                        item(key = "în-curs", span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "în-curs", span = { GridItemSpan(maxLineSpan) }, contentType = "section") {
                             Text("În curs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
-                        items(started, key = { it.key }) { item -> LibraryCard(item, fillCell = true) }
+                        items(started, key = { it.key }, contentType = { "library_card" }) { item -> LibraryCard(item, fillCell = true) }
                     }
-                    val saved = state.items.filter { it.posterStage == PosterStage.UNWATCHED }
-                    listOf(TitleKind.MOVIE to "Vreau să văd Filme", TitleKind.TV to "Vreau să văd Seriale").forEach { (kind, title) ->
-                        val part = saved.filter { it.kind == kind }
-                        item(key = title, span = { GridItemSpan(maxLineSpan) }) {
+                    listOf("Vreau să văd Filme" to savedMovies, "Vreau să văd Seriale" to savedShows).forEach { (title, part) ->
+                        item(key = title, span = { GridItemSpan(maxLineSpan) }, contentType = "section") {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 if (part.isEmpty()) EmptyWatchlist()
                             }
                         }
-                        items(part, key = { it.key }) { item -> LibraryCard(item, fillCell = true) }
+                        items(part, key = { it.key }, contentType = { "library_card" }) { item -> LibraryCard(item, fillCell = true) }
                     }
-                    val watched = state.items.filter { it.posterStage == PosterStage.WATCHED }
                     if (watched.isNotEmpty()) {
-                        item(key = "văzute", span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "văzute", span = { GridItemSpan(maxLineSpan) }, contentType = "section") {
                             Text("Văzute", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
-                        items(watched, key = { it.key }) { item -> LibraryCard(item, fillCell = true) }
+                        items(watched, key = { it.key }, contentType = { "library_card" }) { item -> LibraryCard(item, fillCell = true) }
                     }
                 }
-                state.items.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }) {
+                state.items.isEmpty() -> item(span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
                     Text(
                         if (status is SyncStatus.Running) "Se sincronizează…" else "Nimic aici pentru filtrul ales.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                else -> items(state.items, key = { it.key }) { item -> LibraryCard(item, fillCell = true) }
+                else -> items(state.items, key = { it.key }, contentType = { "library_card" }) { item -> LibraryCard(item, fillCell = true) }
             }
         }
         }
@@ -289,7 +294,7 @@ private fun LibraryRows(
                 ) {
                     // Fără titlul „Lista mea” deasupra primului rând (e deja fila curentă din meniu).
                     if (header) {
-                        item(key = "header") {
+                        item(key = "header", contentType = "header") {
                             Row(
                                 Modifier.padding(horizontal = spec.screenPadding),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -303,23 +308,27 @@ private fun LibraryRows(
                         }
                     }
                     when {
-                        state.loading -> item(key = "loading") {
+                        state.loading -> item(key = "loading", contentType = "status") {
                             Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                         }
-                        !state.connected -> item(key = "connect") {
+                        !state.connected -> item(key = "connect", contentType = "status") {
                             Column(Modifier.padding(horizontal = spec.screenPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text("Conectează Trakt sau SIMKL ca să-ți vezi aici istoricul.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Button(onClick = actions.openSettings) { Text("Deschide Setări") }
                             }
                         }
-                        state.rows.isEmpty() -> item(key = "empty") {
+                        state.rows.isEmpty() -> item(key = "empty", contentType = "status") {
                             Text(
                                 if (status is SyncStatus.Running) "Se sincronizează…" else "Nimic aici încă. Ce vezi, prin AK Scrobbler, apare aici.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = spec.screenPadding),
                             )
                         }
-                        else -> itemsIndexed(state.rows, key = { _, row -> row.key }) { index, row ->
+                        else -> itemsIndexed(
+                            state.rows,
+                            key = { _, row -> row.key },
+                            contentType = { _, row -> if (row.items.isEmpty()) "empty_row" else "library_row" },
+                        ) { index, row ->
                             if (row.items.isEmpty()) {
                                 Column {
                                     SectionTitle(row.title)
@@ -342,7 +351,7 @@ private fun LibraryRows(
                                                 contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                                             ) {
-                                                items(row.items, key = { it.key }) { LibraryCard(it, rowKey = row.key) }
+                                                items(row.items, key = { it.key }, contentType = { "library_card" }) { LibraryCard(it, rowKey = row.key) }
                                             }
                                         }
                                     }
@@ -396,7 +405,7 @@ private fun LibraryCard(item: LibraryItem, rowKey: String = "library", fillCell:
                 item.title,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
-                targetSize = if (fillCell) null else spec.posterWidth to spec.posterHeight,
+                targetSize = if (fillCell) (spec.posterWidth * 1.35f) to (spec.posterHeight * 1.35f) else spec.posterWidth to spec.posterHeight,
             )
             PosterRatings(item.kind, item.tmdbId, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.tmdbId, Modifier.align(Alignment.TopEnd).padding(4.dp), stage = item.posterStage)
