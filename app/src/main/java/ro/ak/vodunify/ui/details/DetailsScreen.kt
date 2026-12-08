@@ -498,7 +498,7 @@ private fun ServiceBadge(logo: String?, label: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        NetworkImage(logo, null, Modifier.size(24.dp).clip(MaterialTheme.shapes.small), fallbackText = null, targetSize = 72.dp to 72.dp)
+        NetworkImage(logo, null, Modifier.size(24.dp).clip(MaterialTheme.shapes.small), fallbackText = null, targetSize = 32.dp to 32.dp, allowRgb565 = false)
         Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }

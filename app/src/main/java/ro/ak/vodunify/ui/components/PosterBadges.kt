@@ -1,10 +1,17 @@
 package ro.ak.vodunify.ui.components
 
-import androidx.compose.foundation.Canvas
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.os.Build
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -40,7 +47,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -48,7 +54,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -60,6 +69,10 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.painter.Painter
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
+import coil.transform.Transformation
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
@@ -82,11 +95,82 @@ import ro.ak.vodunify.core.playback.PosterStage
  * aceeași înălțime, același fundal negru transparent și aceleași colțuri.
  */
 
-/** Înălțimea tuturor etichetelor de pe poster (notele sus, textele). Pe TV siglele serviciilor/playerelor sunt mai mari (22 dp). */
+/** Înălțimea tuturor etichetelor de pe poster (16 dp uniform pe TV și telefon, claritate supersampled la 64×64 px). */
 val BadgeHeight = 16.dp
-val ServiceBadgeHeightTv = 22.dp
-val BadgeShape = RoundedCornerShape(4.dp)
+val ServiceBadgeHeightTv = 16.dp
+val BadgeShape = RoundedCornerShape(3.dp)
 val BadgeBackground = Color(0xCC000000)
+
+private const val BADGE_BITMAP_PX = 64
+private const val BADGE_CORNER_PX = 12f
+private const val BADGE_RIM_ARGB = 0x38FFFFFF
+private const val ADAPTIVE_INSET_FRACTION = 0.14f
+
+private val BadgeLabelStyle = TextStyle(
+    fontSize = 10.sp,
+    lineHeight = 11.sp,
+    fontWeight = FontWeight.SemiBold,
+    color = Color.White,
+    platformStyle = PlatformTextStyle(includeFontPadding = false),
+    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
+)
+
+internal data class BadgeCropRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+}
+
+internal fun adaptiveCropBounds(width: Int, height: Int, insetFraction: Float): BadgeCropRect {
+    if (width <= 2 || height <= 2 || insetFraction <= 0f) {
+        return BadgeCropRect(0, 0, width.coerceAtLeast(1), height.coerceAtLeast(1))
+    }
+    val dx = (width * insetFraction).roundToInt().coerceIn(0, (width - 1) / 2)
+    val dy = (height * insetFraction).roundToInt().coerceIn(0, (height - 1) / 2)
+    return BadgeCropRect(dx, dy, (width - dx).coerceAtLeast(dx + 1), (height - dy).coerceAtLeast(dy + 1))
+}
+
+private fun bakeBadgeBitmap(
+    source: Bitmap,
+    outSizePx: Int = BADGE_BITMAP_PX,
+    cornerRadiusPx: Float = BADGE_CORNER_PX,
+    cropInsetFraction: Float = 0f,
+    rimColorArgb: Int = BADGE_RIM_ARGB,
+): Bitmap {
+    val out = Bitmap.createBitmap(outSizePx, outSizePx, Bitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(out)
+    val crop = if (cropInsetFraction > 0f) {
+        adaptiveCropBounds(source.width, source.height, cropInsetFraction)
+    } else {
+        BadgeCropRect(0, 0, source.width.coerceAtLeast(1), source.height.coerceAtLeast(1))
+    }
+    val scale = maxOf(outSizePx.toFloat() / crop.width, outSizePx.toFloat() / crop.height)
+    val tx = (outSizePx - crop.width * scale) * 0.5f - crop.left * scale
+    val ty = (outSizePx - crop.height * scale) * 0.5f - crop.top * scale
+    val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+    val matrix = Matrix().apply {
+        setScale(scale, scale)
+        postTranslate(tx, ty)
+    }
+    shader.setLocalMatrix(matrix)
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        this.shader = shader
+    }
+    val sizeF = outSizePx.toFloat()
+    canvas.drawRoundRect(RectF(0f, 0f, sizeF, sizeF), cornerRadiusPx, cornerRadiusPx, fillPaint)
+    val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        color = rimColorArgb
+    }
+    val rimRadius = (cornerRadiusPx - 1f).coerceAtLeast(0f)
+    canvas.drawRoundRect(RectF(1f, 1f, sizeF - 1f, sizeF - 1f), rimRadius, rimRadius, rimPaint)
+    return out
+}
+
+private object BadgeIconTransformation : Transformation {
+    override val cacheKey: String = "badge_icon_64"
+    override suspend fun transform(input: Bitmap, size: coil.size.Size): Bitmap = bakeBadgeBitmap(input)
+}
 
 @Composable
 private fun serviceIconSize(): Dp = if (layoutSpec().isTv) ServiceBadgeHeightTv else BadgeHeight
@@ -103,10 +187,7 @@ fun PosterLabel(text: String, modifier: Modifier = Modifier) {
     ) {
         Text(
             text,
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Color.White,
+            style = BadgeLabelStyle,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -200,8 +281,18 @@ private object AppIcons {
                     defaultDrawable
                 }
             }
-            val bitmap = drawable?.let {
-                runCatching { it.toBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap() }.getOrNull()
+            val bitmap = drawable?.let { d ->
+                runCatching {
+                    val isAdaptive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && d is AdaptiveIconDrawable
+                    val renderPx = if (isAdaptive) 96 else BADGE_BITMAP_PX
+                    val raw = d.toBitmap(renderPx, renderPx, Bitmap.Config.ARGB_8888)
+                    val baked = bakeBadgeBitmap(
+                        source = raw,
+                        cropInsetFraction = if (isAdaptive) ADAPTIVE_INSET_FRACTION else 0f,
+                    )
+                    if (baked !== raw) raw.recycle()
+                    baked.asImageBitmap()
+                }.getOrNull()
             }
             val label = app?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }
             InstalledIcon(bitmap, label).also { cache.put(packageName, it) }
@@ -219,12 +310,15 @@ private fun SquareLogo(
     onLoadError: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val decodePx = 64
-    val model = remember(url, decodePx, context) {
+    val model = remember(url, context) {
         ImageRequest.Builder(context)
             .data(url)
-            .size(decodePx, decodePx)
+            .size(BADGE_BITMAP_PX, BADGE_BITMAP_PX)
+            .precision(Precision.EXACT)
+            .scale(Scale.FILL)
             .allowRgb565(false)
+            .allowHardware(false)
+            .transformations(BadgeIconTransformation)
             .build()
     }
     AsyncImage(
@@ -235,7 +329,7 @@ private fun SquareLogo(
         placeholder = fallback,
         error = fallback,
         onError = { onLoadError() },
-        modifier = modifier.size(size).clip(BadgeShape),
+        modifier = modifier.size(size),
     )
 }
 
@@ -291,7 +385,7 @@ fun AppIconBadge(
             contentDescription = null,
             contentScale = ContentScale.Crop,
             filterQuality = FilterQuality.Medium,
-            modifier = modifier.size(iconSize).clip(BadgeShape),
+            modifier = modifier.size(iconSize),
         )
         !name.isNullOrBlank() -> LetterLogo(name, modifier, size = iconSize)
         else -> Box(modifier.size(iconSize))
@@ -404,8 +498,7 @@ fun ViewingStatusBadge(watched: Boolean, modifier: Modifier = Modifier, size: Dp
     )
 }
 
-/** Iconițele și eticheta intră pe rânduri suplimentare când posterul este îngust. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Iconițele și eticheta stau pe un singur rând curat în colțul posterului. */
 @Composable
 fun PlatformBadge(
     kind: TitleKind,
@@ -429,35 +522,24 @@ fun PlatformBadge(
         badges = lookup.load(request)
     }
     if (badges.isEmpty() && label.isNullOrBlank()) return
-    // Row simplu pentru cazul comun (1–4 sigle fără text); FlowRow doar când poate trece pe rândul 2.
-    if (badges.size <= 4 && label.isNullOrBlank()) {
-        Row(
-            modifier,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PlatformBadgesContent(badges, label)
-        }
-    } else {
-        FlowRow(
-            modifier,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            PlatformBadgesContent(badges, label)
-        }
+    Row(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PlatformBadgesContent(badges, label)
     }
 }
 
 @Composable
-private fun PlatformBadgesContent(badges: List<PosterBadge>, label: String?) {
+private fun RowScope.PlatformBadgesContent(badges: List<PosterBadge>, label: String?) {
     badges.forEach { badge ->
         val iconModifier = Modifier.semantics { contentDescription = badge.label }
         val pkg = badge.packageName
         if (pkg == null) ServiceLogoBadge(badge.serviceId, badge.label, iconModifier)
         else AppIconBadge(pkg, iconModifier, fallbackLabel = badge.label)
     }
-    label?.takeIf { it.isNotBlank() }?.let { PosterLabel(it) }
+    label?.takeIf { it.isNotBlank() }?.let { PosterLabel(it, Modifier.weight(1f, fill = false)) }
 }
 
 /**

@@ -420,7 +420,7 @@ private fun MonthDayCell(
     val context = LocalContext.current
     val density = LocalDensity.current
     val posterWidthPx = with(density) { posterWidth.roundToPx() }.coerceAtLeast(1)
-    val decodeW = (posterWidthPx * 3 / 2).coerceIn(96, 150)
+    val decodeW = posterWidthPx.coerceIn(64, 128)
     val decodeH = decodeW * 3 / 2
     PressableCard(
         onClick = onClick, onLongClick = onOpen, focusScale = 1f, restoreKey = monthDayKey(day),
@@ -475,7 +475,7 @@ private fun MonthDayCell(
                                         model = request,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        filterQuality = FilterQuality.Medium,
+                                        filterQuality = FilterQuality.Low,
                                         alpha = itemAlpha,
                                         modifier = Modifier.fillMaxSize(),
                                     )

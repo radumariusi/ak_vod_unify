@@ -60,6 +60,7 @@ import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.size.Precision
+import coil.size.Scale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -91,6 +92,7 @@ fun NetworkImage(
     contentScale: ContentScale = ContentScale.Crop,
     placeholderColor: Color = MaterialTheme.colorScheme.surfaceVariant,
     targetSize: Pair<Dp, Dp>? = null,
+    allowRgb565: Boolean = true,
 ) {
     Box(modifier.background(placeholderColor), contentAlignment = Alignment.Center) {
         if (url == null) {
@@ -111,11 +113,13 @@ fun NetworkImage(
                 val density = LocalDensity.current
                 val wPx = with(density) { targetSize.first.roundToPx() }.coerceAtLeast(1)
                 val hPx = with(density) { targetSize.second.roundToPx() }.coerceAtLeast(1)
-                remember(url, wPx, hPx, context) {
+                remember(url, wPx, hPx, contentScale, allowRgb565, context) {
                     ImageRequest.Builder(context)
                         .data(url)
                         .size(wPx, hPx)
                         .precision(Precision.INEXACT)
+                        .scale(if (contentScale == ContentScale.Fit) Scale.FIT else Scale.FILL)
+                        .apply { if (!allowRgb565) allowRgb565(false) }
                         .build()
                 }
             } else {
@@ -252,7 +256,7 @@ fun PosterCard(
                 null,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
-                targetSize = targetSize ?: if (fillCell) (spec.posterWidth * 1.15f) to (spec.posterHeight * 1.15f) else spec.posterWidth to spec.posterHeight,
+                targetSize = targetSize ?: (spec.posterWidth to spec.posterHeight),
             )
             PosterRatings(item.kind, item.id, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.id, Modifier.align(Alignment.TopEnd).padding(4.dp), episodeCount = item.episodeCount)
@@ -343,7 +347,7 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
                     null,
                     Modifier.fillMaxSize(),
                     fallbackText = initials(person.name),
-                    targetSize = if (fillCell) (w * 1.35f) to (w * 1.5f * 1.35f) else w to (w * 1.5f),
+                    targetSize = w to (w * 1.5f),
                 )
             }
         }
@@ -480,6 +484,7 @@ internal fun prefetchImageUrls(
                 .data(url)
                 .size(wPx.coerceAtLeast(1), hPx.coerceAtLeast(1))
                 .precision(Precision.INEXACT)
+                .scale(Scale.FILL)
                 .build(),
         )
         queued++

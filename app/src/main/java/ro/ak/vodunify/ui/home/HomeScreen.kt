@@ -70,6 +70,8 @@ import androidx.compose.ui.platform.LocalDensity
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.size.Precision
+import coil.size.Scale
+import ro.ak.vodunify.ui.components.tvBackdropUrl
 import kotlinx.coroutines.delay
 import ro.ak.vodunify.ui.components.prefetchImageUrls
 import ro.ak.vodunify.core.catalog.CatalogRow
@@ -197,12 +199,13 @@ private fun HomeContent(
             val warmKey = keys.firstOrNull { it != null } ?: return@LaunchedEffect
             val hero = firstHeroTarget ?: return@LaunchedEffect
             splashWarmed = true
-            hero.backdropUrl?.let { url ->
+            tvBackdropUrl(hero.backdropUrl)?.let { url ->
                 context.imageLoader.enqueue(
                     ImageRequest.Builder(context)
                         .data(url)
                         .size(854, 480)
                         .precision(Precision.INEXACT)
+                        .scale(Scale.FILL)
                         .build(),
                 )
             }
