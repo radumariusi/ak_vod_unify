@@ -81,10 +81,14 @@ import ro.ak.vodunify.core.playback.PosterStage
  * aceeași înălțime, același fundal negru transparent și aceleași colțuri.
  */
 
-/** Înălțimea tuturor etichetelor de pe poster. */
+/** Înălțimea tuturor etichetelor de pe poster (notele sus, textele). Pe TV siglele serviciilor/playerelor sunt mai mari (22 dp). */
 val BadgeHeight = 16.dp
+val ServiceBadgeHeightTv = 22.dp
 val BadgeShape = RoundedCornerShape(4.dp)
 val BadgeBackground = Color(0xCC000000)
+
+@Composable
+private fun serviceIconSize(): Dp = if (layoutSpec().isTv) ServiceBadgeHeightTv else BadgeHeight
 
 /** Etichetă mică pe poster, în același stil cu nota TMDb (ex. „S02E05 · 21:00”). */
 @Composable
@@ -165,8 +169,14 @@ internal fun clearAppIconCache() {
     AppIcons.clear()
 }
 
+internal suspend fun warmAppIcons(context: Context, packages: Collection<String>) {
+    packages.asSequence().filter { it.isNotBlank() }.distinct().forEach { pkg ->
+        runCatching { AppIcons.load(context, pkg) }
+    }
+}
+
 /**
- * Iconițele aplicațiilor, citite din sistem în fundal și partajate între postere.
+ * Iconițele aplicațiilor, citite din sistem în fundal la densitate maximă (xxxhdpi) și partajate între postere.
  */
 private object AppIcons {
     data class InstalledIcon(val bitmap: ImageBitmap?, val label: String?)
@@ -184,7 +194,19 @@ private object AppIcons {
         peek(packageName) ?: withContext(Dispatchers.IO) {
             val pm = context.packageManager
             val app = runCatching { pm.getApplicationInfo(packageName, 0) }.getOrNull()
-            val bitmap = app?.let { runCatching { pm.getApplicationIcon(it).toBitmap(72, 72, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap() }.getOrNull() }
+            val drawable = app?.let { info ->
+                runCatching {
+                    if (info.icon != 0) {
+                        pm.getResourcesForApplication(info)
+                            .getDrawableForDensity(info.icon, android.util.DisplayMetrics.DENSITY_XXXHIGH, null)
+                    } else {
+                        null
+                    }
+                }.getOrNull() ?: runCatching { pm.getApplicationIcon(info) }.getOrNull()
+            }
+            val bitmap = drawable?.let {
+                runCatching { it.toBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap() }.getOrNull()
+            }
             val label = app?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }
             InstalledIcon(bitmap, label).also { cache.put(packageName, it) }
         }
@@ -193,11 +215,15 @@ private object AppIcons {
 
 /** O siglă pătrată (imagine), cât o etichetă, cu aceleași colțuri, fără chenar. */
 @Composable
-private fun SquareLogo(url: String, fallback: Painter?, modifier: Modifier = Modifier, onLoadError: () -> Unit = {}) {
+private fun SquareLogo(
+    url: String,
+    fallback: Painter?,
+    modifier: Modifier = Modifier,
+    size: Dp = serviceIconSize(),
+    onLoadError: () -> Unit = {},
+) {
     val context = LocalContext.current
-    val sizePx = with(LocalDensity.current) { BadgeHeight.roundToPx() }.coerceAtLeast(16)
-    // Decodare supersampled în ARGB_8888 + FilterQuality.Medium ca siglele să rămână clare fără consum mare de RAM/GPU.
-    val decodePx = maxOf(sizePx * 2, 64)
+    val decodePx = 128
     val model = remember(url, decodePx, context) {
         ImageRequest.Builder(context)
             .data(url)
@@ -209,25 +235,25 @@ private fun SquareLogo(url: String, fallback: Painter?, modifier: Modifier = Mod
         model = model,
         contentDescription = null,
         contentScale = ContentScale.Crop,
-        filterQuality = FilterQuality.Medium,
+        filterQuality = FilterQuality.High,
         placeholder = fallback,
         error = fallback,
         onError = { onLoadError() },
-        modifier = modifier.size(BadgeHeight).clip(BadgeShape),
+        modifier = modifier.size(size).clip(BadgeShape),
     )
 }
 
 /** Inițiala unui nume într-un pătrat (când nu există nicio siglă), niciodată numele întreg. */
 @Composable
-private fun LetterLogo(name: String, modifier: Modifier = Modifier) {
+private fun LetterLogo(name: String, modifier: Modifier = Modifier, size: Dp = serviceIconSize()) {
     Box(
-        modifier.size(BadgeHeight).background(BadgeBackground, BadgeShape),
+        modifier.size(size).background(BadgeBackground, BadgeShape),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             name.trim().take(1).uppercase(),
-            fontSize = 10.sp,
-            lineHeight = 11.sp,
+            fontSize = if (size > BadgeHeight) 12.sp else 10.sp,
+            lineHeight = if (size > BadgeHeight) 13.sp else 11.sp,
             fontWeight = FontWeight.Black,
             color = Color.White,
             maxLines = 1,
@@ -249,6 +275,7 @@ fun AppIconBadge(
 ) {
     val context = LocalContext.current
     val scrollActive = LocalScrollActive.current
+    val iconSize = serviceIconSize()
     var installed by remember(packageName) { mutableStateOf(AppIcons.peek(packageName)) }
     if (installed == null) LaunchedEffect(packageName) {
         awaitScrollIdle(scrollActive)
@@ -262,16 +289,16 @@ fun AppIconBadge(
     val iconPainter = remember(icon) { icon?.let { BitmapPainter(it) } }
     val name = fallbackLabel ?: installed?.label
     when {
-        logoUrl != null && !logoFailed -> SquareLogo(logoUrl, iconPainter, modifier) { logoFailed = true }
+        logoUrl != null && !logoFailed -> SquareLogo(logoUrl, iconPainter, modifier, size = iconSize) { logoFailed = true }
         icon != null -> Image(
             icon,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            filterQuality = FilterQuality.Medium,
-            modifier = modifier.size(BadgeHeight).clip(BadgeShape),
+            filterQuality = FilterQuality.High,
+            modifier = modifier.size(iconSize).clip(BadgeShape),
         )
-        !name.isNullOrBlank() -> LetterLogo(name, modifier)
-        else -> Box(modifier.size(BadgeHeight))
+        !name.isNullOrBlank() -> LetterLogo(name, modifier, size = iconSize)
+        else -> Box(modifier.size(iconSize))
     }
 }
 
@@ -281,12 +308,13 @@ fun AppIconBadge(
  */
 @Composable
 fun ServiceLogoBadge(serviceId: String?, name: String, modifier: Modifier = Modifier) {
+    val iconSize = serviceIconSize()
     val (logoUrl, ready) = rememberKeyLookup(LocalServiceLogos.current?.byService, serviceId)
     var logoFailed by remember(logoUrl, serviceId) { mutableStateOf(false) }
     when {
-        logoUrl != null && !logoFailed -> SquareLogo(logoUrl, null, modifier) { logoFailed = true }
-        !ready -> Box(modifier.size(BadgeHeight))
-        else -> LetterLogo(name, modifier)
+        logoUrl != null && !logoFailed -> SquareLogo(logoUrl, null, modifier, size = iconSize) { logoFailed = true }
+        !ready -> Box(modifier.size(iconSize))
+        else -> LetterLogo(name, modifier, size = iconSize)
     }
 }
 
@@ -475,10 +503,11 @@ fun TitleBadge(spec: BadgeSpec?, kind: TitleKind, id: Long?, modifier: Modifier 
 @Composable
 internal fun CinemaBadges(regions: List<String>, modifier: Modifier = Modifier, availableWidth: Dp? = null) {
     if (regions.isEmpty()) return
+    val defaultScale = serviceIconSize() / BadgeHeight
     val gap = if (availableWidth == null) 3.dp else 1.dp
     val width = availableWidth?.let { ((it - gap * (regions.size - 1)) / regions.size).coerceIn(1.dp, 25.dp) }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(gap)) {
-        regions.forEach { region -> CinemaBadge(region, scale = width?.let { it / 25.dp } ?: 1f) }
+        regions.forEach { region -> CinemaBadge(region, scale = width?.let { it / 25.dp } ?: defaultScale) }
     }
 }
 

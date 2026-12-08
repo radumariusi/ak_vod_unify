@@ -736,11 +736,15 @@ class CatalogRepository @Inject constructor(
             return discover(filters, settings, page)
         }
 
+        if (filters.type == SearchType.ALL) {
+            return searchAll(q, filters, settings, page)
+        }
+
         val (path, extra) = when (filters.type) {
-            SearchType.ALL -> "search/multi" to emptyMap<String, String?>()
             SearchType.MOVIE -> "search/movie" to mapOf("primary_release_year" to year)
             SearchType.TV -> "search/tv" to mapOf("first_air_date_year" to year)
             SearchType.PERSON -> "search/person" to emptyMap<String, String?>()
+            SearchType.ALL -> error("unreachable")
         }
         val r = list(path, mapOf("query" to q, "language" to lang, "page" to pageStr) + extra, ttl = TmdbClient.DEFAULT_TTL)
         val fallbackKind = when (filters.type) {
@@ -748,18 +752,73 @@ class CatalogRepository @Inject constructor(
             SearchType.TV -> TitleKind.TV
             else -> null
         }
-        val results = r.results.mapNotNull { dto ->
-            if (dto.mediaType == "person" || filters.type == SearchType.PERSON) {
-                personResult(dto)
-            } else {
-                TmdbMappers.item(dto, l, fallbackKind)
-                    ?.takeIf { !dto.adult }
-                    ?.takeIf { filters.genreId == null || filters.genreId in it.genreIds }
-                    ?.takeIf { filters.year == null || it.year == filters.year }
-                    ?.let { SearchResult.Title(it) }
-            }
-        }
+        val results = mapSearchPage(r, fallbackKind, filters, l)
         return SearchPage(results, r.page, r.totalPages)
+    }
+
+    private suspend fun searchAll(
+        q: String,
+        filters: SearchFilters,
+        settings: CatalogSettings,
+        page: Int,
+    ): SearchPage = supervisorScope {
+        val lang = settings.apiLanguage
+        val l = settings.language
+        val year = filters.year?.toString()
+        val pageStr = page.toString()
+        val errors = mutableListOf<Throwable>()
+        suspend fun safeList(path: String, params: Map<String, String?>): TmdbPage<TmdbListItem>? = try {
+            list(path, params, ttl = TmdbClient.DEFAULT_TTL)
+        } catch (e: TmdbNotConfiguredException) {
+            throw e
+        } catch (e: TmdbUnauthorizedException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errors += e
+            null
+        }
+        val movieDeferred = async {
+            safeList("search/movie", mapOf("query" to q, "language" to lang, "page" to pageStr, "primary_release_year" to year))
+        }
+        val tvDeferred = async {
+            safeList("search/tv", mapOf("query" to q, "language" to lang, "page" to pageStr, "first_air_date_year" to year))
+        }
+        val personDeferred = if (filters.genreId == null && filters.year == null) {
+            async { safeList("search/person", mapOf("query" to q, "language" to lang, "page" to pageStr)) }
+        } else {
+            null
+        }
+        val mp = movieDeferred.await()
+        val tp = tvDeferred.await()
+        val pp = personDeferred?.await()
+        if (mp == null && tp == null && pp == null && errors.isNotEmpty()) throw errors.first()
+        val movies = mp?.let { mapSearchPage(it, TitleKind.MOVIE, filters, l) }.orEmpty()
+        val shows = tp?.let { mapSearchPage(it, TitleKind.TV, filters, l) }.orEmpty()
+        val people = pp?.results?.mapNotNull { dto -> if (dto.adult) null else personResult(dto) }.orEmpty()
+        SearchPage(
+            results = movies + shows + people,
+            page = page,
+            totalPages = maxOf(mp?.totalPages ?: 1, tp?.totalPages ?: 1, pp?.totalPages ?: 1),
+        )
+    }
+
+    private fun mapSearchPage(
+        r: TmdbPage<TmdbListItem>,
+        fallbackKind: TitleKind?,
+        filters: SearchFilters,
+        language: ContentLanguage,
+    ): List<SearchResult> = r.results.mapNotNull { dto ->
+        if (dto.mediaType == "person" || filters.type == SearchType.PERSON) {
+            if (dto.adult) null else personResult(dto)
+        } else {
+            TmdbMappers.item(dto, language, fallbackKind)
+                ?.takeIf { !dto.adult }
+                ?.takeIf { filters.genreId == null || filters.genreId in it.genreIds }
+                ?.takeIf { filters.year == null || it.year == filters.year }
+                ?.let { SearchResult.Title(it) }
+        }
     }
 
     private suspend fun discover(filters: SearchFilters, settings: CatalogSettings, page: Int): SearchPage = coroutineScope {

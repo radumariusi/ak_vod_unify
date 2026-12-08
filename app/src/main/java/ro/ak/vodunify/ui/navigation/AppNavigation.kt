@@ -190,11 +190,18 @@ fun AppNavigation() {
     // În Acasă, numai Back de la început cere confirmarea ieșirii.
     BackHandler(enabled = onHome || current == null) { exitPrompt = true }
     if (exitPrompt) {
+        val stayFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { runCatching { stayFocus.requestFocus() } }
         AlertDialog(
             onDismissRequest = { exitPrompt = false },
             title = { Text("Ieși din AK VOD Unify?") },
             confirmButton = { Button(onClick = { exitPrompt = false; activity?.finish() }) { Text("Ieși") } },
-            dismissButton = { OutlinedButton(onClick = { exitPrompt = false }) { Text("Rămâi") } },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { exitPrompt = false },
+                    modifier = Modifier.focusRequester(stayFocus),
+                ) { Text("Rămâi") }
+            },
         )
     }
 
@@ -473,5 +480,5 @@ private fun NavHostController.navigateTop(dest: TopDestination) {
 
 private val TopBarScrim = Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent))
 
-private const val MIN_SPLASH_MS = 3_200L
-private const val MAX_SPLASH_MS = 4_800L
+private const val MIN_SPLASH_MS = 5_500L
+private const val MAX_SPLASH_MS = 7_500L

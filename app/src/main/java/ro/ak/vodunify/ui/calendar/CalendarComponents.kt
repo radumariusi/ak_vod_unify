@@ -90,6 +90,7 @@ import ro.ak.vodunify.ui.components.HomeRowFocus
 import ro.ak.vodunify.ui.components.HomeRows
 import ro.ak.vodunify.ui.components.LocalHomeRows
 import ro.ak.vodunify.ui.components.TrackScrollState
+import ro.ak.vodunify.ui.components.CARD_FOCUS_SCALE
 import ro.ak.vodunify.ui.components.FocusScaleState
 import ro.ak.vodunify.ui.components.focusCardLayer
 import ro.ak.vodunify.ui.components.returningFocus
@@ -114,7 +115,7 @@ fun PressableCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
-    focusScale: Float = 1.05f,
+    focusScale: Float = CARD_FOCUS_SCALE,
     restoreKey: String? = null,
     content: @Composable () -> Unit,
 ) {
@@ -122,6 +123,7 @@ fun PressableCard(
     val focusedState = remember { mutableStateOf(false) }
     val scaleState = remember { FocusScaleState() }
     val scope = rememberCoroutineScope()
+    val isTv = layoutSpec().isTv
     val click by rememberUpdatedState(onClick)
     val longClick by rememberUpdatedState(onLongClick)
     var longFired by remember { mutableStateOf(false) }
@@ -162,7 +164,7 @@ fun PressableCard(
                 val isFocused = it.isFocused
                 if (focusedState.value != isFocused) {
                     focusedState.value = isFocused
-                    scaleState.update(isFocused, focusScale, scope)
+                    scaleState.update(isFocused, focusScale, scope, instant = isTv)
                 }
             }
             .focusable(interactionSource = interaction),
@@ -297,7 +299,7 @@ internal fun CalendarPosterRow(
                 state = state,
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
             ) {
                 items(entries, key = { it.key }, contentType = { "calendar_poster" }) { item ->
                     CalendarPosterCard(item, "$rowKey|${item.key}", onFocus, actions.open, onLongClick)

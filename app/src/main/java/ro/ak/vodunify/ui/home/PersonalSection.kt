@@ -188,7 +188,7 @@ private fun WideRow(title: String, items: List<PersonalItem>) {
             TrackScrollState({ state.isScrollInProgress }) {
                 LazyRow(
                     state = state,
-                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
                     items(items, key = { it.key }, contentType = { "wide" }) { WideCard(it, rowKey = title) }
@@ -280,7 +280,7 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
             TrackScrollState({ state.isScrollInProgress }) {
                 LazyRow(
                     state = state,
-                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
                     items(items, key = { it.key }, contentType = { "personal_poster" }) { PersonalPoster(it, rowKey = title) }

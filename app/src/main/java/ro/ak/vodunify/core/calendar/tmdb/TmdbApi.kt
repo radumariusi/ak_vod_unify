@@ -51,7 +51,7 @@ object CalendarImages {
     private const val BASE = "https://image.tmdb.org/t/p/"
     fun poster(path: String?): String? = path?.let { BASE + "w342" + it }
     fun still(path: String?): String? = path?.let { BASE + "w300" + it }
-    fun logo(path: String?): String? = path?.let { BASE + "w154" + it }
+    fun logo(path: String?): String? = path?.let { BASE + "original" + it }
     fun backdrop(path: String?): String? = path?.let { BASE + "w1280" + it }
     fun profile(path: String?): String? = path?.let { BASE + "w185" + it }
 }

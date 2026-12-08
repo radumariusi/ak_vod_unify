@@ -9,7 +9,9 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -17,10 +19,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -47,6 +51,7 @@ import ro.ak.vodunify.ui.watch.playbackRequest
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.TemporalAdjusters
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
@@ -171,7 +176,7 @@ class CalendarViewModel @Inject constructor(
                 CalendarIcons(apps, player?.packageName)
             }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CalendarIcons())
+        .stateIn(viewModelScope, SharingStarted.Lazily, CalendarIcons())
 
     private val tab = MutableStateFlow(savedState.get<String>("tab")?.let(CalendarTab::valueOf) ?: CalendarTab.SHOWS)
     private val position = MutableStateFlow(CalendarPosition(
@@ -211,10 +216,25 @@ class CalendarViewModel @Inject constructor(
         }.toSet()
     }
 
+    private class ActiveFetch<T>(
+        val progress: MutableStateFlow<T?>,
+        val result: Deferred<T>,
+    )
+
+    /** Ultimele 4 vederi încărcate în memorie, pentru revenire instantanee la lună/săptămână fără reîncărcare. */
+    private val memLock = Any()
+    private val memCache = object : LinkedHashMap<String, CalendarUiState>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CalendarUiState>?) = size > 4
+    }
+    private val activeFetches = ConcurrentHashMap<String, ActiveFetch<Any>>()
+
+    private fun memKey(tab: CalendarTab, mode: CalendarMode, from: LocalDate, to: LocalDate, s: CalendarSettings): String =
+        "$tab|$mode|$from|$to|${s.hashCode()}"
+
     val state: StateFlow<CalendarUiState> =
         combine(loaded, calendar.watched, startedTitles, showRejected, onlyFollowed) { s, watched, started, rejected, followed ->
             s.withViewingStatus(watched, started).copy(showRejected = rejected, onlyFollowed = followed)
-    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CalendarUiState())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Lazily, CalendarUiState())
 
     val isConfigured: Boolean get() = calendar.isConfigured
 
@@ -258,9 +278,24 @@ class CalendarViewModel @Inject constructor(
         if (!calendar.isConfigured) {
             return kotlinx.coroutines.flow.flowOf(base.copy(loading = false, error = CatalogError.NotConfigured))
         }
-        // „Reîncarcă” cere din nou; altfel rezultatul păstrat (de la ultima vizită sau pregătit de Acasă) apare pe loc.
+        // „Reîncarcă” cere din nou; altfel rezultatul păstrat în memorie sau pe disc apare pe loc, fără reîncărcare.
         val force = q.refresh != handledRefresh
         handledRefresh = q.refresh
+        val periodKey = memKey(q.tab, q.mode, from, to, q.settings)
+        if (force) {
+            synchronized(memLock) { memCache.clear() }
+        } else {
+            val cachedMem = synchronized(memLock) { memCache[periodKey] }
+            if (cachedMem != null && cachedMem.passed != null && !cachedMem.loading && cachedMem.error == null) {
+                return kotlinx.coroutines.flow.flowOf(cachedMem)
+            }
+        }
+        fun cacheIfComplete(s: CalendarUiState): CalendarUiState {
+            if (s.passed != null && !s.loading && s.error == null) {
+                synchronized(memLock) { memCache[periodKey] = s }
+            }
+            return s
+        }
         fun episodesState(r: CalendarResult) = base.copy(
             loading = false,
             passed = r.entries.map { it.toItem(false) },
@@ -273,37 +308,69 @@ class CalendarViewModel @Inject constructor(
             rejected = r.rejected.map { it.toItem(false) },
             summary = CalendarSummary(r.entries.size, r.rejected.size, r.hiddenByCategory, r.hiddenByUser, r.notOnMyApps, r.usedImdb),
         )
-        fun <T> source(
+        @Suppress("UNCHECKED_CAST")
+        fun <T : Any> sharedFetch(fetchKey: String, block: suspend (MutableStateFlow<T?>) -> T): ActiveFetch<T> {
+            val existing = if (!force) activeFetches[fetchKey]?.takeIf { it.result.isActive } else null
+            if (existing != null) return existing as ActiveFetch<T>
+            val progress = MutableStateFlow<T?>(null)
+            lateinit var entry: ActiveFetch<Any>
+            val job = viewModelScope.async(Dispatchers.IO) {
+                try {
+                    block(progress)
+                } finally {
+                    activeFetches.remove(fetchKey, entry)
+                }
+            }
+            entry = ActiveFetch(progress as MutableStateFlow<Any?>, job)
+            activeFetches[fetchKey] = entry
+            return entry as ActiveFetch<T>
+        }
+        fun <T : Any> source(
+            fetchKey: String,
             stored: suspend () -> CachedCalendar<T>,
             map: (T) -> CalendarUiState,
             fetch: suspend (suspend (T) -> Unit) -> T,
-        ): Flow<CalendarUiState> = flow {
+        ): Flow<CalendarUiState> = channelFlow {
             val cache = stored()
             var previous = cache.value?.let(map)
             if (cache.fresh && !force && previous != null) {
-                emit(previous)
-                return@flow
+                send(cacheIfComplete(previous))
+                return@channelFlow
             }
-            emit((previous ?: base).copy(loading = true))
-            try {
-                emit(map(fetch { partial ->
+            send((previous ?: base).copy(loading = true))
+            val active = sharedFetch(fetchKey) { sink ->
+                fetch { partial -> sink.value = partial }
+            }
+            val progressJob = launch {
+                active.progress.filterNotNull().collect { partial ->
                     val display = map(partial)
                     previous = display
-                    if (display.passed.orEmpty().isNotEmpty()) emit(display.copy(loading = true))
-                }))
+                    if (display.passed.orEmpty().isNotEmpty()) send(display.copy(loading = true))
+                }
+            }
+            try {
+                val loaded = active.result.await()
+                progressJob.cancel()
+                send(cacheIfComplete(map(loaded)))
             } catch (e: CancellationException) {
+                progressJob.cancel()
                 throw e
             } catch (e: Exception) {
-                emit((previous ?: base).copy(loading = false, error = e.toCatalogError()))
+                progressJob.cancel()
+                send((previous ?: base).copy(loading = false, error = e.toCatalogError()))
             }
         }
 
+        val epFetchKey = "ep|$from|$to|${q.settings.hashCode()}"
+        val mvFetchKey = "mv|$from|$to|${q.settings.hashCode()}"
         val episodes = source(
+            fetchKey = epFetchKey,
             stored = { calendar.storedEpisodes(from, to, q.settings) },
             map = ::episodesState,
             fetch = { update -> calendar.episodes(from, to, q.settings, force, update) },
         )
         val movies = source(
+            fetchKey = mvFetchKey,
             stored = { calendar.storedMovies(from, to, q.settings) },
             map = ::moviesState,
             fetch = { update -> calendar.movies(from, to, q.settings, force, update) },
@@ -311,7 +378,7 @@ class CalendarViewModel @Inject constructor(
         return when (q.tab) {
             CalendarTab.SHOWS -> episodes
             CalendarTab.MOVIES -> movies
-            CalendarTab.ALL -> combine(episodes, movies) { a, b -> mergeCalendarStates(base, a, b) }
+            CalendarTab.ALL -> combine(episodes, movies) { a, b -> cacheIfComplete(mergeCalendarStates(base, a, b)) }
         }
     }
 

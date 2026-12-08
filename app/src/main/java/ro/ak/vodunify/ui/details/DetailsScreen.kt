@@ -257,6 +257,7 @@ private fun Overview(
         }
     }
     if (spec.isTv) {
+        val animate by ro.ak.vodunify.core.prefs.UiPrefs.rowAnimation.collectAsStateWithLifecycle()
         LaunchedEffect(focusedSection, hasCast, hasCrew, hasRecs, hasStudios) {
             val target = when (focusedSection) {
                 "top" -> 0
@@ -267,7 +268,7 @@ private fun Overview(
                 else -> null
             } ?: return@LaunchedEffect
             if (listState.firstVisibleItemIndex != target || listState.firstVisibleItemScrollOffset != 0) {
-                listState.animateScrollToItem(target)
+                if (animate) listState.animateScrollToItem(target) else listState.scrollToItem(target)
             }
         }
     }

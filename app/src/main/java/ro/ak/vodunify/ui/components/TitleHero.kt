@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 private val TV_ROW_TITLE = 40.dp
-private val TV_CARD_PADDING = 20.dp
+private val TV_CARD_PADDING = 24.dp
 private val TV_ROW_GAP = 18.dp
 
 /** Același loc pentru carduri landscape și portrait. Spațiul liber de sub ele revine zonei hero. */

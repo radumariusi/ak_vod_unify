@@ -20,6 +20,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,8 +50,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import ro.ak.vodunify.ui.theme.FocusBorder
 
-/** Mărirea cardurilor la focus: destul cât să se vadă, fără să iasă din spațiul dintre carduri (ca în AK VOD Hub). */
-const val CARD_FOCUS_SCALE = 1.05f
+/** Mărirea cardurilor la focus: vizibilă pe TV, în spațiul dedicat dintre carduri. */
+const val CARD_FOCUS_SCALE = 1.10f
 
 /** Grosimea conturului de focus: vizibil de la 3 m pe orice poster sau fundal. */
 val FocusBorderWidth = 3.dp
@@ -116,7 +117,7 @@ fun FocusCard(
             val isFocused = state.isFocused
             if (focusedState.value != isFocused) {
                 focusedState.value = isFocused
-                scaleState.update(isFocused, focusScale, scope)
+                scaleState.update(isFocused, focusScale, scope, instant = isTv)
             }
             if (isFocused) {
                 position?.let(restore::consume)
@@ -218,11 +219,24 @@ private fun FocusBorderBox(
 @Stable
 internal class FocusScaleState {
     val anim = Animatable(1f)
+    private val instantScale = mutableFloatStateOf(1f)
+    private var useInstant = false
     private var job: Job? = null
 
-    fun update(focused: Boolean, targetScale: Float, scope: CoroutineScope) {
+    val currentScale: Float
+        get() = if (useInstant) instantScale.floatValue else anim.value
+
+    fun update(focused: Boolean, targetScale: Float, scope: CoroutineScope, instant: Boolean = false) {
         if (targetScale == 1f) return
         val target = if (focused) targetScale else 1f
+        if (instant) {
+            job?.cancel()
+            job = null
+            useInstant = true
+            if (instantScale.floatValue != target) instantScale.floatValue = target
+            return
+        }
+        useInstant = false
         if (anim.targetValue == target && (job?.isActive == true || anim.value == target)) return
         job?.cancel()
         job = scope.launch {
@@ -235,7 +249,7 @@ internal class FocusScaleState {
 internal fun Modifier.focusCardLayer(state: FocusScaleState, focusScale: Float, shape: Shape): Modifier =
     graphicsLayer {
         if (focusScale != 1f) {
-            val s = state.anim.value
+            val s = state.currentScale
             scaleX = s
             scaleY = s
         }
@@ -249,7 +263,7 @@ internal fun Modifier.focusScaleTransform(state: FocusScaleState, focusScale: Fl
         this
     } else {
         graphicsLayer {
-            val s = state.anim.value
+            val s = state.currentScale
             scaleX = s
             scaleY = s
         }
