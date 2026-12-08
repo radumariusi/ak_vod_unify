@@ -71,15 +71,54 @@ import ro.ak.vodunify.core.catalog.PersonSummary
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
 import java.util.Locale
 
+internal data class TvGridColumns(val cols: Int, val horizontalGap: Dp)
+
+/** Împarte lățimea disponibilă în coloane de exact [itemWidth] pe TV, fără tăieri și fără spațiu gol în dreapta. */
+internal fun tvGridColumns(availableWidth: Dp, itemWidth: Dp, minGap: Dp = 14.dp): TvGridColumns {
+    val cols = ((availableWidth + minGap) / (itemWidth + minGap)).toInt().coerceAtLeast(1)
+    val horizontalGap = if (cols > 1) ((availableWidth - itemWidth * cols) / (cols - 1)).coerceAtLeast(minGap) else 0.dp
+    return TvGridColumns(cols, horizontalGap)
+}
+
 @Composable
-fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onBackground,
-        modifier = modifier.padding(horizontal = layoutSpec().screenPadding, vertical = 6.dp),
-    )
+fun SectionTitle(text: String, modifier: Modifier = Modifier, compact: Boolean = false) {
+    val spec = layoutSpec()
+    val inHomeRow = LocalHomeRows.current != null
+    when {
+        spec.isTv && inHomeRow -> Box(
+            modifier.fillMaxWidth().height(40.dp).padding(horizontal = spec.screenPadding),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                text,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        compact -> Box(
+            modifier.fillMaxWidth().height(23.dp).padding(horizontal = spec.screenPadding),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                text,
+                style = MaterialTheme.typography.titleMedium.merge(LogoText),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        else -> Text(
+            text,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = modifier.padding(horizontal = spec.screenPadding, vertical = 6.dp),
+        )
+    }
 }
 
 /** Imagine de rețea cu fundal neutru și text de rezervă când lipsește imaginea. */
@@ -288,11 +327,17 @@ fun TitleRow(
     hasMore: Boolean = false,
     loadingMore: Boolean = false,
     onLoadMore: (() -> Unit)? = null,
+    compactTitle: Boolean = false,
 ) {
     if (items.isEmpty()) return
     val spec = layoutSpec()
+    val vPadding = if (compactTitle) {
+        PaddingValues(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding, bottom = 11.dp)
+    } else {
+        PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp)
+    }
     Column(modifier.peekRow()) {
-        SectionTitle(title)
+        SectionTitle(title, compact = compactTitle)
         DefaultScroll {
             val state = rememberRestoringRowState(title, items) { it.mediaKey }
             if (onLoadMore != null) {
@@ -302,7 +347,7 @@ fun TitleRow(
             TrackScrollState({ state.isScrollInProgress }) {
                 LazyRow(
                     state = state,
-                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
+                    contentPadding = vPadding,
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
                     items(items, key = { it.mediaKey }, contentType = { "poster" }) { PosterCard(it, rowKey = title, badge = badge) }
@@ -319,19 +364,28 @@ fun TitleRow(
     }
 }
 
-/** Actor / membru al echipei, ca în AK VOD Hub: fotografie dreptunghiulară, numele și rolul dedesubt. */
+/** Actor / membru al echipei, ca în AK VOD Hub: fotografie cât un poster (112×168 dp pe TV), numele și rolul dedesubt. */
 @Composable
 fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: Boolean = false, rowKey: String = "person") {
     val actions = LocalCatalogActions.current
-    val tv = layoutSpec().isTv
-    val w = if (tv) 90.dp else 84.dp
+    val spec = layoutSpec()
+    val w = if (spec.isTv) spec.posterWidth else 84.dp
+    val h = if (spec.isTv) spec.posterHeight else 84.dp * 1.5f
+    val nameStyle = remember(spec.isTv) {
+        if (spec.isTv) LogoText.copy(fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold)
+        else TextStyle.Default
+    }
+    val roleStyle = remember(spec.isTv) {
+        if (spec.isTv) LogoText.copy(fontSize = 11.sp, lineHeight = 13.sp)
+        else TextStyle.Default
+    }
     Column(
-        modifier = if (fillCell) modifier.fillMaxWidth() else modifier.wrapContentSize().width(w + 16.dp),
+        modifier = if (fillCell) modifier.fillMaxWidth() else modifier.wrapContentSize().width(w),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         FocusCard(
             onClick = { actions.openPerson(person.id) },
-            modifier = if (fillCell) Modifier.fillMaxWidth().aspectRatio(2f / 3) else Modifier.size(w, w * 1.5f),
+            modifier = if (fillCell) Modifier.fillMaxWidth().aspectRatio(2f / 3) else Modifier.size(w, h),
             shape = CardCornerShape,
             restoreKey = "$rowKey|${person.id}|${person.role}",
         ) {
@@ -347,14 +401,14 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
                     null,
                     Modifier.fillMaxSize(),
                     fallbackText = initials(person.name),
-                    targetSize = w to (w * 1.5f),
+                    targetSize = w to h,
                 )
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(if (spec.isTv) 9.dp else 4.dp))
         Text(
             person.name,
-            style = MaterialTheme.typography.labelLarge,
+            style = if (spec.isTv) nameStyle else MaterialTheme.typography.labelLarge,
             maxLines = 1,
             textAlign = TextAlign.Center,
             overflow = TextOverflow.Ellipsis,
@@ -362,7 +416,7 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
         )
         Text(
             person.role.orEmpty(),
-            style = MaterialTheme.typography.labelSmall,
+            style = if (spec.isTv) roleStyle else MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             textAlign = TextAlign.Center,
@@ -375,19 +429,26 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
 private fun initials(name: String) = name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }
 
 @Composable
-fun PersonRow(title: String, people: List<PersonSummary>, rowKey: String = "person") {
+fun PersonRow(
+    title: String,
+    people: List<PersonSummary>,
+    rowKey: String = "person",
+    compactTitle: Boolean = layoutSpec().isTv,
+) {
     if (people.isEmpty()) return
     val spec = layoutSpec()
-    val w = if (spec.isTv) 90.dp else 84.dp
+    val w = if (spec.isTv) spec.posterWidth else 84.dp
+    val h = if (spec.isTv) spec.posterHeight else 84.dp * 1.5f
     val state = rememberLazyListState()
-    PrefetchRowImages(state, people.size, w, w * 1.5f) { people.getOrNull(it)?.profileUrl }
+    PrefetchRowImages(state, people.size, w, h) { people.getOrNull(it)?.profileUrl }
     Column {
-        SectionTitle(title)
+        SectionTitle(title, compact = compactTitle)
         DefaultScroll {
             TrackScrollState({ state.isScrollInProgress }) {
                 LazyRow(
                     state = state,
-                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
+                    contentPadding = if (spec.isTv) PaddingValues(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding, bottom = 2.dp)
+                        else PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
                     itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }, contentType = { _, _ -> "person" }) { _, person ->

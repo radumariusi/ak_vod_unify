@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
@@ -315,6 +316,7 @@ private fun HomeContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(listHeight)
+                                    .clipToBounds()
                                     .onPreviewKeyEvent { event ->
                                         if (rows.move(event, keys, animate)) {
                                             userMoved = true

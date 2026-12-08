@@ -2,10 +2,16 @@ package ro.ak.vodunify.ui.calendar
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.draw.clipToBounds
+import ro.ak.vodunify.ui.components.layoutSpec
+import ro.ak.vodunify.ui.components.tvHomeRowHeight
+import java.time.LocalDate
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -83,16 +89,37 @@ fun CalendarItemMenu(item: CalendarItem, actions: CalendarItemActions, onDismiss
     )
 }
 
-/** Azi și Zi: posterele pot fi parcurse orizontal, în același rând. */
+/** Azi și Zi: același format de rând ca la Săptămână (titlu + un rând de postere, fără tăiere). */
 @Composable
 internal fun DayView(
     items: List<CalendarItem>,
+    day: LocalDate,
+    noun: String,
     rowState: LazyListState,
     actions: CalendarItemActions,
     onFocus: (CalendarItem) -> Unit,
 ) {
+    val spec = layoutSpec()
     var menu by remember { mutableStateOf<CalendarItem?>(null) }
-    CalendarPosterRow(items, "calendar-poster", actions, onFocus, onLongClick = { menu = it }, state = rowState)
+    if (spec.isTv) {
+        Column(Modifier.fillMaxWidth().height(tvHomeRowHeight(spec)).clipToBounds()) {
+            val count = items.sumOf { it.episodeMembers.size.coerceAtLeast(1) }
+            Box(
+                Modifier.fillMaxWidth().height(40.dp).padding(horizontal = spec.screenPadding),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    dayLabel(day) + if (items.isEmpty()) " · nimic" else " · $count $noun",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            CalendarPosterRow(items, "calendar-poster", actions, onFocus, onLongClick = { menu = it }, state = rowState)
+        }
+    } else {
+        CalendarPosterRow(items, "calendar-poster", actions, onFocus, onLongClick = { menu = it }, state = rowState)
+    }
     menu?.let { item -> CalendarItemMenu(item, actions) { menu = null } }
 }
 
