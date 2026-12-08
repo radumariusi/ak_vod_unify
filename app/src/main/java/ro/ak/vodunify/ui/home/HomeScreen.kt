@@ -50,6 +50,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.size.Precision
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -140,13 +145,15 @@ private fun HomeContent(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    val allRows = personalRows + catalog.rows.map { row ->
-        val page = paging[row.id]
-        HomeRow(row.id, row.items.isNotEmpty() || row.serviceFallback != null) {
-            CatalogHomeRow(row, page, viewModel::openService) { viewModel.loadMoreRow(row.id) }
-        }
-    } + listOfNotNull(statusRow)
-    val keys = allRows.map { row -> row.key.takeIf { row.focusable } }
+    val currentPaging by rememberUpdatedState(paging)
+    val allRows = remember(personalRows, catalog.rows, statusRow, viewModel) {
+        personalRows + catalog.rows.map { row ->
+            HomeRow(row.id, row.items.isNotEmpty() || row.serviceFallback != null) {
+                CatalogHomeRow(row, currentPaging[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
+            }
+        } + listOfNotNull(statusRow)
+    }
+    val keys = remember(allRows) { allRows.map { row -> row.key.takeIf { row.focusable } } }
     val firstFocusableIndex = keys.indexOfFirst { it != null }.takeIf { it >= 0 }
     val firstFocusableKey = firstFocusableIndex?.let { keys[it] }
     val hasRows = firstFocusableIndex != null
@@ -254,10 +261,14 @@ private fun HomeContent(
                                 // Și ultimul rând poate urca sus.
                                 contentPadding = PaddingValues(bottom = slot),
                             ) {
-                                itemsIndexed(allRows, key = { _, row -> row.key }) { index, row ->
+                                itemsIndexed(
+                                    allRows,
+                                    key = { _, row -> row.key },
+                                    contentType = { _, row -> homeRowContentType(row) },
+                                ) { index, row ->
                                     if (row.focusable) HomeRowFocus(row.key, index, row.content) else row.content()
                                 }
-                                item(key = "attribution") { HomeAttribution(catalog) }
+                                item(key = "attribution", contentType = "attribution") { HomeAttribution(catalog) }
                             }
                         }
                     }
@@ -273,17 +284,24 @@ private fun HomeContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (catalog.hero.isNotEmpty()) {
-                    item(key = "hero") { Hero(catalog.hero, viewModel, spec.heroHeight, Modifier.fillMaxWidth().height(spec.heroHeight)) }
+                    item(key = "hero", contentType = "hero") { Hero(catalog.hero, viewModel, spec.heroHeight, Modifier.fillMaxWidth().height(spec.heroHeight)) }
                 }
-                items(personalRows, key = { it.key }) { it.content() }
-                items(catalog.rows, key = { it.id }) { row ->
-                    CatalogHomeRow(row, paging[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
+                items(personalRows, key = { it.key }, contentType = { homeRowContentType(it) }) { it.content() }
+                items(catalog.rows, key = { it.id }, contentType = { "catalog_row" }) { row ->
+                    CatalogHomeRow(row, currentPaging[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
                 }
-                statusRow?.let { item(key = it.key) { it.content() } }
-                item(key = "attribution") { HomeAttribution(catalog) }
+                statusRow?.let { item(key = it.key, contentType = "status") { it.content() } }
+                item(key = "attribution", contentType = "attribution") { HomeAttribution(catalog) }
             }
         }
     }
+}
+
+private fun homeRowContentType(row: HomeRow): String = when {
+    row.key == "p_continue_movies" || row.key == "p_continue_shows" -> "wide_row"
+    row.key.startsWith("p_") -> "personal_row"
+    row.key.startsWith("home-") || row.key == "personal" || row.key == "p_empty" -> "status"
+    else -> "catalog_row"
 }
 
 @Composable
@@ -358,25 +376,41 @@ private fun Hero(
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
     val backdrop = LocalBackdrop.current
+    val context = LocalContext.current
     var index by rememberSaveable { mutableIntStateOf(0) }
     val promoted = items.getOrNull(index.coerceIn(0, (items.size - 1).coerceAtLeast(0)))?.let { FocusedTitle.of(it) }
     var settledFocus by remember { mutableStateOf(backdrop?.focused) }
-    val rawFocus = backdrop?.focused
-    LaunchedEffect(rawFocus) {
-        if (settledFocus != null && rawFocus != null && settledFocus != rawFocus) delay(85)
-        settledFocus = rawFocus
+    var hasFocus by remember { mutableStateOf(backdrop?.focused != null) }
+    val targetW = if (spec.isTv) 1280 else 960
+    val targetH = if (spec.isTv) 720 else 540
+    // Preîncărcăm fundalul înainte de debounce și evităm citirea directă a focusului în compoziție.
+    LaunchedEffect(backdrop, targetW, targetH) {
+        snapshotFlow { backdrop?.focused }.collectLatest { raw ->
+            hasFocus = raw != null
+            raw?.backdropUrl?.let { url ->
+                context.imageLoader.enqueue(
+                    ImageRequest.Builder(context)
+                        .data(url)
+                        .size(targetW, targetH)
+                        .precision(Precision.INEXACT)
+                        .build(),
+                )
+            }
+            if (settledFocus != null && raw != null && settledFocus != raw) delay(85)
+            settledFocus = raw
+        }
     }
     val shown = settledFocus ?: promoted ?: return
 
     // Rotește titlurile promovate cât timp nu ai ales încă nimic cu focusul.
-    LaunchedEffect(items.size, backdrop?.focused == null) {
-        while (items.size > 1 && backdrop?.focused == null) {
+    LaunchedEffect(items.size, !hasFocus) {
+        while (items.size > 1 && !hasFocus) {
             delay(12_000)
             index = (index + 1) % items.size
         }
     }
-    LaunchedEffect(promoted?.id) {
-        if (backdrop != null && backdrop.focused == null) backdrop.url = promoted?.backdropUrl
+    LaunchedEffect(promoted?.id, !hasFocus) {
+        if (backdrop != null && !hasFocus) backdrop.url = promoted?.backdropUrl
     }
     // Sigla: pe loc dacă e deja în cache; altfel se cere după
     // un focus scurt stabil (nu la fiecare poster peste care treci). Numele apare doar dacă titlul n-are siglă.
@@ -422,7 +456,7 @@ private fun Hero(
                 )
             }
             // Fără butoane: OK pe orice poster deschide fișa. Punctele arată titlurile promovate, pe rând.
-            if (items.size > 1 && backdrop?.focused == null) {
+            if (items.size > 1 && !hasFocus) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     items.indices.forEach { i ->
                         Box(

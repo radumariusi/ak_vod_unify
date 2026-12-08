@@ -20,6 +20,8 @@ object AppDiagLog {
 
     private val lock = Any()
     private var lines: ArrayDeque<String>? = null
+    private val pendingBeforeLoad = ArrayList<String>()
+    private var loadQueued = false
     private var appContext: Context? = null
     private val fmt = SimpleDateFormat("dd.MM HH:mm:ss", Locale.ROOT)
 
@@ -30,7 +32,8 @@ object AppDiagLog {
     fun init(context: Context) {
         synchronized(lock) {
             if (appContext == null) appContext = context.applicationContext
-            if (lines == null) {
+            if (lines == null && !loadQueued) {
+                loadQueued = true
                 ioHandler.post { synchronized(lock) { ensureLoaded() } }
             }
         }
@@ -48,12 +51,25 @@ object AppDiagLog {
 
     fun add(message: String) {
         val stamp = synchronized(fmt) { fmt.format(Date()) }
+        val formatted = message.lines().filter { it.isNotBlank() }.mapIndexed { i, l ->
+            if (i == 0) "$stamp  $l" else "                $l"
+        }
+        if (formatted.isEmpty()) return
         synchronized(lock) {
-            val buf = ensureLoaded()
-            message.lines().filter { it.isNotBlank() }.forEachIndexed { i, l ->
-                buf.addLast(if (i == 0) "$stamp  $l" else "                $l")
+            val buf = lines
+            if (buf != null) {
+                formatted.forEach { buf.addLast(it) }
+                while (buf.size > MAX_LINES) buf.removeFirst()
+            } else {
+                pendingBeforeLoad.addAll(formatted)
+                if (pendingBeforeLoad.size > MAX_LINES) {
+                    pendingBeforeLoad.subList(0, pendingBeforeLoad.size - MAX_LINES).clear()
+                }
+                if (appContext != null && !loadQueued) {
+                    loadQueued = true
+                    ioHandler.post { synchronized(lock) { ensureLoaded() } }
+                }
             }
-            while (buf.size > MAX_LINES) buf.removeFirst()
             scheduleSave()
         }
     }
@@ -62,6 +78,7 @@ object AppDiagLog {
 
     fun clear() {
         synchronized(lock) {
+            pendingBeforeLoad.clear()
             ensureLoaded().clear()
             ioHandler.removeCallbacks(saveTask)
             ioHandler.post { flushNow() }
@@ -77,6 +94,11 @@ object AppDiagLog {
                 for (i in 0 until arr.length()) buf.addLast(arr.getString(i))
             }
         }
+        if (pendingBeforeLoad.isNotEmpty()) {
+            pendingBeforeLoad.forEach { buf.addLast(it) }
+            pendingBeforeLoad.clear()
+        }
+        while (buf.size > MAX_LINES) buf.removeFirst()
         lines = buf
         return buf
     }

@@ -24,6 +24,7 @@ class ScreenReaderService : AccessibilityService() {
     private var lastSnapshotAt = 0L
     private var nodeCount = 0
     private val classes = HashMap<String, Int>()
+    private val appLabelCache = HashMap<String, String>()
 
     /**
      * Playerele fără sesiune media (Nuvio, DebridStream) nu ne anunță pauza: dacă bara cu timpul
@@ -31,6 +32,14 @@ class ScreenReaderService : AccessibilityService() {
      */
     private val pollRunnable = object : Runnable {
         override fun run() {
+            // Nu citim ferestrele și nu sondăm ecranul cât ecranul este oprit (standby).
+            val interactive = runCatching {
+                getSystemService(android.os.PowerManager::class.java)?.isInteractive != false
+            }.getOrDefault(true)
+            if (!interactive) {
+                handler.postDelayed(this, IDLE_POLL_MS)
+                return
+            }
             // Aplicația din față, după ferestre (lansatorul e ignorat la evenimente, deci nu ne-am baza pe ele).
             val front = frontApp()
             if (ScreenState.screenOnlyPackages.isNotEmpty()) front?.let { ScreenState.foregroundPackage = it }
@@ -259,7 +268,12 @@ class ScreenReaderService : AccessibilityService() {
             .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             .sortedBy { if (it.isFocused) 0 else if (it.isActive) 1 else 2 }
             .firstNotNullOfOrNull { window ->
-                window.root?.packageName?.toString()?.takeUnless { it == packageName }
+                val root = window.root ?: return@firstNotNullOfOrNull null
+                try {
+                    root.packageName?.toString()?.takeUnless { it == packageName }
+                } finally {
+                    recycleLegacy(root)
+                }
             }
     }.getOrNull()
 
@@ -342,6 +356,7 @@ class ScreenReaderService : AccessibilityService() {
         ScreenState.onSnapshotRequest = null
         ScreenState.onReaderArm = null
         handler.removeCallbacksAndMessages(null)
+        appLabelCache.clear()
         DiagLog.add("Citirea ecranului (accesibilitate) s-a oprit")
         super.onDestroy()
     }
@@ -431,9 +446,11 @@ class ScreenReaderService : AccessibilityService() {
         }
     }
 
-    private fun appLabel(pkg: String): String = runCatching {
-        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
-    }.getOrDefault(pkg)
+    private fun appLabel(pkg: String): String = appLabelCache.getOrPut(pkg) {
+        runCatching {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+        }.getOrDefault(pkg)
+    }
 
     private companion object {
         /**
@@ -471,6 +488,7 @@ class ScreenReaderService : AccessibilityService() {
 
         const val SETTLE_MS = 800L
         const val POLL_MS = 5_000L
+        const val IDLE_POLL_MS = 15_000L
         const val MIN_GAP_MS = 2_500L
         const val MAX_DEPTH = 36
         const val MAX_ITEMS = 120

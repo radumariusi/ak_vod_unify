@@ -21,6 +21,9 @@ import ro.ak.vodunify.ui.components.ServiceLogoLookup
 import ro.ak.vodunify.ui.components.TitleLookup
 import ro.ak.vodunify.ui.components.KeyLookup
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
@@ -54,6 +57,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -163,9 +167,12 @@ fun AppNavigation() {
     val backdrop = remember { BackdropState() }
     val restore = remember { FocusRestore() }
     val topFocus = remember { TopDestination.entries.associateWith { FocusRequester() } }
-    val focusActiveTab: () -> Unit = {
-        val active = TopDestination.entries.firstOrNull { it.route == current }
-        runCatching { topFocus[active]?.requestFocus() }
+    val currentRoute by rememberUpdatedState(current)
+    val focusActiveTab: () -> Unit = remember(topFocus) {
+        {
+            val active = TopDestination.entries.firstOrNull { it.route == currentRoute }
+            runCatching { topFocus[active]?.requestFocus() }
+        }
     }
     var exitPrompt by remember { mutableStateOf(false) }
     val onHome = current == TopDestination.HOME.route
@@ -234,14 +241,25 @@ fun AppNavigation() {
             // Fundalul panoramic al titlului focalizat e citit separat, fără a recompune bara de sus / NavHost.
             ScreenBackdrop(onHome, onCalendar, onDetails, backdrop, calendarBackdropState, detailsBackdropState, Modifier.matchParentSize())
             Column(Modifier.fillMaxSize()) {
+                val onTopBarBack: () -> Unit = remember(nav) { { nav.popBackStack() } }
+                val onTopBarSelect: (TopDestination) -> Unit = remember(nav) { { nav.navigateTop(it) } }
                 TopBar(
                     current = current,
                     tabs = topFocus,
                     showBack = !isTopLevel,
-                    onBack = { nav.popBackStack() },
-                    onSelect = { nav.navigateTop(it) },
+                    onBack = onTopBarBack,
+                    onSelect = onTopBarSelect,
                 )
-                NavHost(nav, startDestination = TopDestination.HOME.route, modifier = Modifier.fillMaxSize()) {
+                val navAnimMs = if (layoutSpec().isTv) 100 else 160
+                NavHost(
+                    nav,
+                    startDestination = TopDestination.HOME.route,
+                    modifier = Modifier.fillMaxSize(),
+                    enterTransition = { fadeIn(tween(navAnimMs)) },
+                    exitTransition = { fadeOut(tween(navAnimMs)) },
+                    popEnterTransition = { fadeIn(tween(navAnimMs)) },
+                    popExitTransition = { fadeOut(tween(navAnimMs)) },
+                ) {
                     composable(TopDestination.HOME.route) {
                         HomeScreen(
                             splashVisible = splashVisible,
@@ -300,7 +318,7 @@ private fun TopBar(
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent)))
+            .background(TopBarScrim)
             .padding(horizontal = if (spec.isCompact) 8.dp else 24.dp, vertical = if (spec.isTv) 10.dp else 6.dp)
             .focusProperties { enter = { tabs[active ?: TopDestination.HOME] ?: FocusRequester.Default } }
             .focusGroup(),
@@ -450,6 +468,8 @@ private fun NavHostController.navigateTop(dest: TopDestination) {
         restoreState = true
     }
 }
+
+private val TopBarScrim = Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent))
 
 private const val MIN_SPLASH_MS = 1_600L
 private const val MAX_SPLASH_MS = 3_500L

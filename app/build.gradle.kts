@@ -98,6 +98,10 @@ ksp {
     arg("room.generateKotlin", "true")
 }
 
+composeCompiler {
+    stabilityConfigurationFile.set(layout.projectDirectory.file("compose-stability.conf"))
+}
+
 dependencies {
     implementation(project(":importer"))
     implementation(libs.androidx.core.ktx)

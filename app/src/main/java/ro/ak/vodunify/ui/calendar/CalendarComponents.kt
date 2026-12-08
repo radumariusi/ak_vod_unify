@@ -10,6 +10,7 @@ import ro.ak.vodunify.ui.components.PosterRatingChips
 import ro.ak.vodunify.ui.components.ViewingStatusBadge
 import ro.ak.vodunify.ui.components.FocusBorderWidth
 import ro.ak.vodunify.ui.components.NetworkImage
+import ro.ak.vodunify.ui.components.PrefetchRowImages
 import ro.ak.vodunify.ui.components.restoreCardFocus
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.theme.FocusBorder
@@ -103,6 +104,7 @@ import java.time.Instant
 import java.time.temporal.TemporalAdjusters
 
 private val confirmKeys = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)
+private val PressableCardShape = RoundedCornerShape(10.dp)
 
 /**
  * Card cu apăsare și apăsare lungă, atât pe telefon (tap / ținut apăsat) cât și pe TV
@@ -125,7 +127,7 @@ fun PressableCard(
     val corner = 10.dp
     Surface(
         modifier = modifier
-            .focusScaleLayer(focusedState.value, focusScale)
+            .focusScaleLayer(focusedState, focusScale)
             .restoreCardFocus(restoreKey)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
@@ -155,7 +157,7 @@ fun PressableCard(
                 detectTapGestures(onTap = { click() }, onLongPress = { longClick() })
             }
             .focusable(interactionSource = interaction),
-        shape = RoundedCornerShape(corner),
+        shape = PressableCardShape,
         color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
         Box(
@@ -190,8 +192,15 @@ internal val LocalCalendarNow = compositionLocalOf { Instant.now() }
  */
 @Composable
 internal fun Poster(item: CalendarItem, modifier: Modifier) {
+    val spec = layoutSpec()
     Box(modifier) {
-        NetworkImage(item.posterUrl, item.title, Modifier.fillMaxSize(), fallbackText = item.title)
+        NetworkImage(
+            item.posterUrl,
+            item.title,
+            Modifier.fillMaxSize(),
+            fallbackText = item.title,
+            targetSize = spec.posterWidth to spec.posterHeight,
+        )
         CalendarPosterHeader(item, Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(4.dp))
         // Jos, ca pe toate posterele: sigla (aplicația ta sau cinema RO / SUA) lângă episod sau tip.
         PosterBottomRow(Modifier.align(Alignment.BottomStart).padding(4.dp), label = item.posterLabel) {
@@ -273,6 +282,7 @@ internal fun CalendarPosterRow(
     state: LazyListState = rememberRestoringRowState(rowKey, entries) { it.key },
 ) {
     val spec = layoutSpec()
+    PrefetchRowImages(state, entries.size, spec.posterWidth, spec.posterHeight) { entries[it].posterUrl }
     DefaultScroll {
         TrackScrollState({ state.isScrollInProgress }) {
             LazyRow(
@@ -281,7 +291,7 @@ internal fun CalendarPosterRow(
                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
             ) {
-                items(entries, key = { it.key }) { item ->
+                items(entries, key = { it.key }, contentType = { "calendar_poster" }) { item ->
                     CalendarPosterCard(item, "$rowKey|${item.key}", onFocus, actions.open, onLongClick)
                 }
             }
@@ -330,7 +340,11 @@ internal fun WeekList(
                 modifier = Modifier.fillMaxSize().clipToBounds()
                     .onPreviewKeyEvent { spec.isTv && rows.move(it, keys, animate) },
             ) {
-                itemsIndexed(shownDays, key = { _, day -> "calendar-week|$day" }) { index, day ->
+                itemsIndexed(
+                    shownDays,
+                    key = { _, day -> "calendar-week|$day" },
+                    contentType = { _, day -> if (day in byDay) "day_row" else "empty_day" },
+                ) { index, day ->
                     val entries = byDay[day].orEmpty()
                     val rowKey = "calendar-week|$day"
                     val content: @Composable () -> Unit = {

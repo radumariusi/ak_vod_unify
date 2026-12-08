@@ -55,6 +55,7 @@ import ro.ak.vodunify.ui.components.LocalBackdrop
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.components.NetworkImage
 import ro.ak.vodunify.ui.components.PlaceholderRow
+import ro.ak.vodunify.ui.components.PrefetchRowImages
 import ro.ak.vodunify.ui.components.SectionTitle
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
@@ -181,18 +182,23 @@ private fun WideRow(title: String, items: List<PersonalItem>) {
         SectionTitle(title)
         DefaultScroll {
             val state = rememberRestoringRowState(title, items) { it.key }
+            PrefetchRowImages(state, items.size, spec.cardWidth, spec.cardHeight) {
+                items.getOrNull(it)?.let { item -> item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl }
+            }
             TrackScrollState({ state.isScrollInProgress }) {
                 LazyRow(
                     state = state,
                     contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
-                    items(items, key = { it.key }) { WideCard(it, rowKey = title) }
+                    items(items, key = { it.key }, contentType = { "wide" }) { WideCard(it, rowKey = title) }
                 }
             }
         }
     }
 }
+
+private val WideCardScrim = Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0xCC000000))
 
 /**
  * Card 16:9 (ca „Continuă vizionarea” din AK VOD Hub): imaginea titlului, bara roșie de progres jos
@@ -223,7 +229,7 @@ private fun WideCard(item: PersonalItem, rowKey: String) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0xCC000000))),
+                    .background(WideCardScrim),
             )
             // Aplicația redării, episodul și procentul stau pe card.
             PosterRatings(item.kind, item.tmdbId, item.rating, Modifier.align(Alignment.TopStart).padding(6.dp))
@@ -268,13 +274,16 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
         SectionTitle(title)
         DefaultScroll {
             val state = rememberRestoringRowState(title, items) { it.key }
+            PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) {
+                items.getOrNull(it)?.posterUrl
+            }
             TrackScrollState({ state.isScrollInProgress }) {
                 LazyRow(
                     state = state,
                     contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
-                    items(items, key = { it.key }) { PersonalPoster(it, rowKey = title) }
+                    items(items, key = { it.key }, contentType = { "personal_poster" }) { PersonalPoster(it, rowKey = title) }
                 }
             }
         }

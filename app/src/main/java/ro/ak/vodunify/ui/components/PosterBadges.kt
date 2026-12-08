@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
@@ -39,6 +40,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -106,12 +108,14 @@ fun PosterLabel(text: String, modifier: Modifier = Modifier) {
 }
 
 /** O informație despre un titlu, cu ce se știe deja ([peek], fără așteptare) și aflarea ei ([load], în fundal). */
+@Stable
 class TitleLookup<T : Any>(
     val peek: (TitleKind, Long) -> T?,
     val load: suspend (TitleKind, Long) -> T?,
 )
 
 /** La fel, după o cheie (pachetul aplicației, id-ul serviciului). */
+@Stable
 class KeyLookup(
     val peek: (String) -> String?,
     val load: suspend (String) -> String?,
@@ -121,6 +125,7 @@ class KeyLookup(
  * Cum află un poster sigla pătrată a unui serviciu de streaming (Netflix „N”…): după pachetul aplicației sau
  * după id-ul serviciului ([ro.ak.vodunify.core.playback.StreamingService.id]). Dat de AppNavigation.
  */
+@Stable
 class ServiceLogoLookup(val byPackage: KeyLookup, val byService: KeyLookup)
 
 val LocalServiceLogos = staticCompositionLocalOf<ServiceLogoLookup?> { null }
@@ -268,6 +273,7 @@ fun ServiceLogoBadge(serviceId: String?, name: String, modifier: Modifier = Modi
     }
 }
 
+@Stable
 class PosterBadgeLookup(
     val peek: (PosterBadgeRequest) -> List<PosterBadge>?,
     val load: suspend (PosterBadgeRequest) -> List<PosterBadge>,
@@ -470,42 +476,48 @@ private fun CinemaBadge(region: String, scale: Float) {
             .semantics { contentDescription = if (us) "Cinema SUA" else "Cinema România" },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(width = 19.dp * scale, height = 13.dp * scale)) {
-            val w = size.width
-            val h = size.height
-            val barH = h * 0.28f
-            val top = barH + h * 0.08f
-            val bodyH = h - top
-            val r = CornerRadius(w * 0.07f)
-            // Bara de sus a claketei: albă, cu dungi oblice negre.
-            drawRoundRect(Color.White, Offset.Zero, Size(w, barH), r)
-            val stripe = w * 0.11f
-            for (i in 0..3) {
-                val x = w * (0.06f + i * 0.25f)
-                val p = Path().apply {
-                    moveTo(x, barH); lineTo(x + stripe, 0f); lineTo(x + stripe * 2, 0f); lineTo(x + stripe, barH); close()
-                }
-                drawPath(p, Color.Black)
-            }
-            // Corpul claketei = steagul țării.
-            val body = Path().apply { addRoundRect(RoundRect(0f, top, w, h, r)) }
-            clipPath(body) {
-                if (!us) {
-                    val third = w / 3f
-                    drawRect(Color(0xFF002B7F), Offset(0f, top), Size(third, bodyH))
-                    drawRect(Color(0xFFFCD116), Offset(third, top), Size(third, bodyH))
-                    drawRect(Color(0xFFCE1126), Offset(third * 2, top), Size(w - third * 2, bodyH))
-                } else {
-                    val band = bodyH / 7f
-                    drawRect(Color.White, Offset(0f, top), Size(w, bodyH))
-                    for (i in 0 until 7 step 2) drawRect(Color(0xFFB22234), Offset(0f, top + i * band), Size(w, band))
-                    drawRect(Color(0xFF3C3B6E), Offset(0f, top), Size(w * 0.45f, band * 4))
-                    for (row in 0..1) for (col in 0..2) {
-                        drawCircle(Color.White, radius = bodyH * 0.05f, center = Offset(w * (0.08f + col * 0.14f), top + band * (1f + row * 1.8f)))
+        Box(
+            Modifier
+                .size(width = 19.dp * scale, height = 13.dp * scale)
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val barH = h * 0.28f
+                    val top = barH + h * 0.08f
+                    val bodyH = h - top
+                    val r = CornerRadius(w * 0.07f)
+                    val stripe = w * 0.11f
+                    val stripes = List(4) { i ->
+                        val x = w * (0.06f + i * 0.25f)
+                        Path().apply {
+                            moveTo(x, barH); lineTo(x + stripe, 0f); lineTo(x + stripe * 2, 0f); lineTo(x + stripe, barH); close()
+                        }
                     }
-                }
-            }
-        }
+                    val body = Path().apply { addRoundRect(RoundRect(0f, top, w, h, r)) }
+                    onDrawBehind {
+                        // Bara de sus a claketei: albă, cu dungi oblice negre.
+                        drawRoundRect(Color.White, Offset.Zero, Size(w, barH), r)
+                        for (p in stripes) drawPath(p, Color.Black)
+                        // Corpul claketei = steagul țării.
+                        clipPath(body) {
+                            if (!us) {
+                                val third = w / 3f
+                                drawRect(Color(0xFF002B7F), Offset(0f, top), Size(third, bodyH))
+                                drawRect(Color(0xFFFCD116), Offset(third, top), Size(third, bodyH))
+                                drawRect(Color(0xFFCE1126), Offset(third * 2, top), Size(w - third * 2, bodyH))
+                            } else {
+                                val band = bodyH / 7f
+                                drawRect(Color.White, Offset(0f, top), Size(w, bodyH))
+                                for (i in 0 until 7 step 2) drawRect(Color(0xFFB22234), Offset(0f, top + i * band), Size(w, band))
+                                drawRect(Color(0xFF3C3B6E), Offset(0f, top), Size(w * 0.45f, band * 4))
+                                for (row in 0..1) for (col in 0..2) {
+                                    drawCircle(Color.White, radius = bodyH * 0.05f, center = Offset(w * (0.08f + col * 0.14f), top + band * (1f + row * 1.8f)))
+                                }
+                            }
+                        }
+                    }
+                },
+        )
     }
 }
 

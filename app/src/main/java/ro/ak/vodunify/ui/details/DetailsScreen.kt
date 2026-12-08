@@ -282,7 +282,7 @@ private fun Overview(
                 contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 8.dp else 12.dp),
             ) {
-                item(key = "top") {
+                item(key = "top", contentType = "top") {
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -328,21 +328,21 @@ private fun Overview(
                     }
                 }
                 if (hasCast) {
-                    item(key = "cast") {
+                    item(key = "cast", contentType = "cast") {
                         Box(Modifier.tvSectionFocus(spec.isTv, "cast", enterSection)) {
                             PersonRow("Distribuție", details.cast, rowKey = "cast")
                         }
                     }
                 }
                 if (hasCrew) {
-                    item(key = "crew") {
+                    item(key = "crew", contentType = "crew") {
                         Box(Modifier.tvSectionFocus(spec.isTv, "crew", enterSection)) {
                             PersonRow("Echipă", details.crew, rowKey = "crew")
                         }
                     }
                 }
                 if (hasRecs) {
-                    item(key = "recs") {
+                    item(key = "recs", contentType = "recs") {
                         Box(Modifier.tvSectionFocus(spec.isTv, "recs", enterSection)) {
                             TitleRow(
                                 "Recomandări",
@@ -355,13 +355,13 @@ private fun Overview(
                     }
                 }
                 if (hasStudios) {
-                    item(key = "studios") {
+                    item(key = "studios", contentType = "studios") {
                         Box(Modifier.tvSectionFocus(spec.isTv, "studios", enterSection)) {
                             StudioRow(details.studios)
                         }
                     }
                 }
-                item(key = "attribution") { AttributionNote() }
+                item(key = "attribution", contentType = "attribution") { AttributionNote() }
             }
         }
     }
@@ -410,11 +410,12 @@ private fun PrimaryActions(watch: WatchOptions?, focus: FocusRequester, onPlay: 
 @Composable
 private fun DetailsHero(details: TitleDetails, heroHeight: Dp) {
     val item = details.item
+    val meta = remember(details) { metaLine(details) }
     TitleHero(item.title, details.logoUrl, heroHeight, Modifier.heightIn(min = heroHeight)) { lines ->
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PosterRatings(item.kind, item.id, item.rating)
             Text(
-                metaLine(details),
+                meta,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -496,7 +497,7 @@ private fun ServiceBadge(logo: String?, label: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        NetworkImage(logo, null, Modifier.size(24.dp).clip(MaterialTheme.shapes.small), fallbackText = null)
+        NetworkImage(logo, null, Modifier.size(24.dp).clip(MaterialTheme.shapes.small), fallbackText = null, targetSize = 24.dp to 24.dp)
         Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }
@@ -529,12 +530,15 @@ private fun trackSummary(isMovie: Boolean, state: TitleTrackState?, progress: Sh
 /** Regia, scenariul, creatorii (ca „Informații” din AK VOD Hub), pe două coloane. */
 @Composable
 private fun InfoLines(details: TitleDetails, modifier: Modifier = Modifier) {
-    val lines = details.crew
-        .groupBy { it.role.orEmpty() }
-        .filterKeys { it.isNotBlank() }
-        .map { (role, people) -> role to people.take(3).joinToString(", ") { it.name } }
-        .toMutableList()
-    details.studios.takeIf { it.isNotEmpty() }?.let { s -> lines += "Studiouri" to s.take(3).joinToString(", ") { it.name } }
+    val lines = remember(details.crew, details.studios) {
+        val list = details.crew
+            .groupBy { it.role.orEmpty() }
+            .filterKeys { it.isNotBlank() }
+            .map { (role, people) -> role to people.take(3).joinToString(", ") { it.name } }
+            .toMutableList()
+        details.studios.takeIf { it.isNotEmpty() }?.let { s -> list += "Studiouri" to s.take(3).joinToString(", ") { it.name } }
+        list
+    }
     if (lines.isEmpty()) return
     Column(modifier.widthIn(max = 1000.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Informații", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -572,8 +576,19 @@ private fun EpisodesPane(
     val spec = layoutSpec()
     val seasons = details.seasons
     val current = seasons.firstOrNull { it.number == selected } ?: seasons.firstOrNull() ?: return
+    val watchedBySeason = remember(watched, seasons) {
+        val limits = seasons.associate { it.number to it.episodeCount }
+        val counts = HashMap<Int, Int>(seasons.size)
+        watched.forEach { ep ->
+            val limit = limits[ep.season]
+            if (limit != null && ep.episode <= limit) {
+                counts[ep.season] = (counts[ep.season] ?: 0) + 1
+            }
+        }
+        counts
+    }
     fun seasonLabel(s: SeasonSummary): String {
-        val seen = watched.count { it.season == s.number && it.episode <= s.episodeCount }
+        val seen = watchedBySeason[s.number] ?: 0
         return if (seen > 0) "${s.name} · $seen/${s.episodeCount}" else "${s.name} · ${s.episodeCount} ep."
     }
     if (spec.isCompact) {
@@ -608,7 +623,7 @@ private fun EpisodesPane(
                 state = rememberLazyListState(seasons.indexOf(current).coerceAtLeast(0)),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(seasons, key = { it.number }) { season ->
+                items(seasons, key = { it.number }, contentType = { "season" }) { season ->
                     SeasonRow(seasonLabel(season), active = season.number == current.number) { onSelectSeason(season.number) }
                 }
             }
@@ -714,7 +729,7 @@ private fun EpisodeList(
         contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items(list, key = { "ep_${it.season}_${it.number}" }) { ep ->
+        items(list, key = { "ep_${it.season}_${it.number}" }, contentType = { "episode" }) { ep ->
             val number = EpisodeNumber(ep.season, ep.number)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 EpisodeRow(
@@ -742,7 +757,14 @@ private fun EpisodeRow(episode: Episode, watched: Boolean, isNext: Boolean, modi
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.width(136.dp).aspectRatio(16f / 9).clip(MaterialTheme.shapes.small)) {
-                NetworkImage(episode.stillUrl, null, Modifier.fillMaxSize(), fallbackText = "E${episode.number}", contentScale = ContentScale.Crop)
+                NetworkImage(
+                    episode.stillUrl,
+                    null,
+                    Modifier.fillMaxSize(),
+                    fallbackText = "E${episode.number}",
+                    contentScale = ContentScale.Crop,
+                    targetSize = 136.dp to 77.dp,
+                )
                 if (watched) {
                     Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(c.primary))
                 }
@@ -779,6 +801,9 @@ private fun EpisodeRow(episode: Episode, watched: Boolean, isNext: Boolean, modi
 
 // ---------- Studiouri / rețele ----------
 
+private val StudioLogoBg = Color(0xFFE6E8EC)
+private val StudioLogoText = Color(0xFF151D2A)
+
 @Composable
 private fun StudioRow(studios: List<StudioRef>) {
     if (studios.isEmpty()) return
@@ -791,7 +816,7 @@ private fun StudioRow(studios: List<StudioRef>) {
                 contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
             ) {
-            items(studios, key = { "${it.kind}:${it.id}" }) { studio ->
+            items(studios, key = { "${it.kind}:${it.id}" }, contentType = { "studio" }) { studio ->
                 FocusCard(onClick = { actions.openStudio(studio.kind, studio.id) }, modifier = Modifier.width(160.dp)) {
                     Column(
                         Modifier.padding(10.dp),
@@ -802,7 +827,7 @@ private fun StudioRow(studios: List<StudioRef>) {
                             Modifier
                                 .fillMaxWidth()
                                 .height(44.dp)
-                                .background(Color(0xFFE6E8EC), MaterialTheme.shapes.extraSmall),
+                                .background(StudioLogoBg, MaterialTheme.shapes.extraSmall),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (studio.logoUrl != null) {
@@ -812,9 +837,10 @@ private fun StudioRow(studios: List<StudioRef>) {
                                     Modifier.fillMaxSize().padding(6.dp),
                                     contentScale = ContentScale.Fit,
                                     placeholderColor = Color.Transparent,
+                                    targetSize = 148.dp to 32.dp,
                                 )
                             } else {
-                                Text(studio.name, color = Color(0xFF151D2A), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(studio.name, color = StudioLogoText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         Text(studio.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

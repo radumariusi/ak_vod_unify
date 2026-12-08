@@ -58,7 +58,11 @@ class TitleImdbRatings @Inject constructor(
     @Volatile private var loaded = false
     private var saveJob: Job? = null
 
-    private data class DiskEntry(val rating: Double, val at: Long)
+    private data class DiskEntry(val rating: Double, val at: Long, val tmdbKey: String? = null)
+
+    init {
+        ioScope.launch { ensureLoaded() }
+    }
 
     fun peek(kind: TitleKind, id: Long): Double? = known["${kind.path}:$id"]?.takeIf { it > 0 }
 
@@ -98,36 +102,46 @@ class TitleImdbRatings @Inject constructor(
                 tmdb.get("${kind.path}/$id/external_ids", emptyMap(), TmdbExternalIds.serializer(), TmdbClient.LONG_TTL).imdbId
             }.getOrNull()
         }?.takeIf { it.isNotBlank() }?.also { ids[key] = it } ?: return null
-        cached(imdb)?.let { return it }
+        cached(imdb, tmdbKey = key)?.let { return it }
         val answer = gate.withPermit { runCatching { calendar.imdbRating(imdb) }.getOrNull() } ?: return null
         if (!answer.answered) return null
         val rating = answer.rating ?: 0.0
-        putCached(imdb, rating, System.currentTimeMillis())
+        putCached(imdb, rating, System.currentTimeMillis(), tmdbKey = key)
         return rating
     }
 
     /** Nota păstrată (0 = OMDb a spus că nu are notă), dacă nu e prea veche. */
-    private fun cached(imdb: String): Double? {
+    private fun cached(imdb: String, tmdbKey: String): Double? {
         ensureLoaded()
         val now = System.currentTimeMillis()
         synchronized(storeLock) {
             val e = diskCache[imdb] ?: return null
             val ttl = if (e.rating > 0) HIT_TTL_MS else MISS_TTL_MS
-            if (now - e.at < ttl) return e.rating
+            if (now - e.at < ttl) {
+                if (e.tmdbKey.isNullOrBlank() && tmdbKey.isNotBlank()) {
+                    diskCache[imdb] = e.copy(tmdbKey = tmdbKey)
+                    scheduleSaveLocked()
+                }
+                return e.rating
+            }
             diskCache.remove(imdb)
             return null
         }
     }
 
-    private fun putCached(imdb: String, rating: Double, at: Long) {
+    private fun putCached(imdb: String, rating: Double, at: Long, tmdbKey: String) {
         ensureLoaded()
         synchronized(storeLock) {
-            diskCache[imdb] = DiskEntry(rating, at)
-            saveJob?.cancel()
-            saveJob = ioScope.launch {
-                delay(SAVE_DEBOUNCE_MS)
-                flushToDisk()
-            }
+            diskCache[imdb] = DiskEntry(rating, at, tmdbKey)
+            scheduleSaveLocked()
+        }
+    }
+
+    private fun scheduleSaveLocked() {
+        saveJob?.cancel()
+        saveJob = ioScope.launch {
+            delay(SAVE_DEBOUNCE_MS)
+            flushToDisk()
         }
     }
 
@@ -141,13 +155,12 @@ class TitleImdbRatings @Inject constructor(
             if (diskFile.exists()) {
                 runCatching {
                     diskFile.forEachLine { line ->
-                        val parts = line.split('\t')
-                        if (parts.size == 3) {
-                            val id = parts[0]
-                            val r = parts[1].toDoubleOrNull() ?: return@forEachLine
-                            val at = parts[2].toLongOrNull() ?: return@forEachLine
-                            val ttl = if (r > 0) HIT_TTL_MS else MISS_TTL_MS
-                            if (now - at < ttl) diskCache[id] = DiskEntry(r, at)
+                        val parsed = parseImdbTsvLine(line, now, HIT_TTL_MS, MISS_TTL_MS) ?: return@forEachLine
+                        diskCache[parsed.imdbId] = DiskEntry(parsed.rating, parsed.fetchedAt, parsed.tmdbKey)
+                        val key = parsed.tmdbKey
+                        if (!key.isNullOrBlank()) {
+                            known.putIfAbsent(key, parsed.rating)
+                            ids.putIfAbsent(key, parsed.imdbId)
                         }
                     }
                 }
@@ -186,7 +199,7 @@ class TitleImdbRatings @Inject constructor(
         runCatching {
             diskTmp.bufferedWriter().use { out ->
                 diskCache.forEach { (imdb, e) ->
-                    out.append(imdb).append('\t').append(e.rating.toString()).append('\t').append(e.at.toString()).append('\n')
+                    out.append(formatImdbTsvLine(ImdbTsvRecord(imdb, e.rating, e.at, e.tmdbKey))).append('\n')
                 }
             }
             if (!diskTmp.renameTo(diskFile)) diskTmp.copyTo(diskFile, overwrite = true)
@@ -201,4 +214,34 @@ class TitleImdbRatings @Inject constructor(
         val HIT_TTL_MS = TimeUnit.DAYS.toMillis(21)
         val MISS_TTL_MS = TimeUnit.DAYS.toMillis(3)
     }
+}
+
+internal data class ImdbTsvRecord(
+    val imdbId: String,
+    val rating: Double,
+    val fetchedAt: Long,
+    val tmdbKey: String? = null,
+)
+
+internal fun parseImdbTsvLine(
+    line: String,
+    now: Long,
+    hitTtlMs: Long = TimeUnit.DAYS.toMillis(21),
+    missTtlMs: Long = TimeUnit.DAYS.toMillis(3),
+): ImdbTsvRecord? {
+    val parts = line.split('\t')
+    if (parts.size < 3) return null
+    val id = parts[0].takeIf { it.isNotBlank() } ?: return null
+    val rating = parts[1].toDoubleOrNull() ?: return null
+    val at = parts[2].toLongOrNull() ?: return null
+    val ttl = if (rating > 0) hitTtlMs else missTtlMs
+    if (now - at >= ttl) return null
+    val tmdbKey = parts.getOrNull(3)?.takeIf { it.isNotBlank() }
+    return ImdbTsvRecord(id, rating, at, tmdbKey)
+}
+
+internal fun formatImdbTsvLine(record: ImdbTsvRecord): String = buildString {
+    append(record.imdbId).append('\t').append(record.rating).append('\t').append(record.fetchedAt)
+    val key = record.tmdbKey
+    if (!key.isNullOrBlank()) append('\t').append(key)
 }

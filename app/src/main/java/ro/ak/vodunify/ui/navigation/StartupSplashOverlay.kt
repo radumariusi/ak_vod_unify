@@ -17,11 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -52,7 +51,8 @@ fun StartupSplashOverlay(visible: Boolean, modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxSize(),
     ) {
         val transition = rememberInfiniteTransition(label = "splash-pulse")
-        val scale by transition.animateFloat(
+        // Stările animate sunt citite doar în fazele de desenare/grafică pentru zero recompoziții pe cadru.
+        val scaleState = transition.animateFloat(
             initialValue = 0.93f,
             targetValue = 1.08f,
             animationSpec = infiniteRepeatable(
@@ -61,7 +61,7 @@ fun StartupSplashOverlay(visible: Boolean, modifier: Modifier = Modifier) {
             ),
             label = "splash-icon-scale",
         )
-        val glowAlpha by transition.animateFloat(
+        val glowAlphaState = transition.animateFloat(
             initialValue = 0.12f,
             targetValue = 0.34f,
             animationSpec = infiniteRepeatable(
@@ -91,13 +91,14 @@ fun StartupSplashOverlay(visible: Boolean, modifier: Modifier = Modifier) {
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(iconSize * 2.4f)
-                    .drawBehind {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Accent.copy(alpha = glowAlpha), Color.Transparent),
-                                radius = size.minDimension / 2f,
-                            ),
+                    .drawWithCache {
+                        val glowBrush = Brush.radialGradient(
+                            colors = listOf(Accent, Color.Transparent),
+                            radius = size.minDimension / 2f,
                         )
+                        onDrawBehind {
+                            drawCircle(brush = glowBrush, alpha = glowAlphaState.value)
+                        }
                     },
             ) {
                 Image(
@@ -106,8 +107,9 @@ fun StartupSplashOverlay(visible: Boolean, modifier: Modifier = Modifier) {
                     modifier = Modifier
                         .size(iconSize)
                         .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
+                            val s = scaleState.value
+                            scaleX = s
+                            scaleY = s
                         },
                 )
             }

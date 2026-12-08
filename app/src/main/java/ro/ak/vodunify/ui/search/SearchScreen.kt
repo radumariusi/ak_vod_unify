@@ -99,7 +99,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing()),
             ) {
-                item(key = "query", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "query", span = { GridItemSpan(maxLineSpan) }, contentType = "query") {
                     if (spec.isTv) {
                         TextInput(
                             value = state.query,
@@ -134,22 +134,22 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                         )
                     }
                 }
-                item(key = "filters", span = { GridItemSpan(maxLineSpan) }) {
+                item(key = "filters", span = { GridItemSpan(maxLineSpan) }, contentType = "filters") {
                     Filters(state.filters, state.genres, years, viewModel)
                 }
 
                 val error = state.error
                 when {
-                    error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
+                    error != null -> item(key = "error", span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
                         ErrorPanel(error, onRetry = if (state.results.isNotEmpty()) viewModel::loadMore else viewModel::submit)
                     }
-                    state.isIdle -> item(key = "hint", span = { GridItemSpan(maxLineSpan) }) {
+                    state.isIdle -> item(key = "hint", span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
                         Text(
                             "Scrie un titlu sau un nume, ori alege un gen/an ca să răsfoiești catalogul.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    state.results.isEmpty() && !state.loading -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                    state.results.isEmpty() && !state.loading -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "status") {
                         Text("Niciun rezultat.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -157,11 +157,15 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                 // Rezultatele pe secțiuni: Filme, Seriale, Persoane (fiecare cu titlul ei, pe tot rândul).
                 groups.forEach { (label, list) ->
                     if (groups.size > 1) {
-                        item(key = "section_$label", span = { GridItemSpan(maxLineSpan) }) {
+                        item(key = "section_$label", span = { GridItemSpan(maxLineSpan) }, contentType = "section") {
                             Text("$label (${list.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    items(list, key = { resultKey(it) }) { result ->
+                    items(
+                        list,
+                        key = { resultKey(it) },
+                        contentType = { if (it is SearchResult.Title) "poster" else "person" },
+                    ) { result ->
                         when (result) {
                             is SearchResult.Title -> PosterCard(result.item, rowKey = "search", fillCell = true)
                             is SearchResult.Person -> PersonCard(result.person.copy(role = result.knownFor), fillCell = true)
@@ -170,9 +174,9 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
                 }
 
                 if (state.loading) {
-                    item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { LoadingPanel() }
+                    item(key = "loading", span = { GridItemSpan(maxLineSpan) }, contentType = "loading") { LoadingPanel() }
                 }
-                item(key = "attribution", span = { GridItemSpan(maxLineSpan) }) { AttributionNote(includeJustWatch = false) }
+                item(key = "attribution", span = { GridItemSpan(maxLineSpan) }, contentType = "attribution") { AttributionNote(includeJustWatch = false) }
             }
         }
     }
