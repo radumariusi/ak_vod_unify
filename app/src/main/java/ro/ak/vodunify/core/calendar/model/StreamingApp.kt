@@ -30,12 +30,16 @@ data class StreamingApp(
     /** True when a TMDB release note (e.g. "Netflix", "Streaming on Max") names this service. */
     fun matchesNote(note: String?): Boolean {
         if (note.isNullOrBlank()) return false
-        val words = Regex("[^a-z0-9+]+").split(note.lowercase()).filter { it.isNotBlank() }.joinToString(" ")
+        val words = NON_WORD.split(note.lowercase()).filter { it.isNotBlank() }.joinToString(" ")
         val padded = " $words "
         return (aliases + name).any { alias ->
-            val a = Regex("[^a-z0-9+]+").split(alias.lowercase()).filter { it.isNotBlank() }.joinToString(" ")
+            val a = NON_WORD.split(alias.lowercase()).filter { it.isNotBlank() }.joinToString(" ")
             a.isNotBlank() && padded.contains(" $a ")
         }
+    }
+
+    private companion object {
+        val NON_WORD = Regex("[^a-z0-9+]+")
     }
 }
 

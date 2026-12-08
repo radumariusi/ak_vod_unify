@@ -2,6 +2,8 @@ package ro.ak.vodunify.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -43,6 +45,13 @@ object AppModule {
     fun database(@ApplicationContext context: Context): VodDatabase =
         Room.databaseBuilder(context, VodDatabase::class.java, "vod.db")
             .addMigrations(*ro.ak.vodunify.core.db.ALL_MIGRATIONS)
+            .addCallback(object : RoomDatabase.Callback() {
+                override fun onOpen(db: SupportSQLiteDatabase) {
+                    super.onOpen(db)
+                    runCatching { db.query("PRAGMA cache_size = -512").use { it.moveToFirst() } }
+                    runCatching { db.query("PRAGMA wal_autocheckpoint = 200").use { it.moveToFirst() } }
+                }
+            })
             .fallbackToDestructiveMigration()
             .build()
 

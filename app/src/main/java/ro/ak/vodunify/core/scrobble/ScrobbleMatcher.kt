@@ -72,9 +72,12 @@ object MatchRules {
 
     fun yearOf(date: String?): Int? = date?.take(4)?.toIntOrNull()
 
+    private val METADATA_DATE = Regex("""^((?:19|20)\d{2})-(\d{2})-(\d{2})""")
+    private val DIACRITICS = Regex("\\p{Mn}+")
+
     /** Data din metadatele sesiunii media („2026-11-12T10:00:00.000Z” sau „2026-11-12”) → zi; altfel null. */
     fun metadataDate(raw: String?): java.time.LocalDate? {
-        val m = Regex("""^((?:19|20)\d{2})-(\d{2})-(\d{2})""").find(raw?.trim().orEmpty()) ?: return null
+        val m = METADATA_DATE.find(raw?.trim().orEmpty()) ?: return null
         return runCatching {
             java.time.LocalDate.of(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
         }.getOrNull()
@@ -103,7 +106,7 @@ object MatchRules {
 
     private fun plainKey(s: String): String =
         java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "").lowercase().filter { it.isLetterOrDigit() }
+            .replace(DIACRITICS, "").lowercase().filter { it.isLetterOrDigit() }
 
     /** Verifică dacă durata raportată de player e compatibilă cu durata filmului în TMDb (evită potriviri false episod↔film). */
     fun compatibleDuration(runtimeMs: Long?, reportedMs: Long?): Boolean {

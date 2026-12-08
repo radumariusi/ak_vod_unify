@@ -84,7 +84,7 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
         if (prefs.getBoolean(KEY_VACUUM_V9, false)) return
         val sqlite = db.get().openHelper.writableDatabase
         if (sqlite.inTransaction()) return
-        runCatching { sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").close() }
+        runCatching { sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
         sqlite.execSQL("VACUUM")
         prefs.edit().putBoolean(KEY_VACUUM_V9, true).apply()
     }

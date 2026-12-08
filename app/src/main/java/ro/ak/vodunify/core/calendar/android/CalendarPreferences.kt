@@ -193,6 +193,7 @@ class CalendarPreferences @Inject constructor(
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; encodeDefaults = true }
+        private val APP_NAME_NON_ALNUM = Regex("[^a-z0-9+]")
 
         /** Aplicațiile din catalogul Calendarului găsite pe dispozitiv (după pachet sau după nume). */
         fun detectInstalled(context: Context): Set<StreamingApp> {
@@ -204,7 +205,7 @@ class CalendarPreferences @Inject constructor(
                     .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
             }.filter { it.first != context.packageName }.distinct()
             val packages = launchables.map { it.first }.toSet()
-            fun norm(s: String) = s.lowercase().replace(Regex("[^a-z0-9+]"), "")
+            fun norm(s: String) = s.lowercase().replace(APP_NAME_NON_ALNUM, "")
             return StreamingCatalog.all.filter { app ->
                 app.androidTvPackages.any { it in packages } ||
                     (app.launcherNames + app.name).map(::norm).filter { it.isNotBlank() }.any { name ->

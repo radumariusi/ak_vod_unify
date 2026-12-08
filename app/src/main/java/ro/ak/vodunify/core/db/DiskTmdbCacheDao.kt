@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -26,11 +27,18 @@ class DiskTmdbCacheDao(
 ), TmdbCacheDao {
 
     private val dbFile = File(context.applicationContext.cacheDir, DB_NAME)
+    private val walFile = File(dbFile.path + "-wal")
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
-        runCatching { db.rawQuery("PRAGMA auto_vacuum = INCREMENTAL", null).close() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            runCatching { setIdleConnectionTimeout(15_000L) }
+        }
+        runCatching { db.execPragma("PRAGMA auto_vacuum = INCREMENTAL") }
         runCatching { db.enableWriteAheadLogging() }
+        runCatching { db.execPragma("PRAGMA cache_size = -256") }
+        runCatching { db.execPragma("PRAGMA wal_autocheckpoint = 200") }
+        runCatching { db.execPragma("PRAGMA journal_size_limit = 2097152") }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -87,6 +95,15 @@ class DiskTmdbCacheDao(
 
     override suspend fun prune(olderThan: Long) = withContext(Dispatchers.IO) {
         val db = writableDatabase
+        val autoVacuumMode = runCatching {
+            db.rawQuery("PRAGMA auto_vacuum", null).use { c -> if (c.moveToFirst()) c.getInt(0) else 2 }
+        }.getOrDefault(2)
+        if (autoVacuumMode != 2) {
+            runCatching {
+                db.execPragma("PRAGMA auto_vacuum = INCREMENTAL")
+                db.execSQL("VACUUM")
+            }
+        }
         val calendarOlderThan = (olderThan - CALENDAR_EXTRA_RETENTION_MS).coerceAtLeast(0L)
         var deleted = db.delete(
             "tmdb_cache",
@@ -94,32 +111,40 @@ class DiskTmdbCacheDao(
             arrayOf(olderThan.toString(), CALENDAR_LIKE, calendarOlderThan.toString(), CALENDAR_LIKE),
         )
         deleted += evictOverBudget(db, protectCalendar = true)
-        evictOverBudget(db, protectCalendar = false).also { deleted += it }
+        if (stats(db).let { (c, b) -> c > maxEntries || b > maxBytes }) {
+            deleted += evictOverBudget(db, protectCalendar = false)
+        }
         if (deleted > 0) {
-            runCatching { db.rawQuery("PRAGMA incremental_vacuum(200)", null).close() }
-            runCatching { db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null).close() }
+            runCatching { db.execPragma("PRAGMA incremental_vacuum(1000)") }
+            runCatching { db.execPragma("PRAGMA wal_checkpoint(TRUNCATE)") }
         }
     }
 
     private fun evictOverBudget(db: SQLiteDatabase, protectCalendar: Boolean): Int {
-        val (count, bytes) = stats(db)
-        if (count <= maxEntries && bytes <= maxBytes) return 0
-        val excessRows = (count - maxEntries).coerceAtLeast(0)
-        // Dacă depășim bugetul de octeți, ștergem mai întâi răspunsurile de catalog, păstrând lunile de Calendar.
-        val batchDelete = maxOf(excessRows, if (bytes > maxBytes) maxOf(50, count / 4) else 0)
-        if (batchDelete <= 0) return 0
-        if (protectCalendar) {
-            db.execSQL(
-                "DELETE FROM tmdb_cache WHERE `key` IN (SELECT `key` FROM tmdb_cache WHERE `key` NOT LIKE ? ORDER BY fetchedAt ASC LIMIT ?)",
-                arrayOf(CALENDAR_LIKE, batchDelete),
-            )
-        } else {
-            db.execSQL(
-                "DELETE FROM tmdb_cache WHERE `key` IN (SELECT `key` FROM tmdb_cache ORDER BY fetchedAt ASC LIMIT ?)",
-                arrayOf(batchDelete),
-            )
+        var totalDeleted = 0
+        repeat(4) {
+            val (count, bytes) = stats(db)
+            if (count <= maxEntries && bytes <= maxBytes) return totalDeleted
+            val excessRows = (count - maxEntries).coerceAtLeast(0)
+            // Dacă depășim bugetul de octeți, ștergem întâi răspunsurile de catalog, păstrând lunile de Calendar.
+            val batchDelete = maxOf(excessRows, if (bytes > maxBytes) maxOf(50, count / 4) else 0)
+            if (batchDelete <= 0) return totalDeleted
+            if (protectCalendar) {
+                db.execSQL(
+                    "DELETE FROM tmdb_cache WHERE `key` IN (SELECT `key` FROM tmdb_cache WHERE `key` NOT LIKE ? ORDER BY fetchedAt ASC LIMIT ?)",
+                    arrayOf(CALENDAR_LIKE, batchDelete),
+                )
+            } else {
+                db.execSQL(
+                    "DELETE FROM tmdb_cache WHERE `key` IN (SELECT `key` FROM tmdb_cache ORDER BY fetchedAt ASC LIMIT ?)",
+                    arrayOf(batchDelete),
+                )
+            }
+            totalDeleted += batchDelete
+            runCatching { db.execPragma("PRAGMA incremental_vacuum(1000)") }
+            runCatching { db.execPragma("PRAGMA wal_checkpoint(TRUNCATE)") }
         }
-        return batchDelete
+        return totalDeleted
     }
 
     override suspend fun deleteStalePrefix(prefix: String, keepPrefix: String) =
@@ -146,16 +171,20 @@ class DiskTmdbCacheDao(
     override suspend fun clear() = withContext(Dispatchers.IO) {
         val db = writableDatabase
         db.delete("tmdb_cache", null, null)
-        runCatching { db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).close() }
+        runCatching { db.execPragma("PRAGMA wal_checkpoint(TRUNCATE)") }
         runCatching { db.execSQL("VACUUM") }
         Unit
+    }
+
+    private fun SQLiteDatabase.execPragma(sql: String) {
+        rawQuery(sql, null).use { it.moveToFirst() }
     }
 
     private fun stats(db: SQLiteDatabase): Pair<Int, Long> {
         val count = db.rawQuery("SELECT COUNT(*) FROM tmdb_cache", null).use { c ->
             if (c.moveToFirst()) c.getInt(0) else 0
         }
-        val bytes = if (dbFile.exists()) dbFile.length() else 0L
+        val bytes = (if (dbFile.exists()) dbFile.length() else 0L) + (if (walFile.exists()) walFile.length() else 0L)
         return count to bytes
     }
 

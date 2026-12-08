@@ -399,11 +399,23 @@ class ScrobbleRepository @Inject constructor(
 
     // ---------- Vizionări neidentificate încă ----------
 
-    private fun readUnresolved(): List<ScrobbleEvent> = runCatching {
-        prefs.getString(KEY_UNRESOLVED, null)?.let { json.decodeFromString(eventsSerializer, it) }
-    }.getOrNull().orEmpty()
+    @Volatile private var unresolvedCache: List<ScrobbleEvent>? = null
+    private val unresolvedLock = Any()
+
+    private fun readUnresolved(): List<ScrobbleEvent> {
+        unresolvedCache?.let { return it }
+        synchronized(unresolvedLock) {
+            unresolvedCache?.let { return it }
+            return runCatching {
+                prefs.getString(KEY_UNRESOLVED, null)?.let { json.decodeFromString(eventsSerializer, it) }
+            }.getOrNull().orEmpty().also { unresolvedCache = it }
+        }
+    }
 
     private fun writeUnresolved(list: List<ScrobbleEvent>) {
+        synchronized(unresolvedLock) {
+            unresolvedCache = list
+        }
         prefs.edit().putString(KEY_UNRESOLVED, json.encodeToString(eventsSerializer, list)).apply()
         _unresolved.value = list.size
     }

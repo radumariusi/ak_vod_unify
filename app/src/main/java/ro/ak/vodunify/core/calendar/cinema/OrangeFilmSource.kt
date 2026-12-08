@@ -99,11 +99,14 @@ class OrangeFilmSource(
             return out.distinctBy { it.title to it.date }
         }
 
+        private val scriptOrStyle = Regex("(?is)<(script|style)\\b.*?</\\1>")
+        private val htmlTag = Regex("<[^>]*>")
+
         /** Tags to line breaks, entities decoded, blank lines dropped. */
         internal fun text(html: String): String =
             decode(
-                html.replace(Regex("(?is)<(script|style)\\b.*?</\\1>"), " ")
-                    .replace(Regex("<[^>]*>"), "\n"),
+                html.replace(scriptOrStyle, " ")
+                    .replace(htmlTag, "\n"),
             ).lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
 
         private val entity = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);")
