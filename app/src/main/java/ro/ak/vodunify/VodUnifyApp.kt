@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -40,6 +41,12 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        if (!isMainAppProcess(currentProcessName(), packageName)) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { WebViewCleanup.pruneBeforeInit(this@VodUnifyApp) }
+            }
+            return
+        }
         ro.ak.vodunify.core.diagnostics.AppDiagLog.installCrashHandler(this)
         ro.ak.vodunify.core.diagnostics.AppDiagLog.add("AK VOD Unify pornit (${BuildConfig.VERSION_NAME})")
         // Aplicațiile și serviciile adăugate / eliminate de tine (citite sincron de liste).
@@ -47,8 +54,6 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
         // Setările de interfață (derulare Acasă, aspect Lista mea).
         ro.ak.vodunify.core.prefs.UiPrefs.init(this)
         val startup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        // Curățăm resturile WebView imediat pe IO înainte ca ScrobblePuller/Activity să inițializeze Chromium.
-        startup.launch { runCatching { WebViewCleanup.pruneBeforeInit(this@VodUnifyApp) } }
         // Amânăm lucrările de fundal neesențiale după Splash și primele secunde de navigare, ca interfața să fie 100% fluidă.
         startup.launch {
             delay(STARTUP_SERVICES_DELAY_MS)
@@ -146,6 +151,11 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
         ro.ak.vodunify.ui.components.clearAppIconCache()
     }
 
+    private fun currentProcessName(): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return Application.getProcessName()
+        return runCatching { File("/proc/self/cmdline").readText().trim('\u0000', ' ', '\n') }.getOrNull()
+    }
+
     private companion object {
         const val KEY_VACUUM_V9 = "vacuum_v9"
         const val KEY_LAST_TMDB_PRUNE_AT = "last_tmdb_prune_at"
@@ -153,3 +163,6 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
         const val STARTUP_MAINTENANCE_DELAY_MS = 60_000L
     }
 }
+
+internal fun isMainAppProcess(processName: String?, packageName: String): Boolean =
+    processName.isNullOrBlank() || processName == packageName
