@@ -86,7 +86,7 @@ class ServiceLogos @Inject constructor(private val tmdb: TmdbClient) {
     }
 
     private companion object {
-        const val IMAGE_BASE = "https://image.tmdb.org/t/p/w92"
+        const val IMAGE_BASE = "https://image.tmdb.org/t/p/w154"
         const val RETRY_MS = 5 * 60_000L
     }
 }

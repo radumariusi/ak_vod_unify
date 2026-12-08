@@ -25,6 +25,8 @@ class DiskTmdbCacheDao(
     DB_VERSION,
 ), TmdbCacheDao {
 
+    private val dbFile = File(context.applicationContext.cacheDir, DB_NAME)
+
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         runCatching { db.rawQuery("PRAGMA auto_vacuum = INCREMENTAL", null).close() }
@@ -149,10 +151,13 @@ class DiskTmdbCacheDao(
         Unit
     }
 
-    private fun stats(db: SQLiteDatabase): Pair<Int, Long> =
-        db.rawQuery("SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM tmdb_cache", null).use { c ->
-            if (c.moveToFirst()) c.getInt(0) to c.getLong(1) else 0 to 0L
+    private fun stats(db: SQLiteDatabase): Pair<Int, Long> {
+        val count = db.rawQuery("SELECT COUNT(*) FROM tmdb_cache", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
         }
+        val bytes = if (dbFile.exists()) dbFile.length() else 0L
+        return count to bytes
+    }
 
     private fun TmdbCacheEntity.toValues() = ContentValues(3).apply {
         put("key", key)
@@ -163,8 +168,8 @@ class DiskTmdbCacheDao(
     companion object {
         private const val DB_NAME = "tmdb_cache.db"
         private const val DB_VERSION = 1
-        private const val DEFAULT_MAX_BYTES = 24L * 1024L * 1024L
-        private const val DEFAULT_MAX_ENTRIES = 4_000
+        private const val DEFAULT_MAX_BYTES = 16L * 1024L * 1024L
+        private const val DEFAULT_MAX_ENTRIES = 3_000
         private const val CALENDAR_LIKE = "calendar:v1:%"
         private val CALENDAR_EXTRA_RETENTION_MS = TimeUnit.DAYS.toMillis(16)
     }

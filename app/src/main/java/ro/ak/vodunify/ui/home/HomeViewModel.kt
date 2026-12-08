@@ -65,6 +65,7 @@ import ro.ak.vodunify.ui.components.LoadState
 import ro.ak.vodunify.ui.components.loadCatching
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import kotlinx.serialization.json.Json
 import android.content.Context
@@ -120,7 +121,7 @@ class HomeViewModel @Inject constructor(
     // Acasă apare pe loc cu ultimul ecran știut (din memorie sau de pe disc), apoi se reîmprospătează în fundal.
     // Fără „Se încarcă…” la fiecare revenire pe filă: rândurile rămân pe ecran cât se cer datele noi.
     private val _state = MutableStateFlow<LoadState<HomeCatalog>>(
-        snapshots.memory?.catalog?.let { LoadState.Data(it.withoutServiceRows()) } ?: LoadState.Loading,
+        snapshots.memory?.catalog?.let { LoadState.Data(it) } ?: LoadState.Loading,
     )
     private val _personal = MutableStateFlow(snapshots.memory?.personal ?: PersonalRows(PersonalState.LOADING))
     private val chart = MutableStateFlow(HomePopularityChart())
@@ -140,10 +141,10 @@ class HomeViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val personal: StateFlow<PersonalRows> = combine(_personal, contentFilter, releaseViewing) { rows, filter, viewing ->
-        filter.personal(viewing?.hideWatched(rows) ?: rows.copy(newMovies = emptyList(), newEpisodes = emptyList()))
+        filter.personal(viewing?.hideWatched(rows) ?: rows)
     }.flowOn(Dispatchers.Default).stateIn(
         viewModelScope, SharingStarted.Eagerly,
-        contentFilter.value.personal(_personal.value.copy(newMovies = emptyList(), newEpisodes = emptyList())),
+        contentFilter.value.personal(_personal.value),
     )
 
     private fun newReleaseViewing(view: ReconciledView): NewReleaseViewing {
@@ -394,19 +395,29 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch { merge(AppRegistry.version, resolver.profileVersion).collectLatest { refreshApps() } }
         val initialSnapshot = viewModelScope.launch {
             snapshots.load()?.let { snap ->
-                if (_state.value is LoadState.Loading) snap.catalog?.let { _state.value = LoadState.Data(it.withoutServiceRows()) }
-                if (_personal.value.state == PersonalState.LOADING) snap.personal?.let { _personal.value = it }
+                if (_state.value is LoadState.Loading) {
+                    snap.catalog?.let { _state.value = LoadState.Data(it) }
+                }
+                if (_personal.value.state == PersonalState.LOADING) {
+                    snap.personal?.let { _personal.value = it }
+                }
+            }
+            if ((_state.value as? LoadState.Data)?.value?.let { it.rows.isNotEmpty() || it.hero.isNotEmpty() } == true) {
+                _catalogHydrated.value = true
+            }
+            if (_personal.value.state != PersonalState.LOADING) {
+                _resumeHydrated.value = true
             }
         }
         viewModelScope.launch {
             initialSnapshot.join()
-            combine(prefs.settings, playbackPrefs.settings, installed.filterNotNull(), reload) { s, p, apps, _ ->
+            combine(prefs.settings, playbackPrefs.settings, installed.filterNotNull(), reload) { s, p, apps, reloadCount ->
                 val shelves = StreamingService.owned(apps.keys).mapNotNull { service ->
                     val app = TargetApp.byId(service.appId)?.let(apps::get) ?: return@mapNotNull null
                     ServiceShelf(service, app.packageName, p.marketOf(service))
                 }
-                s to shelves
-            }.collectLatest { (settings, shelves) ->
+                Triple(s, shelves, reloadCount)
+            }.collectLatest { (settings, shelves, reloadCount) ->
                 currentSettings = settings
                 currentShelves = shelves.associateBy { it.rowId }
                 val gen = ++generation
@@ -414,6 +425,9 @@ class HomeViewModel @Inject constructor(
                 val pending = (snapshots.memory?.catalog ?: previous ?: HomeCatalog(emptyList(), emptyList()))
                     .withInstalledServices(shelves, ServiceCatalogStatus.CHECKING)
                 if (previous != null || pending.rows.isNotEmpty()) _state.value = LoadState.Data(pending)
+                if (reloadCount == 0 && previous != null && previous.rows.isNotEmpty()) {
+                    delay(if (snapshots.catalogIsFresh(CATALOG_FRESH_MS)) FRESH_REFRESH_DELAY_MS else STALE_REFRESH_DELAY_MS)
+                }
 
                 val result = withContext(Dispatchers.IO) { loadCatching { catalog.home(settings) } }
                 val general = if (result is LoadState.Data) mergeSavedCatalog(result.value, pending) else pending.withoutServiceRows()
@@ -610,6 +624,9 @@ class HomeViewModel @Inject constructor(
         const val RELEASES_LIMIT = 150
 
         const val RELEASE_REFRESH_DELAY_MS = 1_200L
-        const val RELEASE_REFRESH_STAGGER_MS = 3_500L
+        const val RELEASE_REFRESH_STAGGER_MS = 9_000L
+        val CATALOG_FRESH_MS = TimeUnit.MINUTES.toMillis(20)
+        const val FRESH_REFRESH_DELAY_MS = 8_000L
+        const val STALE_REFRESH_DELAY_MS = 4_000L
     }
 }

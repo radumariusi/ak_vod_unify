@@ -1,6 +1,8 @@
 package ro.ak.vodunify
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -26,14 +28,31 @@ import javax.inject.Inject
 class MainActivity : ComponentActivity() {
     @Inject lateinit var scrobblePuller: ScrobblePuller
     @Inject lateinit var driveSync: DriveSyncRepository
+    private var coldStartResume = true
+    private val resumeHandler = Handler(Looper.getMainLooper())
+    private var deferredResumeTask: Runnable? = null
 
     override fun onResume() {
         super.onResume()
-        scrobblePuller.onForegroundChanged(true)
-        driveSync.onForeground()
+        if (coldStartResume) {
+            coldStartResume = false
+            deferredResumeTask?.let(resumeHandler::removeCallbacks)
+            val task = Runnable {
+                deferredResumeTask = null
+                scrobblePuller.onForegroundChanged(true)
+                driveSync.onForeground()
+            }
+            deferredResumeTask = task
+            resumeHandler.postDelayed(task, 6_000L)
+        } else {
+            scrobblePuller.onForegroundChanged(true)
+            driveSync.onForeground()
+        }
     }
 
     override fun onPause() {
+        deferredResumeTask?.let(resumeHandler::removeCallbacks)
+        deferredResumeTask = null
         scrobblePuller.onForegroundChanged(false)
         super.onPause()
     }

@@ -45,10 +45,11 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
         // Setările de interfață (derulare Acasă, aspect Lista mea).
         ro.ak.vodunify.core.prefs.UiPrefs.init(this)
         val startup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        // Amânăm lucrările de fundal neesențiale ca pornirea inițială (Acasă + Splash + imagini) să rămână fluentă.
+        // Curățăm resturile WebView imediat pe IO înainte ca ScrobblePuller/Activity să inițializeze Chromium.
+        startup.launch { runCatching { WebViewCleanup.pruneBeforeInit(this@VodUnifyApp) } }
+        // Amânăm lucrările de fundal neesențiale după Splash și primele secunde de navigare, ca interfața să fie 100% fluidă.
         startup.launch {
             delay(STARTUP_SERVICES_DELAY_MS)
-            // Calendar: notificarea zilnică și canalul „Azi apare”, după ce ecranul Acasă e gata.
             runCatching { CalendarWork.start(this@VodUnifyApp) }
             runCatching { publisher.get() }
             runCatching { driveSync.get().startAutoSync() }
@@ -56,10 +57,9 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
         startup.launch {
             delay(STARTUP_MAINTENANCE_DELAY_MS)
             runCatching { HistoryImportRepository.resumeIfPending(this@VodUnifyApp) }
-            runCatching { WebViewCleanup.pruneBeforeInit(this@VodUnifyApp) }
             runCatching { cleanTempFiles() }
             runCatching { compactVodDbOnce() }
-            runCatching { tmdbCache.get().prune(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(14)) }
+            runCatching { pruneTmdbCacheIfDue() }
         }
     }
 
@@ -82,6 +82,15 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
         prefs.edit().putBoolean(KEY_VACUUM_V9, true).apply()
     }
 
+    private suspend fun pruneTmdbCacheIfDue() {
+        val prefs = getSharedPreferences("vod_db_maint", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val last = prefs.getLong(KEY_LAST_TMDB_PRUNE_AT, 0L)
+        if (now - last in 0 until TimeUnit.HOURS.toMillis(24)) return
+        tmdbCache.get().prune(now - TimeUnit.DAYS.toMillis(14))
+        prefs.edit().putLong(KEY_LAST_TMDB_PRUNE_AT, now).apply()
+    }
+
     override fun newImageLoader(): ImageLoader {
         val isTv = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
         return ImageLoader.Builder(this)
@@ -95,7 +104,7 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "image_cache"))
-                    .maxSizeBytes(96L * 1024 * 1024)
+                    .maxSizeBytes(if (isTv) 36L * 1024 * 1024 else 48L * 1024 * 1024)
                     .build()
             }
             .crossfade(if (isTv) 0 else 150)
@@ -105,7 +114,8 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
 
     private companion object {
         const val KEY_VACUUM_V9 = "vacuum_v9"
-        const val STARTUP_SERVICES_DELAY_MS = 3_000L
-        const val STARTUP_MAINTENANCE_DELAY_MS = 8_000L
+        const val KEY_LAST_TMDB_PRUNE_AT = "last_tmdb_prune_at"
+        const val STARTUP_SERVICES_DELAY_MS = 12_000L
+        const val STARTUP_MAINTENANCE_DELAY_MS = 20_000L
     }
 }

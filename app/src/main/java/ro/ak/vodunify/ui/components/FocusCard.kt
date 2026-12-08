@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,16 +13,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
@@ -70,7 +72,9 @@ fun FocusCard(
     content: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val focusedState = interaction.collectIsFocusedAsState()
+    val focusedState = remember { mutableStateOf(false) }
+    val scaleState = remember { FocusScaleState() }
+    val scope = rememberCoroutineScope()
     val restore = LocalFocusRestore.current
     val entry = focusEntryId()
     val homeRow = LocalHomeRowKey.current
@@ -102,10 +106,15 @@ fun FocusCard(
         onClick()
     }
     val base = modifier
-        .focusScaleLayer(focusedState, focusScale)
+        .focusScaleTransform(scaleState, focusScale)
         .focusRequester(requester)
-        .onFocusChanged {
-            if (it.isFocused) {
+        .onFocusChanged { state ->
+            val isFocused = state.isFocused
+            if (focusedState.value != isFocused) {
+                focusedState.value = isFocused
+                scaleState.update(isFocused, focusScale, scope)
+            }
+            if (isFocused) {
                 position?.let(restore::consume)
                 if (restore.pending?.entry != entry) rememberFocus()
                 onFocused?.invoke()
@@ -199,35 +208,31 @@ private fun FocusBorderBox(
     }
 }
 
-/** Aplică layer GPU doar când cardul are focus sau e în animație (fără recompuneri per-cadru sau layere pe cardurile nemișcate). */
-@Composable
-internal fun Modifier.focusScaleLayer(focusedState: State<Boolean>, focusScale: Float): Modifier {
-    if (focusScale == 1f) return this
-    val anim = remember { Animatable(1f) }
-    var layerActive by remember { mutableStateOf(false) }
-    LaunchedEffect(focusedState, focusScale) {
-        snapshotFlow { focusedState.value }
-            .distinctUntilChanged()
-            .collect { isFocused ->
-                val target = if (isFocused) focusScale else 1f
-                if (isFocused) {
-                    layerActive = true
-                    anim.animateTo(target, tween(durationMillis = 120, easing = FastOutSlowInEasing))
-                } else {
-                    if (anim.value != 1f) {
-                        anim.animateTo(1f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
-                    }
-                    layerActive = false
-                }
-            }
+/** Starea animației de scalare la focus: evită corutine inactive pe sute de carduri și mutarea lanțului de modificatori. */
+@Stable
+internal class FocusScaleState {
+    val anim = Animatable(1f)
+    private var job: Job? = null
+
+    fun update(focused: Boolean, targetScale: Float, scope: CoroutineScope) {
+        if (targetScale == 1f) return
+        val target = if (focused) targetScale else 1f
+        if (anim.targetValue == target && (job?.isActive == true || anim.value == target)) return
+        job?.cancel()
+        job = scope.launch {
+            anim.animateTo(target, tween(durationMillis = 100, easing = FastOutSlowInEasing))
+        }
     }
-    return if (layerActive) {
+}
+
+/** Atașează constant transformarea de scalare (fără reallocare de modificatori și fără layer offscreen când scalarea e 1f). */
+internal fun Modifier.focusScaleTransform(state: FocusScaleState, focusScale: Float): Modifier =
+    if (focusScale == 1f) {
+        this
+    } else {
         graphicsLayer {
-            val s = anim.value
+            val s = state.anim.value
             scaleX = s
             scaleY = s
         }
-    } else {
-        this
     }
-}

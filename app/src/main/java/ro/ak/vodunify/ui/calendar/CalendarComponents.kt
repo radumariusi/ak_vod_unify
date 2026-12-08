@@ -21,7 +21,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -92,7 +91,8 @@ import ro.ak.vodunify.ui.components.HomeRowFocus
 import ro.ak.vodunify.ui.components.HomeRows
 import ro.ak.vodunify.ui.components.LocalHomeRows
 import ro.ak.vodunify.ui.components.TrackScrollState
-import ro.ak.vodunify.ui.components.focusScaleLayer
+import ro.ak.vodunify.ui.components.FocusScaleState
+import ro.ak.vodunify.ui.components.focusScaleTransform
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.components.tvHomeRowHeight
@@ -120,14 +120,16 @@ fun PressableCard(
     content: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val focusedState = interaction.collectIsFocusedAsState()
+    val focusedState = remember { mutableStateOf(false) }
+    val scaleState = remember { FocusScaleState() }
+    val scope = rememberCoroutineScope()
     val click by rememberUpdatedState(onClick)
     val longClick by rememberUpdatedState(onLongClick)
     var longFired by remember { mutableStateOf(false) }
     val corner = 10.dp
     Surface(
         modifier = modifier
-            .focusScaleLayer(focusedState, focusScale)
+            .focusScaleTransform(scaleState, focusScale)
             .restoreCardFocus(restoreKey)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
@@ -155,6 +157,13 @@ fun PressableCard(
             }
             .pointerInput(Unit) {
                 detectTapGestures(onTap = { click() }, onLongPress = { longClick() })
+            }
+            .onFocusChanged {
+                val isFocused = it.isFocused
+                if (focusedState.value != isFocused) {
+                    focusedState.value = isFocused
+                    scaleState.update(isFocused, focusScale, scope)
+                }
             }
             .focusable(interactionSource = interaction),
         shape = PressableCardShape,

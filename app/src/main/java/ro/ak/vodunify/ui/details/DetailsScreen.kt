@@ -273,7 +273,7 @@ private fun Overview(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val topMinHeight = if (spec.isTv && hasLowerSections) (maxHeight - 40.dp).coerceAtLeast(0.dp) else 0.dp
+        val topMinHeight = if (spec.isTv && hasLowerSections) (maxHeight - 64.dp).coerceAtLeast(0.dp) else 0.dp
         val heroHeight = if (spec.isTv) 148.dp else 0.dp
         DetailsSectionScroll(spec.isTv, inTopSection = { activeSection.value == "top" }) {
             LazyColumn(
@@ -497,7 +497,7 @@ private fun ServiceBadge(logo: String?, label: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        NetworkImage(logo, null, Modifier.size(24.dp).clip(MaterialTheme.shapes.small), fallbackText = null, targetSize = 24.dp to 24.dp)
+        NetworkImage(logo, null, Modifier.size(24.dp).clip(MaterialTheme.shapes.small), fallbackText = null, targetSize = 72.dp to 72.dp)
         Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }

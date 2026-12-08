@@ -47,6 +47,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -386,7 +387,8 @@ private fun MonthDayCell(
     val context = LocalContext.current
     val density = LocalDensity.current
     val posterWidthPx = with(density) { posterWidth.roundToPx() }.coerceAtLeast(1)
-    val posterHeightPx = (posterWidthPx * 3 / 2).coerceAtLeast(1)
+    val decodeW = (posterWidthPx * 2).coerceIn(120, 220)
+    val decodeH = decodeW * 3 / 2
     PressableCard(
         onClick = onClick, onLongClick = onOpen, focusScale = 1f, restoreKey = monthDayKey(day),
         modifier = modifier.fillMaxSize()
@@ -420,14 +422,20 @@ private fun MonthDayCell(
                                 if (item.posterUrl == null) {
                                     Text(item.title, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 } else {
-                                    val request = remember(item.posterUrl, posterWidthPx, posterHeightPx, context) {
+                                    val request = remember(item.posterUrl, decodeW, decodeH, context) {
                                         ImageRequest.Builder(context)
                                             .data(item.posterUrl)
-                                            .size(posterWidthPx, posterHeightPx)
+                                            .size(decodeW, decodeH)
                                             .precision(Precision.INEXACT)
                                             .build()
                                     }
-                                    AsyncImage(model = request, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                    AsyncImage(
+                                        model = request,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        filterQuality = FilterQuality.High,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
                                 }
                                 if ((item.watched || item.inProgress) && posterWidth > 12.dp) {
                                     ViewingStatusBadge(
