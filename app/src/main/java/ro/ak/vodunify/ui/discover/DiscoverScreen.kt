@@ -33,7 +33,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -45,7 +44,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -53,8 +51,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.DiscoverFilters
@@ -78,7 +74,6 @@ import ro.ak.vodunify.ui.components.PosterCard
 import ro.ak.vodunify.ui.components.TrackScrollState
 import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.layoutSpec
-import ro.ak.vodunify.ui.components.prefetchImageUrls
 import ro.ak.vodunify.ui.components.rememberRestoringGridState
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
@@ -244,20 +239,8 @@ private fun DiscoverTvScreen(
                     discoverTvRowMetrics(contentWidth, gridAreaHeight, minGap = 18.dp, rowGap = rowGap, verticalPad = vPad)
                 }
                 val rows = remember(state.items, metrics.cols) { state.items.chunked(metrics.cols) }
-                val context = LocalContext.current
                 val density = LocalDensity.current
                 val gridHeight = with(density) { (metrics.rowHeight.roundToPx() * 2 + rowGap.roundToPx() + vPad.roundToPx() * 2).toDp() }
-                val posterWPx = with(density) { metrics.posterWidth.roundToPx() }
-                val posterHPx = with(density) { metrics.rowHeight.roundToPx() }
-                LaunchedEffect(listState, rows, posterWPx, posterHPx) {
-                    snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
-                        .collectLatest { (firstIdx, scrolling) ->
-                            if (scrolling) return@collectLatest
-                            delay(400L)
-                            val nextRow = rows.getOrNull(firstIdx + 2) ?: return@collectLatest
-                            prefetchImageUrls(context, nextRow.asSequence().map { it.posterUrl }, posterWPx, posterHPx, maxCount = nextRow.size)
-                        }
-                }
                 val returning = returningFocus()
                 val returningRow = remember(returning, state.items, metrics.cols) {
                     val key = returning?.cardKey ?: return@remember null
@@ -351,6 +334,7 @@ private fun DiscoverTvScreen(
                                                     item = item,
                                                     rowKey = "discover",
                                                     fillCell = true,
+                                                    targetSize = metrics.posterWidth to metrics.rowHeight,
                                                     modifier = Modifier
                                                         .focusRequester(req)
                                                         .onFocusChanged { fs ->

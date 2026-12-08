@@ -115,7 +115,7 @@ fun HomeScreen(
     LaunchedEffect(startupSettled) {
         if (startupSettled) onStartupReady()
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshApps() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshApps(force = false) }
     val personal by viewModel.personal.collectAsStateWithLifecycle()
     val sync by viewModel.syncStatus.collectAsStateWithLifecycle()
     val paging by viewModel.rowPaging.collectAsStateWithLifecycle()
@@ -187,44 +187,34 @@ private fun HomeContent(
     }
     val keys = remember(allRows) { allRows.map { row -> row.key.takeIf { row.focusable } } }
     if (spec.isTv) {
-        // Pre-focalizăm primul titlu și pre-decodăm fundalul, sigla și primele 2 rânduri în RAM cât timp rulează Splash-ul.
-        LaunchedEffect(splashVisible, firstHeroTarget, backdrop, keys, personal, catalog) {
-            if (!splashVisible) return@LaunchedEffect
+        // Pre-focalizăm primul titlu și pre-decodăm o singură dată fundalul, sigla și primele carduri cât rulează Splash-ul.
+        var splashWarmed by remember { mutableStateOf(false) }
+        LaunchedEffect(splashVisible, splashWarmed, firstHeroTarget, backdrop, keys) {
+            if (splashWarmed || !splashVisible) return@LaunchedEffect
             if (firstHeroTarget != null && backdrop != null && backdrop.focused == null) {
                 backdrop.focus(firstHeroTarget)
             }
-            firstHeroTarget?.backdropUrl?.let { url ->
+            val warmKey = keys.firstOrNull { it != null } ?: return@LaunchedEffect
+            val hero = firstHeroTarget ?: return@LaunchedEffect
+            splashWarmed = true
+            hero.backdropUrl?.let { url ->
                 context.imageLoader.enqueue(
                     ImageRequest.Builder(context)
                         .data(url)
-                        .size(960, 540)
+                        .size(854, 480)
                         .precision(Precision.INEXACT)
                         .build(),
                 )
             }
-            firstHeroTarget?.let { t -> launch { runCatching { viewModel.logo(t.kind, t.id) } } }
-            val warmKeys = keys.filterNotNull().take(2)
-            warmKeys.forEachIndexed { idx, rowKey ->
-                val (isWide, urls) = homeRowPreviewMedia(rowKey, personal, catalog)
-                prefetchImageUrls(
-                    context,
-                    urls,
-                    if (isWide) wideWPx else posterWPx,
-                    if (isWide) wideHPx else posterHPx,
-                    maxCount = if (idx == 0) 7 else 5,
-                )
-            }
-        }
-        // Pre-decodare tăcută pentru rândul următor după ce utilizatorul stă 400 ms pe rândul curent.
-        LaunchedEffect(listState, keys, personal, catalog) {
-            snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
-                .collectLatest { (firstIdx, scrolling) ->
-                    if (scrolling) return@collectLatest
-                    delay(400L)
-                    val nextKey = (firstIdx + 1 until keys.size).firstNotNullOfOrNull { keys[it] } ?: return@collectLatest
-                    val (isWide, urls) = homeRowPreviewMedia(nextKey, personal, catalog)
-                    prefetchImageUrls(context, urls, if (isWide) wideWPx else posterWPx, if (isWide) wideHPx else posterHPx, maxCount = 6)
-                }
+            launch { runCatching { viewModel.logo(hero.kind, hero.id) } }
+            val (isWide, urls) = homeRowPreviewMedia(warmKey, personal, catalog)
+            prefetchImageUrls(
+                context,
+                urls,
+                if (isWide) wideWPx else posterWPx,
+                if (isWide) wideHPx else posterHPx,
+                maxCount = 4,
+            )
         }
     }
     val firstFocusableIndex = keys.indexOfFirst { it != null }.takeIf { it >= 0 }

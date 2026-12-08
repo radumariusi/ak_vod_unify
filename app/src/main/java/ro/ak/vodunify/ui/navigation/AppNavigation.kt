@@ -480,5 +480,5 @@ private fun NavHostController.navigateTop(dest: TopDestination) {
 
 private val TopBarScrim = Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent))
 
-private const val MIN_SPLASH_MS = 5_500L
-private const val MAX_SPLASH_MS = 7_500L
+private const val MIN_SPLASH_MS = 5_000L
+private const val MAX_SPLASH_MS = 7_000L

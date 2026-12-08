@@ -83,16 +83,21 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
     }
     val background = MaterialTheme.colorScheme.background
     val context = LocalContext.current
-    val targetW = 960
-    val targetH = 540
+    val targetW = if (isTv) 854 else 960
+    val targetH = if (isTv) 480 else 540
     Box(modifier.clipToBounds()) {
         if (isTv) {
-            shown?.let { image ->
-                val request = remember(image, targetW, targetH, context) {
+            var lastLoadedKey by remember { mutableStateOf<coil.memory.MemoryCache.Key?>(null) }
+            val currentShown = shown
+            if (currentShown == null) {
+                lastLoadedKey = null
+            } else {
+                val request = remember(currentShown, targetW, targetH, context) {
                     ImageRequest.Builder(context)
-                        .data(image)
+                        .data(currentShown)
                         .size(targetW, targetH)
                         .precision(Precision.INEXACT)
+                        .apply { lastLoadedKey?.let { placeholderMemoryCacheKey(it) } }
                         .build()
                 }
                 AsyncImage(
@@ -100,6 +105,9 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alpha = opacity,
+                    onSuccess = { resultState ->
+                        resultState.result.memoryCacheKey?.let { lastLoadedKey = it }
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
