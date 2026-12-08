@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -36,6 +37,7 @@ fun TitleHero(
     val compactTv = spec.isTv && heroHeight < 185.dp
     Column(
         modifier
+            .semantics(mergeDescendants = true) {}
             .padding(horizontal = spec.screenPadding)
             .widthIn(max = 740.dp)
             .fillMaxWidth(if (spec.isCompact) 1f else 0.74f)

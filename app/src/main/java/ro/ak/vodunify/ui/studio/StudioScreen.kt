@@ -36,6 +36,7 @@ import ro.ak.vodunify.core.catalog.StudioDetails
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.ErrorPanel
 import ro.ak.vodunify.ui.components.FixedRowsScroll
+import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.ui.components.LoadState
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.NetworkImage
@@ -71,9 +72,10 @@ private fun StudioContent(
     var targetIndex by remember(studio.ref.id) { mutableIntStateOf(0) }
     var scrollTick by remember(studio.ref.id) { mutableIntStateOf(0) }
     if (spec.isTv) {
-        LaunchedEffect(scrollTick) {
+        val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
+        LaunchedEffect(scrollTick, animate) {
             if (scrollTick > 0 && (listState.firstVisibleItemIndex != targetIndex || listState.firstVisibleItemScrollOffset != 0)) {
-                listState.animateScrollToItem(targetIndex)
+                if (animate) listState.animateScrollToItem(targetIndex) else listState.scrollToItem(targetIndex)
             }
         }
     }

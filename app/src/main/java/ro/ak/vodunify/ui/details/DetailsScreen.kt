@@ -716,7 +716,7 @@ private fun EpisodeList(
 ) {
     val spec = layoutSpec()
     // Focusul intră pe următorul episod de văzut (sau pe primul).
-    val initial = remember { list.indexOfFirst { EpisodeNumber(it.season, it.number) == next }.coerceAtLeast(0) }
+    val initial = remember(list, next) { list.indexOfFirst { EpisodeNumber(it.season, it.number) == next }.coerceAtLeast(0) }
     val focus = remember { FocusRequester() }
     val state = rememberLazyListState(initial)
     if (spec.isTv) {
@@ -737,7 +737,7 @@ private fun EpisodeList(
                     episode = ep,
                     watched = number in watched,
                     isNext = number == next,
-                    modifier = Modifier.weight(1f).then(if (ep == list[initial]) Modifier.focusRequester(focus) else Modifier),
+                    modifier = Modifier.weight(1f).then(if (ep == list.getOrNull(initial)) Modifier.focusRequester(focus) else Modifier),
                     onClick = { onPlay(ep) },
                 )
                 if (canMark) {

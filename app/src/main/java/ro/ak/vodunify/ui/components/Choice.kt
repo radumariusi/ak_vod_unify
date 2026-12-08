@@ -232,8 +232,10 @@ fun <T> Dropdown(
     }
 }
 
+private val OnOffOptions = listOf(true, false)
+
 /** Comutator pornit / oprit ca listă cu două opțiuni (aceeași formă ca restul setărilor). */
 @Composable
 fun OnOffDropdown(label: String, value: Boolean, onSelect: (Boolean) -> Unit, on: String = "Pornit", off: String = "Oprit") {
-    Dropdown(label, value, listOf(true, false), { if (it) on else off }, onSelect)
+    Dropdown(label, value, OnOffOptions, { if (it) on else off }, onSelect)
 }

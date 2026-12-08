@@ -31,7 +31,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -125,17 +125,47 @@ fun FocusCard(
                 onFocused?.invoke()
             }
         }
+    val borderModifier = Modifier.drawWithCache {
+        val stroke = FocusBorderWidth.toPx()
+        val half = stroke / 2f
+        val corner = if (shape is CornerBasedShape) (shape.topStart.toPx(size, this) - half).coerceAtLeast(0f) else 0f
+        val cornerRadius = CornerRadius(corner, corner)
+        val strokeStyle = Stroke(width = stroke)
+        val outline = if (shape is CornerBasedShape) null else shape.createOutline(size, layoutDirection, this)
+        onDrawWithContent {
+            drawContent()
+            if (focusedState.value) {
+                if (outline == null) {
+                    drawRoundRect(
+                        color = FocusBorder,
+                        topLeft = Offset(half, half),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = cornerRadius,
+                        style = strokeStyle,
+                    )
+                } else {
+                    drawOutline(
+                        outline = outline,
+                        color = FocusBorder,
+                        style = strokeStyle,
+                    )
+                }
+            }
+        }
+    }
     if (onLongClick == null) {
         Box(
-            modifier = cardModifier.clickable(
-                interactionSource = interaction,
-                indication = LocalIndication.current,
-                role = Role.Button,
-                onClick = click,
-            ),
+            modifier = cardModifier
+                .clickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = click,
+                )
+                .then(borderModifier),
             propagateMinConstraints = true,
         ) {
-            FocusBorderBox(focusedState, shape, content)
+            content()
         }
         return
     }
@@ -172,43 +202,8 @@ fun FocusCard(
                 role = Role.Button,
                 onClick = { currentClick() },
                 onLongClick = { currentLong() },
-            ),
-        propagateMinConstraints = true,
-    ) {
-        FocusBorderBox(focusedState, shape, content)
-    }
-}
-
-@Composable
-private fun FocusBorderBox(
-    focused: State<Boolean>,
-    shape: Shape,
-    content: @Composable () -> Unit,
-) {
-    Box(
-        Modifier.drawWithContent {
-            drawContent()
-            if (focused.value) {
-                val stroke = FocusBorderWidth.toPx()
-                val half = stroke / 2f
-                if (shape is CornerBasedShape) {
-                    val radius = (shape.topStart.toPx(size, this) - half).coerceAtLeast(0f)
-                    drawRoundRect(
-                        color = FocusBorder,
-                        topLeft = Offset(half, half),
-                        size = Size(size.width - stroke, size.height - stroke),
-                        cornerRadius = CornerRadius(radius, radius),
-                        style = Stroke(width = stroke),
-                    )
-                } else {
-                    drawOutline(
-                        outline = shape.createOutline(size, layoutDirection, this),
-                        color = FocusBorder,
-                        style = Stroke(width = stroke),
-                    )
-                }
-            }
-        },
+            )
+            .then(borderModifier),
         propagateMinConstraints = true,
     ) {
         content()

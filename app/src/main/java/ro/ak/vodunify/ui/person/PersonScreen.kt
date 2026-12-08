@@ -45,6 +45,7 @@ import ro.ak.vodunify.ui.components.ErrorPanel
 import ro.ak.vodunify.ui.components.FilterChip
 import ro.ak.vodunify.ui.components.FocusCard
 import ro.ak.vodunify.ui.components.GridFocusScroll
+import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.ui.components.LoadState
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.NetworkImage
@@ -106,12 +107,13 @@ private fun PersonContent(person: PersonDetails) {
     var headerFocusTick by remember(person.id) { mutableIntStateOf(0) }
     val returning = returningFocus()
     if (spec.isTv) {
+        val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
         LaunchedEffect(person.id) {
             if (returning == null) runCatching { focus.requestFocus() }
         }
-        LaunchedEffect(headerFocusTick) {
+        LaunchedEffect(headerFocusTick, animate) {
             if (headerFocusTick > 0 && (grid.firstVisibleItemIndex != 0 || grid.firstVisibleItemScrollOffset != 0)) {
-                grid.animateScrollToItem(0)
+                if (animate) grid.animateScrollToItem(0) else grid.scrollToItem(0)
             }
         }
     }

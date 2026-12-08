@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -371,26 +372,36 @@ fun ViewingStatusBadge(watched: Boolean, modifier: Modifier = Modifier, size: Dp
     val ink = if (watched) Color(0xFF9CF5CE) else Color(0xFFFFCF76)
     val background = if (watched) Color(0xF210362E) else Color(0xF2332713)
     val stroke = (size / 16.dp).coerceIn(0.65f, 1.5f)
-    Canvas(
+    Box(
         modifier
             .size(size)
             .background(background, BadgeShape)
-            .semantics { contentDescription = if (watched) "Văzut" else "Văzut parțial" },
-    ) {
-        if (watched) {
-            val start = Offset(this.size.width * .24f, this.size.height * .51f)
-            val bend = Offset(this.size.width * .43f, this.size.height * .69f)
-            val end = Offset(this.size.width * .77f, this.size.height * .32f)
-            drawLine(ink, start, bend, (1.8f * stroke).dp.toPx(), StrokeCap.Round)
-            drawLine(ink, bend, end, (1.8f * stroke).dp.toPx(), StrokeCap.Round)
-        } else {
-            drawCircle(ink, radius = this.size.minDimension * .32f, style = Stroke((1.4f * stroke).dp.toPx()))
-            val top = center - Offset(0f, this.size.height * .18f)
-            val end = center + Offset(this.size.width * .12f, this.size.height * .07f)
-            drawLine(ink, top, center, (1.3f * stroke).dp.toPx(), StrokeCap.Round)
-            drawLine(ink, center, end, (1.3f * stroke).dp.toPx(), StrokeCap.Round)
-        }
-    }
+            .clearAndSetSemantics { contentDescription = if (watched) "Văzut" else "Văzut parțial" }
+            .drawWithCache {
+                if (watched) {
+                    val strokePx = (1.8f * stroke).dp.toPx()
+                    val start = Offset(this.size.width * .24f, this.size.height * .51f)
+                    val bend = Offset(this.size.width * .43f, this.size.height * .69f)
+                    val end = Offset(this.size.width * .77f, this.size.height * .32f)
+                    onDrawBehind {
+                        drawLine(ink, start, bend, strokePx, StrokeCap.Round)
+                        drawLine(ink, bend, end, strokePx, StrokeCap.Round)
+                    }
+                } else {
+                    val ringStyle = Stroke((1.4f * stroke).dp.toPx())
+                    val handStrokePx = (1.3f * stroke).dp.toPx()
+                    val radius = this.size.minDimension * .32f
+                    val boxCenter = Offset(this.size.width / 2f, this.size.height / 2f)
+                    val top = boxCenter - Offset(0f, this.size.height * .18f)
+                    val end = boxCenter + Offset(this.size.width * .12f, this.size.height * .07f)
+                    onDrawBehind {
+                        drawCircle(ink, radius = radius, center = boxCenter, style = ringStyle)
+                        drawLine(ink, top, boxCenter, handStrokePx, StrokeCap.Round)
+                        drawLine(ink, boxCenter, end, handStrokePx, StrokeCap.Round)
+                    }
+                }
+            },
+    )
 }
 
 /** Iconițele și eticheta intră pe rânduri suplimentare când posterul este îngust. */

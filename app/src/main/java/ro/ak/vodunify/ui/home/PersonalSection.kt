@@ -50,6 +50,7 @@ import ro.ak.vodunify.core.playback.PosterStage
 import ro.ak.vodunify.core.catalog.ReleaseChannel
 import ro.ak.vodunify.core.catalog.TitleKind
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import ro.ak.vodunify.ui.components.LocalBackdrop
 import ro.ak.vodunify.ui.components.rowSpacing
@@ -217,11 +218,11 @@ private fun WideCard(item: PersonalItem, rowKey: String) {
         // OK ținut apăsat: meniul titlului (Lista mea, văzut, scoate din Continuă vizionarea…).
         onLongClick = { item.asCatalogItem()?.let(actions.titleMenu) },
     ) {
-        Box(Modifier.fillMaxSize().semantics { contentDescription = listOfNotNull(item.title, item.subtitle).joinToString(", ") }) {
+        Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = listOfNotNull(item.title, item.subtitle).joinToString(", ") }) {
             // Cardul e mic: imaginea panoramică la 780 px, nu la 1280 (mai puțin de descărcat și decodat).
             NetworkImage(
                 item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl,
-                item.title,
+                null,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
                 targetSize = spec.cardWidth to spec.cardHeight,
@@ -302,10 +303,10 @@ private fun PersonalPoster(item: PersonalItem, rowKey: String) {
         onFocused = { focusedTitle(item, releaseBadge(item))?.let { backdrop?.focus(it) } },
         onLongClick = { item.asCatalogItem()?.let(actions.titleMenu) },
     ) {
-        Box(Modifier.fillMaxSize().semantics { contentDescription = listOfNotNull(item.title, item.subtitle).joinToString(", ") }) {
+        Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = listOfNotNull(item.title, item.subtitle).joinToString(", ") }) {
             NetworkImage(
                 item.posterUrl,
-                item.title,
+                null,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
                 targetSize = spec.posterWidth to spec.posterHeight,

@@ -81,7 +81,7 @@ internal fun MonthTitleLogos(
             titles.forEach { item ->
                 val id = item.isMovie to item.tmdbId
                 if (!logos.containsKey(id)) {
-                    launch { requests.withPermit { logos[id] = loadLogo(item) } }
+                    launch { requests.withPermit { logos[id] = runCatching { loadLogo(item) }.getOrNull() } }
                 }
             }
         }
