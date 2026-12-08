@@ -30,7 +30,7 @@ class PrefetchRowIndicesTest {
 
     @Test
     fun returnsFullWindowWhenEnoughItemsRemain() {
-        assertEquals(1..3, prefetchRowIndices(0, 10))
+        assertEquals(1..2, prefetchRowIndices(0, 10))
         assertEquals(4..6, prefetchRowIndices(3, 10, ahead = 3))
         assertEquals(6..9, prefetchRowIndices(5, 10, ahead = 4))
     }

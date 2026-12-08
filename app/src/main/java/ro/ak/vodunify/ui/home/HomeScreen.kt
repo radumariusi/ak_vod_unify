@@ -51,9 +51,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.size.Precision
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -145,11 +142,11 @@ private fun HomeContent(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    val currentPaging by rememberUpdatedState(paging)
+    val pagingState = rememberUpdatedState(paging)
     val allRows = remember(personalRows, catalog.rows, statusRow, viewModel) {
         personalRows + catalog.rows.map { row ->
             HomeRow(row.id, row.items.isNotEmpty() || row.serviceFallback != null) {
-                CatalogHomeRow(row, currentPaging[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
+                CatalogHomeRow(row, pagingState.value[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
             }
         } + listOfNotNull(statusRow)
     }
@@ -288,7 +285,7 @@ private fun HomeContent(
                 }
                 items(personalRows, key = { it.key }, contentType = { homeRowContentType(it) }) { it.content() }
                 items(catalog.rows, key = { it.id }, contentType = { "catalog_row" }) { row ->
-                    CatalogHomeRow(row, currentPaging[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
+                    CatalogHomeRow(row, pagingState.value[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
                 }
                 statusRow?.let { item(key = it.key, contentType = "status") { it.content() } }
                 item(key = "attribution", contentType = "attribution") { HomeAttribution(catalog) }
@@ -376,26 +373,14 @@ private fun Hero(
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
     val backdrop = LocalBackdrop.current
-    val context = LocalContext.current
     var index by rememberSaveable { mutableIntStateOf(0) }
     val promoted = items.getOrNull(index.coerceIn(0, (items.size - 1).coerceAtLeast(0)))?.let { FocusedTitle.of(it) }
     var settledFocus by remember { mutableStateOf(backdrop?.focused) }
     var hasFocus by remember { mutableStateOf(backdrop?.focused != null) }
-    val targetW = if (spec.isTv) 1280 else 960
-    val targetH = if (spec.isTv) 720 else 540
-    // Preîncărcăm fundalul înainte de debounce și evităm citirea directă a focusului în compoziție.
-    LaunchedEffect(backdrop, targetW, targetH) {
+    // Evităm citirea directă a focusului în compoziție și așteptăm stabilizarea înainte să decodăm fundalul.
+    LaunchedEffect(backdrop) {
         snapshotFlow { backdrop?.focused }.collectLatest { raw ->
             hasFocus = raw != null
-            raw?.backdropUrl?.let { url ->
-                context.imageLoader.enqueue(
-                    ImageRequest.Builder(context)
-                        .data(url)
-                        .size(targetW, targetH)
-                        .precision(Precision.INEXACT)
-                        .build(),
-                )
-            }
             if (settledFocus != null && raw != null && settledFocus != raw) delay(85)
             settledFocus = raw
         }

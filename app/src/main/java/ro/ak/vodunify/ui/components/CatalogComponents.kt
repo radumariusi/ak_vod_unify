@@ -62,6 +62,8 @@ import coil.size.Precision
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.PersonSummary
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
@@ -451,7 +453,7 @@ fun PlaceholderRow(title: String, message: String) {
 }
 
 /** Indicii următoarelor carduri dintr-un rând orizontal, de preîncărcat înainte să intre în ecran. */
-internal fun prefetchRowIndices(lastVisibleIndex: Int, totalCount: Int, ahead: Int = 3): IntRange =
+internal fun prefetchRowIndices(lastVisibleIndex: Int, totalCount: Int, ahead: Int = 2): IntRange =
     if (lastVisibleIndex >= 0 && lastVisibleIndex + 1 < totalCount && ahead > 0) {
         (lastVisibleIndex + 1)..minOf(totalCount - 1, lastVisibleIndex + ahead)
     } else {
@@ -465,12 +467,13 @@ fun PrefetchRowImages(
     count: Int,
     width: Dp,
     height: Dp,
-    ahead: Int = 3,
+    ahead: Int = 2,
     urlAt: (Int) -> String?,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val currentUrlAt by rememberUpdatedState(urlAt)
+    val scrollActive = LocalScrollActive.current
     val wPx = with(density) { width.roundToPx() }.coerceAtLeast(1)
     val hPx = with(density) { height.roundToPx() }.coerceAtLeast(1)
     val seen = remember(wPx, hPx) { LinkedHashSet<String>() }
@@ -479,11 +482,14 @@ fun PrefetchRowImages(
             .distinctUntilChanged()
             .collectLatest { last ->
                 if (last == null) return@collectLatest
-                delay(60L)
+                if (scrollActive()) {
+                    snapshotFlow { scrollActive() }.filter { !it }.first()
+                }
+                delay(350L)
                 for (i in prefetchRowIndices(last, count, ahead)) {
                     val url = currentUrlAt(i)?.takeIf { it.isNotBlank() } ?: continue
                     if (url in seen) continue
-                    if (seen.size >= 120) {
+                    if (seen.size >= 80) {
                         val eldest = seen.iterator()
                         if (eldest.hasNext()) {
                             eldest.next()

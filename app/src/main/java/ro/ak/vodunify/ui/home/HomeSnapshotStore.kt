@@ -31,6 +31,7 @@ data class HomeSnapshot(
     val catalog: HomeCatalog? = null,
     val personal: PersonalRows? = null,
     val releaseRefresh: HomeReleaseRefresh? = null,
+    val catalogSavedAt: Long = 0L,
 )
 
 @Serializable
@@ -66,7 +67,13 @@ class HomeSnapshotStore @Inject constructor(@ApplicationContext context: Context
         return memory
     }
 
-    fun saveCatalog(catalog: HomeCatalog) = save { it.copy(catalog = catalog) }
+    fun saveCatalog(catalog: HomeCatalog) = save {
+        it.copy(catalog = catalog, catalogSavedAt = System.currentTimeMillis())
+    }
+
+    fun catalogIsFresh(maxAgeMs: Long): Boolean = memory?.catalogSavedAt?.let {
+        it > 0L && System.currentTimeMillis() - it in 0 until maxAgeMs
+    } == true
 
     fun releasesAreFresh(key: String): Boolean = memory?.releaseRefresh?.let {
         it.key == key && System.currentTimeMillis() - it.at in 0 until RELEASES_TTL

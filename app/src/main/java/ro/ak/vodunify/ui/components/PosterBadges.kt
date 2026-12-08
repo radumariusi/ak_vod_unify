@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -172,7 +173,7 @@ private object AppIcons {
         peek(packageName) ?: withContext(Dispatchers.IO) {
             val pm = context.packageManager
             val app = runCatching { pm.getApplicationInfo(packageName, 0) }.getOrNull()
-            val bitmap = app?.let { runCatching { pm.getApplicationIcon(it).toBitmap(96, 96).asImageBitmap() }.getOrNull() }
+            val bitmap = app?.let { runCatching { pm.getApplicationIcon(it).toBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap() }.getOrNull() }
             val label = app?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }
             InstalledIcon(bitmap, label).also { cache.put(packageName, it) }
         }
@@ -184,16 +185,20 @@ private object AppIcons {
 private fun SquareLogo(url: String, fallback: Painter?, modifier: Modifier = Modifier, onLoadError: () -> Unit = {}) {
     val context = LocalContext.current
     val sizePx = with(LocalDensity.current) { BadgeHeight.roundToPx() }.coerceAtLeast(16)
-    val model = remember(url, sizePx, context) {
+    // Decodare supersampled în ARGB_8888 + FilterQuality.High ca siglele să rămână clare pe TV cu DPI mic.
+    val decodePx = maxOf(sizePx * 3, 96)
+    val model = remember(url, decodePx, context) {
         ImageRequest.Builder(context)
             .data(url)
-            .size(sizePx, sizePx)
+            .size(decodePx, decodePx)
+            .allowRgb565(false)
             .build()
     }
     AsyncImage(
         model = model,
         contentDescription = null,
         contentScale = ContentScale.Crop,
+        filterQuality = FilterQuality.High,
         placeholder = fallback,
         error = fallback,
         onError = { onLoadError() },
@@ -251,6 +256,7 @@ fun AppIconBadge(
             icon,
             contentDescription = null,
             contentScale = ContentScale.Crop,
+            filterQuality = FilterQuality.High,
             modifier = modifier.size(BadgeHeight).clip(BadgeShape),
         )
         !name.isNullOrBlank() -> LetterLogo(name, modifier)
@@ -280,7 +286,7 @@ class PosterBadgeLookup(
 )
 
 private val EmptyPosterActivityState: State<Map<String, PosterActivity>> = mutableStateOf(emptyMap())
-val LocalPosterBadge = staticCompositionLocalOf<PosterBadgeLookup?> { null }
+val LocalPosterBadge = compositionLocalOf<PosterBadgeLookup?> { null }
 val LocalPosterActivity = staticCompositionLocalOf<State<Map<String, PosterActivity>>> { EmptyPosterActivityState }
 val LocalPosterEpisodeTotal = staticCompositionLocalOf<TitleLookup<Int>?> { null }
 
