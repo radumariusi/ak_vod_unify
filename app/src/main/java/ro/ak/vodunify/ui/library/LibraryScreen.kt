@@ -61,13 +61,7 @@ import ro.ak.vodunify.ui.components.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import ro.ak.vodunify.ui.components.prefetchImageUrls
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.navigation.TabBackToStart
@@ -283,21 +277,6 @@ private fun LibraryRows(
     LaunchedEffect(returning, returnRow) {
         if (returnRow != null && returnRow >= 0 && list.layoutInfo.visibleItemsInfo.none { it.index == returnRow }) {
             list.scrollToItem(returnRow)
-        }
-    }
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val posterWPx = with(density) { spec.posterWidth.roundToPx() }
-    val posterHPx = with(density) { spec.posterHeight.roundToPx() }
-    if (spec.isTv) {
-        LaunchedEffect(list, state.rows) {
-            snapshotFlow { list.firstVisibleItemIndex to list.isScrollInProgress }
-                .collectLatest { (firstIdx, scrolling) ->
-                    if (scrolling) return@collectLatest
-                    delay(400L)
-                    val nextRow = state.rows.getOrNull(firstIdx + 1) ?: return@collectLatest
-                    prefetchImageUrls(context, nextRow.items.asSequence().map { it.posterUrl }, posterWPx, posterHPx, maxCount = 6)
-                }
         }
     }
     Column(Modifier.fillMaxSize()) {

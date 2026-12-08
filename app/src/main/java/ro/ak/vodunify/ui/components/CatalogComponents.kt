@@ -229,6 +229,7 @@ fun PosterCard(
     rowKey: String = "",
     fillCell: Boolean = false,
     badge: BadgeSpec? = null,
+    targetSize: Pair<Dp, Dp>? = null,
 ) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
@@ -250,7 +251,7 @@ fun PosterCard(
                 item.title,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
-                targetSize = if (fillCell) (spec.posterWidth * 1.15f) to (spec.posterHeight * 1.15f) else spec.posterWidth to spec.posterHeight,
+                targetSize = targetSize ?: if (fillCell) (spec.posterWidth * 1.15f) to (spec.posterHeight * 1.15f) else spec.posterWidth to spec.posterHeight,
             )
             PosterRatings(item.kind, item.id, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.id, Modifier.align(Alignment.TopEnd).padding(4.dp), episodeCount = item.episodeCount)

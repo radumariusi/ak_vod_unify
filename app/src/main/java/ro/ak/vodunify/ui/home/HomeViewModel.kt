@@ -106,7 +106,8 @@ class HomeViewModel @Inject constructor(
     @Volatile private var currentShelves = emptyMap<String, ServiceShelf>()
     private var generation = 0L
 
-    fun refreshApps() {
+    fun refreshApps(force: Boolean = true) {
+        if (!force && installed.value == null && refreshInstalled?.isActive == true) return
         refreshInstalled?.cancel()
         refreshInstalled = viewModelScope.launch {
             val apps = withContext(Dispatchers.IO) {
@@ -223,7 +224,7 @@ class HomeViewModel @Inject constructor(
                 val day = last.airDate ?: return@async card
                 val episodes = mutableListOf(last)
                 try {
-                    artGate.withPermit {
+                    releaseGate.withPermit {
                         var number = last.season
                         while (number >= 1) {
                             val season = catalog.season(show.releases.item.id, number, s.settings)
@@ -270,7 +271,7 @@ class HomeViewModel @Inject constructor(
             s.followed.map { (kind, id) ->
                 async {
                     snapshots.releases("${kind.path}:$id:${s.settings.apiLanguage}") {
-                        artGate.withPermit { runCatching { catalog.releases(kind, id, s.settings) }.getOrNull() }
+                        releaseGate.withPermit { runCatching { catalog.releases(kind, id, s.settings) }.getOrNull() }
                     }?.let { FollowedTitle(it) }
                 }
             }.awaitAll().filterNotNull()
@@ -282,7 +283,7 @@ class HomeViewModel @Inject constructor(
         movies.take(RELEASES_LIMIT).map { f ->
             async {
                 val list = snapshots.movieReleases(f.releases.item.id) {
-                    artGate.withPermit { runCatching { calendar.movieReleases(f.releases.item.id) }.getOrNull() }?.map(::toEvent)
+                    releaseGate.withPermit { runCatching { calendar.movieReleases(f.releases.item.id) }.getOrNull() }?.map(::toEvent)
                 }
                 if (list.isNullOrEmpty()) f else f.copy(releases = f.releases.copy(movieReleases = list))
             }
@@ -327,6 +328,7 @@ class HomeViewModel @Inject constructor(
         },
     )
     private val artGate = Semaphore(6)
+    private val releaseGate = Semaphore(2)
 
     private fun artKey(kind: TitleKind, tmdbId: Long, settings: CatalogSettings) =
         "${kind.path}:$tmdbId:${settings.apiLanguage}"
@@ -422,6 +424,21 @@ class HomeViewModel @Inject constructor(
                 currentShelves = shelves.associateBy { it.rowId }
                 val gen = ++generation
                 val previous = (_state.value as? LoadState.Data)?.value
+                val serviceIds = shelves.map { it.rowId }
+                val previousServiceRows = previous?.rows?.filter { it.id.startsWith("service_") }.orEmpty()
+                if (reloadCount == 0 && previous != null && previous.rows.isNotEmpty() &&
+                    snapshots.catalogIsFresh(CATALOG_FRESH_MS) &&
+                    previousServiceRows.map { it.id } == serviceIds &&
+                    previousServiceRows.none { it.serviceFallback?.reason == ServiceCatalogStatus.CHECKING }
+                ) {
+                    val generalPaging = previous.rows
+                        .filter { !it.id.startsWith("service_") }
+                        .associate { it.id to HomeRowPaging(nextPage = 3, hasMore = true) }
+                    val servicePaging = serviceIds.associateWith { HomeRowPaging(nextPage = 2, hasMore = true) }
+                    _rowPaging.value = generalPaging + servicePaging
+                    _catalogHydrated.value = true
+                    return@collectLatest
+                }
                 val pending = (snapshots.memory?.catalog ?: previous ?: HomeCatalog(emptyList(), emptyList()))
                     .withInstalledServices(shelves, ServiceCatalogStatus.CHECKING)
                 if (previous != null || pending.rows.isNotEmpty()) _state.value = LoadState.Data(pending)
@@ -624,7 +641,7 @@ class HomeViewModel @Inject constructor(
         const val RELEASES_LIMIT = 150
 
         const val RELEASE_REFRESH_DELAY_MS = 1_200L
-        const val RELEASE_REFRESH_STAGGER_MS = 9_000L
+        const val RELEASE_REFRESH_STAGGER_MS = 25_000L
         val CATALOG_FRESH_MS = TimeUnit.MINUTES.toMillis(20)
         const val FRESH_REFRESH_DELAY_MS = 8_000L
         const val STALE_REFRESH_DELAY_MS = 4_000L

@@ -1,11 +1,10 @@
 package ro.ak.vodunify.ui.navigation
 
-import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.combine
@@ -37,7 +36,6 @@ import javax.inject.Inject
  */
 @HiltViewModel
 class PosterBadgesViewModel @Inject constructor(
-    @ApplicationContext private val appContext: Context,
     private val badges: PosterBadges,
     playback: PlaybackPreferences,
     tracking: TrackingRepository,
@@ -48,18 +46,13 @@ class PosterBadgesViewModel @Inject constructor(
     private val discoverSnapshots: DiscoverSnapshotStore,
 ) : ViewModel() {
     init {
-        // Preîncărcare ușoară de pe disc/cache în timpul ecranului de pornire ca filele și etichetele să apară instant.
+        // Preîncărcare eșalonată după instantaneul Acasă, ca pornirea și derularea inițială să nu concureze pe disc/IPC.
         viewModelScope.launch(Dispatchers.IO) {
-            launch { runCatching { librarySnapshots.load() } }
-            launch { runCatching { discoverSnapshots.load() } }
-            launch { runCatching { logos.warm() } }
-            launch {
-                runCatching {
-                    badges.warmInstalled()
-                    val pkgs = resolver.profileApps(includeServicesWithoutLauncher = true).values.map { it.packageName }
-                    ro.ak.vodunify.ui.components.warmAppIcons(appContext, pkgs)
-                }
-            }
+            delay(1_800L)
+            runCatching { logos.warm() }
+            runCatching { badges.warmInstalled() }
+            runCatching { discoverSnapshots.load() }
+            runCatching { librarySnapshots.load() }
         }
     }
     val profileVersion = resolver.profileVersion

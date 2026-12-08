@@ -1,7 +1,7 @@
 package ro.ak.vodunify.ui.components
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
@@ -215,16 +215,15 @@ private fun FocusBorderBox(
     }
 }
 
-/** Starea animației de scalare la focus: evită corutine inactive pe sute de carduri și mutarea lanțului de modificatori. */
+/** Starea animației de scalare la focus: un singur state observabil, fără corutine inactive sau desincronizări la citirea inițială. */
 @Stable
 internal class FocusScaleState {
-    val anim = Animatable(1f)
-    private val instantScale = mutableFloatStateOf(1f)
-    private var useInstant = false
+    private val _scale = mutableFloatStateOf(1f)
+    private var targetScaleValue: Float = 1f
     private var job: Job? = null
 
     val currentScale: Float
-        get() = if (useInstant) instantScale.floatValue else anim.value
+        get() = _scale.floatValue
 
     fun update(focused: Boolean, targetScale: Float, scope: CoroutineScope, instant: Boolean = false) {
         if (targetScale == 1f) return
@@ -232,15 +231,21 @@ internal class FocusScaleState {
         if (instant) {
             job?.cancel()
             job = null
-            useInstant = true
-            if (instantScale.floatValue != target) instantScale.floatValue = target
+            targetScaleValue = target
+            if (_scale.floatValue != target) _scale.floatValue = target
             return
         }
-        useInstant = false
-        if (anim.targetValue == target && (job?.isActive == true || anim.value == target)) return
+        if (targetScaleValue == target && (job?.isActive == true || _scale.floatValue == target)) return
+        targetScaleValue = target
         job?.cancel()
         job = scope.launch {
-            anim.animateTo(target, tween(durationMillis = 80, easing = FastOutSlowInEasing))
+            animate(
+                initialValue = _scale.floatValue,
+                targetValue = target,
+                animationSpec = tween(durationMillis = 80, easing = FastOutSlowInEasing),
+            ) { value, _ ->
+                _scale.floatValue = value
+            }
         }
     }
 }

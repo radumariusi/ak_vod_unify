@@ -169,14 +169,8 @@ internal fun clearAppIconCache() {
     AppIcons.clear()
 }
 
-internal suspend fun warmAppIcons(context: Context, packages: Collection<String>) {
-    packages.asSequence().filter { it.isNotBlank() }.distinct().forEach { pkg ->
-        runCatching { AppIcons.load(context, pkg) }
-    }
-}
-
 /**
- * Iconițele aplicațiilor, citite din sistem în fundal la densitate maximă (xxxhdpi) și partajate între postere.
+ * Iconițele aplicațiilor, citite din sistem în fundal la dimensiune potrivită (64 px) și partajate între postere.
  */
 private object AppIcons {
     data class InstalledIcon(val bitmap: ImageBitmap?, val label: String?)
@@ -195,17 +189,18 @@ private object AppIcons {
             val pm = context.packageManager
             val app = runCatching { pm.getApplicationInfo(packageName, 0) }.getOrNull()
             val drawable = app?.let { info ->
-                runCatching {
-                    if (info.icon != 0) {
+                val defaultDrawable = runCatching { pm.getApplicationIcon(info) }.getOrNull()
+                if (defaultDrawable == null || (defaultDrawable.intrinsicWidth in 1 until 64 && info.icon != 0)) {
+                    runCatching {
                         pm.getResourcesForApplication(info)
-                            .getDrawableForDensity(info.icon, android.util.DisplayMetrics.DENSITY_XXXHIGH, null)
-                    } else {
-                        null
-                    }
-                }.getOrNull() ?: runCatching { pm.getApplicationIcon(info) }.getOrNull()
+                            .getDrawableForDensity(info.icon, android.util.DisplayMetrics.DENSITY_XHIGH, null)
+                    }.getOrNull() ?: defaultDrawable
+                } else {
+                    defaultDrawable
+                }
             }
             val bitmap = drawable?.let {
-                runCatching { it.toBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap() }.getOrNull()
+                runCatching { it.toBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap() }.getOrNull()
             }
             val label = app?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }
             InstalledIcon(bitmap, label).also { cache.put(packageName, it) }
@@ -223,7 +218,7 @@ private fun SquareLogo(
     onLoadError: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val decodePx = 128
+    val decodePx = 64
     val model = remember(url, decodePx, context) {
         ImageRequest.Builder(context)
             .data(url)
@@ -235,7 +230,7 @@ private fun SquareLogo(
         model = model,
         contentDescription = null,
         contentScale = ContentScale.Crop,
-        filterQuality = FilterQuality.High,
+        filterQuality = FilterQuality.Medium,
         placeholder = fallback,
         error = fallback,
         onError = { onLoadError() },
@@ -294,7 +289,7 @@ fun AppIconBadge(
             icon,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            filterQuality = FilterQuality.High,
+            filterQuality = FilterQuality.Medium,
             modifier = modifier.size(iconSize).clip(BadgeShape),
         )
         !name.isNullOrBlank() -> LetterLogo(name, modifier, size = iconSize)

@@ -30,20 +30,27 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var driveSync: DriveSyncRepository
     private var coldStartResume = true
     private val resumeHandler = Handler(Looper.getMainLooper())
-    private var deferredResumeTask: Runnable? = null
+    private var deferredScrobbleTask: Runnable? = null
+    private var deferredDriveTask: Runnable? = null
 
     override fun onResume() {
         super.onResume()
         if (coldStartResume) {
             coldStartResume = false
-            deferredResumeTask?.let(resumeHandler::removeCallbacks)
-            val task = Runnable {
-                deferredResumeTask = null
+            deferredScrobbleTask?.let(resumeHandler::removeCallbacks)
+            deferredDriveTask?.let(resumeHandler::removeCallbacks)
+            val scrobbleTask = Runnable {
+                deferredScrobbleTask = null
                 scrobblePuller.onForegroundChanged(true)
+            }
+            val driveTask = Runnable {
+                deferredDriveTask = null
                 driveSync.onForeground()
             }
-            deferredResumeTask = task
-            resumeHandler.postDelayed(task, 6_000L)
+            deferredScrobbleTask = scrobbleTask
+            deferredDriveTask = driveTask
+            resumeHandler.postDelayed(scrobbleTask, 2_500L)
+            resumeHandler.postDelayed(driveTask, 18_000L)
         } else {
             scrobblePuller.onForegroundChanged(true)
             driveSync.onForeground()
@@ -51,8 +58,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        deferredResumeTask?.let(resumeHandler::removeCallbacks)
-        deferredResumeTask = null
+        deferredScrobbleTask?.let(resumeHandler::removeCallbacks)
+        deferredScrobbleTask = null
+        deferredDriveTask?.let(resumeHandler::removeCallbacks)
+        deferredDriveTask = null
         scrobblePuller.onForegroundChanged(false)
         super.onPause()
     }

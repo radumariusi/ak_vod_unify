@@ -96,11 +96,23 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
         val isTv = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
         return ImageLoader.Builder(this)
-            .okHttpClient { okHttp.get() }
+            .okHttpClient {
+                okHttp.get().newBuilder()
+                    .dispatcher(
+                        okhttp3.Dispatcher().apply {
+                            maxRequests = if (isTv) 16 else 32
+                            maxRequestsPerHost = if (isTv) 4 else 8
+                        },
+                    )
+                    .build()
+            }
+            .bitmapFactoryMaxParallelism(if (isTv) 2 else 4)
             .allowRgb565(true)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(if (isTv) 0.12 else 0.18)
+                    .apply {
+                        if (isTv) maxSizeBytes(24 * 1024 * 1024) else maxSizePercent(0.18)
+                    }
                     .build()
             }
             .diskCache {
@@ -117,11 +129,14 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            runCatching { createdImageLoader?.memoryCache?.clear() }
-            ro.ak.vodunify.ui.components.clearAppIconCache()
-        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
-            runCatching { createdImageLoader?.memoryCache?.trimMemory(level) }
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                runCatching { createdImageLoader?.memoryCache?.clear() }
+                ro.ak.vodunify.ui.components.clearAppIconCache()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                runCatching { createdImageLoader?.memoryCache?.trimMemory(level) }
+            }
         }
     }
 
@@ -134,7 +149,7 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
     private companion object {
         const val KEY_VACUUM_V9 = "vacuum_v9"
         const val KEY_LAST_TMDB_PRUNE_AT = "last_tmdb_prune_at"
-        const val STARTUP_SERVICES_DELAY_MS = 12_000L
-        const val STARTUP_MAINTENANCE_DELAY_MS = 20_000L
+        const val STARTUP_SERVICES_DELAY_MS = 35_000L
+        const val STARTUP_MAINTENANCE_DELAY_MS = 60_000L
     }
 }
