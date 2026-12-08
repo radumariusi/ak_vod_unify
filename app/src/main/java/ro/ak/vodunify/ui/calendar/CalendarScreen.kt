@@ -307,20 +307,22 @@ private fun CalendarDateControls(state: CalendarUiState, viewModel: CalendarView
 
 @Composable
 private fun Summary(state: CalendarUiState) {
-    val s = state.summary
-    val parts = buildList {
-        add("${s.count} ${state.tab.noun}")
-        add("ora României (≈ = estimat)")
-        if (s.rejected > 0) add("${s.rejected} sub prag")
-        if (s.hiddenByCategory > 0) add("${s.hiddenByCategory} din categorii ascunse")
-        if (s.hiddenByUser > 0) add("${s.hiddenByUser} ascunse de tine")
-        if (state.onlyFollowed) add("doar ce urmărești")
-        if (state.onlyMyApps && s.notOnMyApps > 0) add("${s.notOnMyApps} pe aplicații pe care nu le ai")
-        add(if (s.usedImdb) "note IMDb (OMDb)" else "note TMDb")
-        add("ține apăsat pentru „Alege unde vezi”")
+    val summaryText = remember(state.summary, state.tab, state.onlyFollowed, state.onlyMyApps) {
+        val s = state.summary
+        buildList {
+            add("${s.count} ${state.tab.noun}")
+            add("ora României (≈ = estimat)")
+            if (s.rejected > 0) add("${s.rejected} sub prag")
+            if (s.hiddenByCategory > 0) add("${s.hiddenByCategory} din categorii ascunse")
+            if (s.hiddenByUser > 0) add("${s.hiddenByUser} ascunse de tine")
+            if (state.onlyFollowed) add("doar ce urmărești")
+            if (state.onlyMyApps && s.notOnMyApps > 0) add("${s.notOnMyApps} pe aplicații pe care nu le ai")
+            add(if (s.usedImdb) "note IMDb (OMDb)" else "note TMDb")
+            add("ține apăsat pentru „Alege unde vezi”")
+        }.joinToString(" · ")
     }
     Text(
-        parts.joinToString(" · "),
+        summaryText,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = layoutSpec().screenPadding, vertical = 6.dp),

@@ -118,10 +118,28 @@ class LibraryViewModel @Inject constructor(
     }
         .debounce { if (computed) 250L else 0L }
         .transformLatest { raw ->
+            if (!computed) seedArtFromSnapshot(snapshots.memory, raw.settings.apiLanguage)
             val initial = show(raw)
             val missing = if (!catalog.isConfigured) emptyList() else {
-                val shown = (initial.items + initial.rows.flatMap { it.items }).mapNotNull { item ->
-                    item.tmdbId?.let { ArtKey(item.kind, it, raw.settings.apiLanguage) }
+                val shown = buildList {
+                    if (initial.rows.isNotEmpty()) {
+                        val maxHead = 10
+                        for (i in 0 until maxHead) {
+                            for (row in initial.rows) {
+                                val item = row.items.getOrNull(i) ?: continue
+                                item.tmdbId?.let { add(ArtKey(item.kind, it, raw.settings.apiLanguage)) }
+                            }
+                        }
+                        for (row in initial.rows) {
+                            row.items.drop(maxHead).forEach { item ->
+                                item.tmdbId?.let { add(ArtKey(item.kind, it, raw.settings.apiLanguage)) }
+                            }
+                        }
+                    } else {
+                        initial.items.forEach { item ->
+                            item.tmdbId?.let { add(ArtKey(item.kind, it, raw.settings.apiLanguage)) }
+                        }
+                    }
                 }
                 val series = raw.series.mapNotNull { (key, entry) ->
                     entry.tmdbId?.takeUnless { HiddenTitles.isHidden(raw.hidden, key, entry.lastAt) }
@@ -139,12 +157,10 @@ class LibraryViewModel @Inject constructor(
                 val headChanged = coroutineScope { head.map { key -> async { refreshArt(key, raw.settings) } }.awaitAll() }.any { it }
                 if (headChanged || holdingDiskSnapshot) emit(show(raw))
                 if (tail.isNotEmpty()) {
-                    var tailChanged = false
-                    tail.chunked(48).forEach { batch ->
+                    tail.chunked(24).forEach { batch ->
                         val changed = coroutineScope { batch.map { key -> async { refreshArt(key, raw.settings) } }.awaitAll() }.any { it }
-                        if (changed) tailChanged = true
+                        if (changed) emit(show(raw))
                     }
-                    if (tailChanged) emit(show(raw))
                 }
             } else if (holdingDiskSnapshot) {
                 emit(initial)
@@ -290,6 +306,33 @@ class LibraryViewModel @Inject constructor(
     private fun art(kind: TitleKind, tmdbId: Long?, settings: CatalogSettings): CatalogItem? =
         tmdbId?.let { artCache[ArtKey(kind, it, settings.apiLanguage)]?.item }
 
+    private fun seedArtFromSnapshot(snap: LibraryUiState?, lang: String) {
+        snap ?: return
+        val all = snap.items + snap.rows.flatMap { it.items }
+        all.forEach { item ->
+            val id = item.tmdbId ?: return@forEach
+            val key = ArtKey(item.kind, id, lang)
+            if (artCache[key] == null && item.posterUrl != null) {
+                artCache.put(
+                    key,
+                    CachedArt(
+                        CatalogItem(
+                            id = id,
+                            kind = item.kind,
+                            title = item.title,
+                            year = null,
+                            overview = "",
+                            posterUrl = item.posterUrl,
+                            backdropUrl = null,
+                            rating = item.rating,
+                        ),
+                        loadedAt = 0L,
+                    ),
+                )
+            }
+        }
+    }
+
     private suspend fun refreshArt(key: ArtKey, settings: CatalogSettings): Boolean = artGate.withPermit {
         val previous = artCache[key]
         if (previous?.isFresh() == true) return@withPermit false
@@ -315,6 +358,6 @@ class LibraryViewModel @Inject constructor(
         const val GRID_ITEMS = 120
 
         /** Câte titluri se încarcă inițial / pe pas într-un rând (infinite scroll). */
-        const val ROW_ITEMS = 60
+        const val ROW_ITEMS = 24
     }
 }

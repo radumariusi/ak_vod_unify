@@ -322,13 +322,13 @@ private fun PersonalPoster(item: PersonalItem, rowKey: String) {
     }
 }
 
-private fun wideBadge(item: PersonalItem): BadgeSpec = BadgeSpec.PlaybackSource(item.appPackage)
+internal fun wideBadge(item: PersonalItem): BadgeSpec = BadgeSpec.PlaybackSource(item.appPackage)
 
 /**
  * Sigla posterelor din „În curând” / „Noutăți”: la filme, unde apare la data de jos (cinema România sau SUA,
  * aplicația serviciului de streaming ori „Digital”); altfel (null) sigla obișnuită a titlului.
  */
-private fun releaseBadge(item: PersonalItem): BadgeSpec? {
+internal fun releaseBadge(item: PersonalItem): BadgeSpec? {
     if (item.kind == TitleKind.TV && item.episodeCode != null) return BadgeSpec.InProgress
     val release = item.release ?: return null
     if (release.channel == ReleaseChannel.STREAMING &&
@@ -349,7 +349,7 @@ private fun releaseBadge(item: PersonalItem): BadgeSpec? {
     }
 }
 
-private fun focusedTitle(item: PersonalItem, badge: BadgeSpec?): FocusedTitle? {
+internal fun focusedTitle(item: PersonalItem, badge: BadgeSpec?): FocusedTitle? {
     val id = item.tmdbId ?: return null
     return FocusedTitle(
         kind = item.kind,

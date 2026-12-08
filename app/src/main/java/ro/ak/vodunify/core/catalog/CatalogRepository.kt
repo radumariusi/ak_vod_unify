@@ -394,6 +394,25 @@ class CatalogRepository @Inject constructor(
         return details
     }
 
+    /** Detalii după un singur apel TMDb (descrierea de rezervă în engleză se poate aduce separat, fără a bloca ecranul). */
+    suspend fun detailsFast(kind: TitleKind, id: Long, settings: CatalogSettings): TitleDetails {
+        val dto = tmdb.get("${kind.path}/$id", detailsParams(settings), TmdbTitleDetails.serializer())
+        val overview = TmdbMappers.cleanOverview(dto.overview) ?: if (settings.language == ContentLanguage.ROMANIAN) {
+            tmdb.getCached("${kind.path}/$id", mapOf("language" to "en-US"), TmdbTitleDetails.serializer())
+                ?.value?.overview?.let(TmdbMappers::cleanOverview).orEmpty()
+        } else {
+            ""
+        }
+        val details = mapDetails(kind, dto, overview, settings)
+        runCatching { persist(details) }
+        return details
+    }
+
+    suspend fun englishOverview(kind: TitleKind, id: Long): String? = runCatching {
+        tmdb.get("${kind.path}/$id", mapOf("language" to "en-US"), TmdbTitleDetails.serializer())
+            .overview.let(TmdbMappers::cleanOverview)
+    }.getOrNull()
+
     private fun mapDetails(kind: TitleKind, dto: TmdbTitleDetails, overview: String, settings: CatalogSettings): TitleDetails {
         val isMovie = kind == TitleKind.MOVIE
         val translated = if (isMovie) dto.title else dto.name

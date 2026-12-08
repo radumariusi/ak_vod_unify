@@ -1,6 +1,7 @@
 package ro.ak.vodunify
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.pm.PackageManager
 import coil.ImageLoader
@@ -35,6 +36,7 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
     @Inject lateinit var db: Lazy<VodDatabase>
     @Inject lateinit var tmdbCache: Lazy<TmdbCacheDao>
     @Inject lateinit var driveSync: Lazy<DriveSyncRepository>
+    @Volatile private var createdImageLoader: ImageLoader? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -98,7 +100,7 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
             .allowRgb565(true)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(if (isTv) 0.20 else 0.22)
+                    .maxSizePercent(if (isTv) 0.12 else 0.18)
                     .build()
             }
             .diskCache {
@@ -110,6 +112,23 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
             .crossfade(if (isTv) 0 else 150)
             .respectCacheHeaders(false)
             .build()
+            .also { createdImageLoader = it }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            runCatching { createdImageLoader?.memoryCache?.clear() }
+            ro.ak.vodunify.ui.components.clearAppIconCache()
+        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            runCatching { createdImageLoader?.memoryCache?.trimMemory(level) }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { createdImageLoader?.memoryCache?.clear() }
+        ro.ak.vodunify.ui.components.clearAppIconCache()
     }
 
     private companion object {

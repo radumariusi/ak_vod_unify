@@ -405,7 +405,7 @@ private fun LibraryCard(item: LibraryItem, rowKey: String = "library", fillCell:
                 item.title,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
-                targetSize = if (fillCell) (spec.posterWidth * 1.35f) to (spec.posterHeight * 1.35f) else spec.posterWidth to spec.posterHeight,
+                targetSize = if (fillCell) (spec.posterWidth * 1.15f) to (spec.posterHeight * 1.15f) else spec.posterWidth to spec.posterHeight,
             )
             PosterRatings(item.kind, item.tmdbId, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.tmdbId, Modifier.align(Alignment.TopEnd).padding(4.dp), stage = item.posterStage)

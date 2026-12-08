@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val config = LocalConfiguration.current
             val spec = remember(isTv, config.screenWidthDp) { layoutSpecFor(isTv, config.screenWidthDp) }
-            VodUnifyTheme {
+            VodUnifyTheme(isTv = isTv) {
                 CompositionLocalProvider(LocalLayoutSpec provides spec) {
                     Box(
                         Modifier

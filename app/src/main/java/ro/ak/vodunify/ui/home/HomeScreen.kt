@@ -116,12 +116,21 @@ fun HomeScreen(
     val paging by viewModel.rowPaging.collectAsStateWithLifecycle()
     val personalRows = remember(personal, sync, viewModel) { personalHomeRows(personal, sync, viewModel::syncNow) }
     val catalog = (state as? LoadState.Data)?.value ?: EmptyCatalog
+    val firstHeroTarget = remember(personal, catalog) {
+        personal.continueMovies.firstOrNull()?.let { focusedTitle(it, wideBadge(it)) }
+            ?: personal.continueShows.firstOrNull()?.let { focusedTitle(it, wideBadge(it)) }
+            ?: personal.newMovies.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) }
+            ?: personal.newEpisodes.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) }
+            ?: personal.soonMovies.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) }
+            ?: personal.soonEpisodes.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) }
+            ?: catalog.rows.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()?.let { FocusedTitle.of(it) }
+    }
     val statusRow = when (val current = state) {
         LoadState.Loading -> HomeRow("home-loading", false) { LoadingPanel() }
         is LoadState.Failed -> HomeRow("home-error", true) { ErrorPanel(current.error, onRetry = viewModel::retry) }
         is LoadState.Data -> null
     }
-    HomeContent(catalog, personalRows, statusRow, paging, viewModel, personalReady = personal.state != PersonalState.LOADING, splashVisible = splashVisible)
+    HomeContent(catalog, personalRows, statusRow, paging, viewModel, personalReady = personal.state != PersonalState.LOADING, splashVisible = splashVisible, firstHeroTarget = firstHeroTarget)
 }
 
 private val EmptyCatalog = HomeCatalog(emptyList(), emptyList())
@@ -135,12 +144,22 @@ private fun HomeContent(
     viewModel: HomeViewModel,
     personalReady: Boolean,
     splashVisible: Boolean,
+    firstHeroTarget: FocusedTitle?,
 ) {
     val spec = layoutSpec()
     val listFocus = remember { FocusRequester() }
     val returning = returningFocus()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val backdrop = LocalBackdrop.current
+    if (spec.isTv) {
+        // Pre-focalizăm primul titlu din rândul de sus cât timp rulează Splash-ul, ca fundalul și sigla lui să fie gata pe loc.
+        LaunchedEffect(splashVisible, firstHeroTarget, backdrop) {
+            if (splashVisible && firstHeroTarget != null && backdrop != null && backdrop.focused == null) {
+                backdrop.focus(firstHeroTarget)
+            }
+        }
+    }
 
     val pagingState = rememberUpdatedState(paging)
     val allRows = remember(personalRows, catalog.rows, statusRow, viewModel) {

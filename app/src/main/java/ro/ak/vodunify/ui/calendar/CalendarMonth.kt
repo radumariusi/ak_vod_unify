@@ -1,8 +1,11 @@
 package ro.ak.vodunify.ui.calendar
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
@@ -91,6 +94,27 @@ internal fun monthWeekWindow(current: Int, target: Int, visibleRows: Int, totalR
 }
 
 internal fun monthWeekNumber(monday: LocalDate): Int = monday.get(WeekFields.ISO.weekOfWeekBasedYear())
+
+private suspend fun animateMonthWindow(listState: LazyListState, start: Int, animate: Boolean) {
+    if (animate) {
+        val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == start }
+        if (visible != null) {
+            if (visible.offset != 0) {
+                listState.animateScrollBy(
+                    visible.offset.toFloat(),
+                    tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                )
+            }
+            if (listState.firstVisibleItemIndex != start || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(start)
+            }
+        } else {
+            listState.scrollToItem(start)
+        }
+    } else {
+        listState.scrollToItem(start)
+    }
+}
 
 private data class MonthWeek(val monday: LocalDate, val from: LocalDate, val to: LocalDate) {
     val key get() = monthWeekKey(monday)
@@ -237,13 +261,13 @@ internal fun MonthCalendar(
                                 val current = focusState.value ?: return@onPreviewKeyEvent true
                                 val next = if (current.week) MonthFocus(week.monday, week = true)
                                     else MonthFocus(week.day(current.date.dayOfWeek.value - 1))
-                                val requester = requesters.getValue(next.key)
+                                val requester = requesters[next.key] ?: return@onPreviewKeyEvent true
                                 val start = monthWeekWindow(listState.firstVisibleItemIndex, nextIndex, rows, weeks.size)
                                 targetWeekIndex = nextIndex
                                 moving?.cancel()
                                 moving = scope.launch {
                                     try {
-                                        if (animate) listState.animateScrollToItem(start) else listState.scrollToItem(start)
+                                        animateMonthWindow(listState, start, animate)
                                         repeat(4) {
                                             withFrameNanos { }
                                             runCatching { requester.requestFocus() }
@@ -260,15 +284,16 @@ internal fun MonthCalendar(
                             val week = weeks.getOrNull(nextIndex) ?: return@onPreviewKeyEvent (step > 0)
                             val next = if (current.week) MonthFocus(week.monday, week = true)
                                 else MonthFocus(week.day(current.date.dayOfWeek.value - 1))
-                            val requester = requesters.getValue(next.key)
+                            val requester = requesters[next.key] ?: return@onPreviewKeyEvent true
                             val start = monthWeekWindow(listState.firstVisibleItemIndex, nextIndex, rows, weeks.size)
                             if (start == listState.firstVisibleItemIndex) {
-                                requester.requestFocus()
+                                runCatching { requester.requestFocus() }
                             } else {
                                 targetWeekIndex = nextIndex
                                 moving = scope.launch {
                                     try {
-                                        if (animate) listState.animateScrollToItem(start) else listState.scrollToItem(start)
+                                        runCatching { requester.requestFocus() }
+                                        animateMonthWindow(listState, start, animate)
                                         repeat(4) {
                                             withFrameNanos { }
                                             runCatching { requester.requestFocus() }
@@ -290,7 +315,7 @@ internal fun MonthCalendar(
                             PressableCard(
                                 onClick = openWeek, onLongClick = openWeek, focusScale = 1f, restoreKey = week.key,
                                 modifier = Modifier.width(weekWidth).height(weekHeight)
-                                    .focusRequester(requesters.getValue(week.key))
+                                    .then(requesters[week.key]?.let { Modifier.focusRequester(it) } ?: Modifier)
                                     .onFocusChanged {
                                         if (it.isFocused) {
                                             focusState.value = weekFocus
@@ -314,7 +339,7 @@ internal fun MonthCalendar(
                                         MonthDayCell(
                                             day, titlesByDay[day].orEmpty(), day == today, !spec.isTv && day == selectedDay,
                                             cellPadding, headingHeight, stackedHeading, slots, posterWidth, posterGap,
-                                            modifier = Modifier.focusRequester(requesters.getValue(cellKey)).onFocusChanged {
+                                            modifier = (requesters[cellKey]?.let { Modifier.focusRequester(it) } ?: Modifier).onFocusChanged {
                                                 if (it.isFocused) {
                                                     focusState.value = MonthFocus(day)
                                                     onSelectDate(day)
@@ -387,7 +412,7 @@ private fun MonthDayCell(
     val context = LocalContext.current
     val density = LocalDensity.current
     val posterWidthPx = with(density) { posterWidth.roundToPx() }.coerceAtLeast(1)
-    val decodeW = (posterWidthPx * 2).coerceIn(120, 220)
+    val decodeW = (posterWidthPx * 3 / 2).coerceIn(96, 150)
     val decodeH = decodeW * 3 / 2
     PressableCard(
         onClick = onClick, onLongClick = onOpen, focusScale = 1f, restoreKey = monthDayKey(day),
@@ -433,7 +458,7 @@ private fun MonthDayCell(
                                         model = request,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
-                                        filterQuality = FilterQuality.High,
+                                        filterQuality = FilterQuality.Medium,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }

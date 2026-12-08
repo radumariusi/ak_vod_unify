@@ -1,5 +1,8 @@
 package ro.ak.vodunify.ui.theme
 
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -7,7 +10,11 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.unit.dp
 
 /*
@@ -93,10 +100,30 @@ private val AppShapes = Shapes(
     extraLarge = RoundedCornerShape(20.dp),
 )
 
+private class NoOpIndicationNode : Modifier.Node(), DrawModifierNode {
+    override fun ContentDrawScope.draw() {
+        drawContent()
+    }
+}
+
+internal object NoOpIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode = NoOpIndicationNode()
+    override fun equals(other: Any?): Boolean = other === this
+    override fun hashCode(): Int = -1
+}
+
 /** Temă întunecată pentru TV și telefon. Culoarea textului implicit e cea a temei (nu negru). */
 @Composable
-fun VodUnifyTheme(content: @Composable () -> Unit) {
+fun VodUnifyTheme(isTv: Boolean = false, content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = Colors, shapes = AppShapes) {
-        CompositionLocalProvider(LocalContentColor provides Colors.onBackground, content = content)
+        if (isTv) {
+            CompositionLocalProvider(
+                LocalContentColor provides Colors.onBackground,
+                LocalIndication provides NoOpIndication,
+                content = content,
+            )
+        } else {
+            CompositionLocalProvider(LocalContentColor provides Colors.onBackground, content = content)
+        }
     }
 }

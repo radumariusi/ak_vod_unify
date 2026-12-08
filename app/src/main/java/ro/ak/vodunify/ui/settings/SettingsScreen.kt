@@ -30,11 +30,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import ro.ak.vodunify.ui.navigation.TabBackToStart
 import ro.ak.vodunify.ui.components.restoreCardFocus
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,8 +76,7 @@ private enum class SettingsCategory(val title: String, val subtitle: String) {
     ;
 
     companion object {
-        val visible: List<SettingsCategory>
-            get() = entries.filter { it != ACCOUNTS || ExternalTrackers.ENABLED }
+        val visible: List<SettingsCategory> = entries.filter { it != ACCOUNTS || ExternalTrackers.ENABLED }
     }
 }
 
@@ -86,11 +87,25 @@ fun SettingsScreen(
 ) {
     val spec = layoutSpec()
     var selectedName by rememberSaveable { mutableStateOf(if (spec.isCompact) null else SettingsCategory.APP.name) }
+    var focusedName by rememberSaveable { mutableStateOf(SettingsCategory.APP.name) }
     val selected = selectedName?.let { n -> SettingsCategory.entries.firstOrNull { it.name == n } }
     val categoryScroll = rememberScrollState()
     val contentScroll = rememberScrollState()
+    if (spec.isTv) {
+        LaunchedEffect(focusedName) {
+            val target = focusedName
+            if (target != selectedName) {
+                delay(150)
+                selectedName = target
+            }
+        }
+    }
+    LaunchedEffect(selectedName) {
+        contentScroll.scrollTo(0)
+    }
     TabBackToStart {
         selectedName = if (spec.isCompact) null else SettingsCategory.APP.name
+        focusedName = SettingsCategory.APP.name
         categoryScroll.scrollTo(0)
         contentScroll.scrollTo(0)
     }
@@ -127,8 +142,18 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             SettingsCategory.visible.forEach { cat ->
-                // Pe TV, focusul alege categoria (ca filele); dreapta (D-pad) intră în conținut.
-                CategoryItem(cat, selected = cat == current, selectOnFocus = spec.isTv) { selectedName = cat.name }
+                // Pe TV, focusul alege categoria după o mică pauză (ca navigarea rapidă să nu monteze fiecare secțiune).
+                val activeCat = if (spec.isTv) cat.name == focusedName else cat == current
+                CategoryItem(
+                    cat,
+                    selected = activeCat,
+                    selectOnFocus = spec.isTv,
+                    onFocusSelect = { focusedName = cat.name },
+                    onSelect = {
+                        focusedName = cat.name
+                        selectedName = cat.name
+                    },
+                )
             }
         }
         Spacer(Modifier.width(24.dp))
@@ -141,7 +166,13 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun CategoryItem(cat: SettingsCategory, selected: Boolean, selectOnFocus: Boolean, onSelect: () -> Unit) {
+private fun CategoryItem(
+    cat: SettingsCategory,
+    selected: Boolean,
+    selectOnFocus: Boolean,
+    onFocusSelect: () -> Unit = {},
+    onSelect: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val c = MaterialTheme.colorScheme
@@ -157,7 +188,7 @@ private fun CategoryItem(cat: SettingsCategory, selected: Boolean, selectOnFocus
             .fillMaxWidth()
             .clip(RowShape)
             .background(bg)
-            .onFocusChanged { if (it.isFocused && selectOnFocus && !selected) onSelect() }
+            .onFocusChanged { if (it.isFocused && selectOnFocus && !selected) onFocusSelect() }
             .clickable(interactionSource = interaction, indication = null, onClick = onSelect)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

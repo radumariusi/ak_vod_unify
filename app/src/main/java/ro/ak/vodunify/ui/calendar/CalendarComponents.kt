@@ -42,7 +42,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import ro.ak.vodunify.ui.components.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -92,7 +91,7 @@ import ro.ak.vodunify.ui.components.HomeRows
 import ro.ak.vodunify.ui.components.LocalHomeRows
 import ro.ak.vodunify.ui.components.TrackScrollState
 import ro.ak.vodunify.ui.components.FocusScaleState
-import ro.ak.vodunify.ui.components.focusScaleTransform
+import ro.ak.vodunify.ui.components.focusCardLayer
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.components.tvHomeRowHeight
@@ -127,9 +126,10 @@ fun PressableCard(
     val longClick by rememberUpdatedState(onLongClick)
     var longFired by remember { mutableStateOf(false) }
     val corner = 10.dp
-    Surface(
+    Box(
         modifier = modifier
-            .focusScaleTransform(scaleState, focusScale)
+            .focusCardLayer(scaleState, focusScale, PressableCardShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
             .restoreCardFocus(restoreKey)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
@@ -166,8 +166,7 @@ fun PressableCard(
                 }
             }
             .focusable(interactionSource = interaction),
-        shape = PressableCardShape,
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        propagateMinConstraints = true,
     ) {
         Box(
             Modifier.drawWithContent {
@@ -291,7 +290,7 @@ internal fun CalendarPosterRow(
     state: LazyListState = rememberRestoringRowState(rowKey, entries) { it.key },
 ) {
     val spec = layoutSpec()
-    PrefetchRowImages(state, entries.size, spec.posterWidth, spec.posterHeight) { entries[it].posterUrl }
+    PrefetchRowImages(state, entries.size, spec.posterWidth, spec.posterHeight) { entries.getOrNull(it)?.posterUrl }
     DefaultScroll {
         TrackScrollState({ state.isScrollInProgress }) {
             LazyRow(

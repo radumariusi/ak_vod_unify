@@ -1,8 +1,10 @@
 package ro.ak.vodunify.ui.navigation
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -22,6 +24,8 @@ import ro.ak.vodunify.core.playback.StreamingService
 import ro.ak.vodunify.core.playback.TargetResolver
 import ro.ak.vodunify.core.reconcile.LibraryStatus
 import ro.ak.vodunify.core.tracking.TrackingRepository
+import ro.ak.vodunify.ui.discover.DiscoverSnapshotStore
+import ro.ak.vodunify.ui.library.LibrarySnapshotStore
 import javax.inject.Inject
 
 /**
@@ -37,7 +41,18 @@ class PosterBadgesViewModel @Inject constructor(
     private val imdb: TitleImdbRatings,
     private val logos: ServiceLogos,
     resolver: TargetResolver,
+    private val librarySnapshots: LibrarySnapshotStore,
+    private val discoverSnapshots: DiscoverSnapshotStore,
 ) : ViewModel() {
+    init {
+        // Preîncărcare ușoară de pe disc/cache în timpul ecranului de pornire ca filele și etichetele să apară instant.
+        viewModelScope.launch(Dispatchers.IO) {
+            launch { runCatching { librarySnapshots.load() } }
+            launch { runCatching { discoverSnapshots.load() } }
+            launch { runCatching { logos.warm() } }
+            launch { runCatching { badges.warmInstalled() } }
+        }
+    }
     val profileVersion = resolver.profileVersion
     val playbackSettings = playback.settings
     val activity = combine(tracking.reconciled, tracking.completedPlaybackApps) { view, history ->

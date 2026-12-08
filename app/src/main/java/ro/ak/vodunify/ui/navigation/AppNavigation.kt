@@ -21,6 +21,8 @@ import ro.ak.vodunify.ui.components.ServiceLogoLookup
 import ro.ak.vodunify.ui.components.TitleLookup
 import ro.ak.vodunify.ui.components.KeyLookup
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -186,7 +188,7 @@ fun AppNavigation() {
     ExpireFocusRestore(restore)
 
     // În Acasă, numai Back de la început cere confirmarea ieșirii.
-    BackHandler(enabled = onHome) { exitPrompt = true }
+    BackHandler(enabled = onHome || current == null) { exitPrompt = true }
     if (exitPrompt) {
         AlertDialog(
             onDismissRequest = { exitPrompt = false },
@@ -250,15 +252,15 @@ fun AppNavigation() {
                     onBack = onTopBarBack,
                     onSelect = onTopBarSelect,
                 )
-                val navAnimMs = if (layoutSpec().isTv) 100 else 160
+                val isTv = layoutSpec().isTv
                 NavHost(
                     nav,
                     startDestination = TopDestination.HOME.route,
                     modifier = Modifier.fillMaxSize(),
-                    enterTransition = { fadeIn(tween(navAnimMs)) },
-                    exitTransition = { fadeOut(tween(navAnimMs)) },
-                    popEnterTransition = { fadeIn(tween(navAnimMs)) },
-                    popExitTransition = { fadeOut(tween(navAnimMs)) },
+                    enterTransition = { if (isTv) EnterTransition.None else fadeIn(tween(140)) },
+                    exitTransition = { if (isTv) ExitTransition.None else fadeOut(tween(140)) },
+                    popEnterTransition = { if (isTv) EnterTransition.None else fadeIn(tween(140)) },
+                    popExitTransition = { if (isTv) ExitTransition.None else fadeOut(tween(140)) },
                 ) {
                     composable(TopDestination.HOME.route) {
                         HomeScreen(
@@ -471,5 +473,5 @@ private fun NavHostController.navigateTop(dest: TopDestination) {
 
 private val TopBarScrim = Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent))
 
-private const val MIN_SPLASH_MS = 1_500L
-private const val MAX_SPLASH_MS = 3_000L
+private const val MIN_SPLASH_MS = 3_200L
+private const val MAX_SPLASH_MS = 4_800L

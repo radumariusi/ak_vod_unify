@@ -273,7 +273,7 @@ private fun Overview(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val topMinHeight = if (spec.isTv && hasLowerSections) (maxHeight - 64.dp).coerceAtLeast(0.dp) else 0.dp
+        val topMinHeight = if (spec.isTv && hasLowerSections) (maxHeight - 52.dp).coerceAtLeast(0.dp) else 0.dp
         val heroHeight = if (spec.isTv) 148.dp else 0.dp
         DetailsSectionScroll(spec.isTv, inTopSection = { activeSection.value == "top" }) {
             LazyColumn(

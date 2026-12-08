@@ -250,7 +250,7 @@ fun PosterCard(
                 item.title,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
-                targetSize = if (fillCell) (spec.posterWidth * 1.35f) to (spec.posterHeight * 1.35f) else spec.posterWidth to spec.posterHeight,
+                targetSize = if (fillCell) (spec.posterWidth * 1.15f) to (spec.posterHeight * 1.15f) else spec.posterWidth to spec.posterHeight,
             )
             PosterRatings(item.kind, item.id, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.id, Modifier.align(Alignment.TopEnd).padding(4.dp), episodeCount = item.episodeCount)
@@ -292,7 +292,7 @@ fun TitleRow(
             if (onLoadMore != null) {
                 InfiniteRowEffect(state, hasMore = hasMore, loading = loadingMore, onLoadMore = onLoadMore)
             }
-            PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) { items[it].posterUrl }
+            PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) { items.getOrNull(it)?.posterUrl }
             TrackScrollState({ state.isScrollInProgress }) {
                 LazyRow(
                     state = state,
@@ -366,14 +366,14 @@ fun PersonRow(title: String, people: List<PersonSummary>, rowKey: String = "pers
     val spec = layoutSpec()
     val w = if (spec.isTv) 90.dp else 84.dp
     val state = rememberLazyListState()
-    PrefetchRowImages(state, people.size, w, w * 1.5f) { people[it].profileUrl }
+    PrefetchRowImages(state, people.size, w, w * 1.5f) { people.getOrNull(it)?.profileUrl }
     Column {
         SectionTitle(title)
         DefaultScroll {
             TrackScrollState({ state.isScrollInProgress }) {
                 LazyRow(
                     state = state,
-                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
                     itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }, contentType = { _, _ -> "person" }) { _, person ->

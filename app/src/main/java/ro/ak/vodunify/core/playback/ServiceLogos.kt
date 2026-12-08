@@ -42,6 +42,11 @@ class ServiceLogos @Inject constructor(private val tmdb: TmdbClient) {
 
     suspend fun forService(service: StreamingService): String? = pick(load(), service)
 
+    /** Preîncarcă siglele pătrate din cache-ul local în timpul ecranului de pornire. */
+    suspend fun warm() {
+        load()
+    }
+
     @Volatile private var names: List<Pair<Int, String>> = emptyList()
 
     /** Toți furnizorii TMDb (RO + US, filme + seriale): id și nume, pentru „Adaugă serviciu”. */
