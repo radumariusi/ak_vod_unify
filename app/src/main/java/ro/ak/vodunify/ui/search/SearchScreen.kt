@@ -535,10 +535,13 @@ private fun SearchTvMultiGroupRows(
                                                         is SearchResult.Title -> Box(Modifier.size(posterW, posterH)) {
                                                             PosterCard(result.item, rowKey = rowKey, fillCell = true)
                                                         }
-                                                        is SearchResult.Person -> PersonCard(
-                                                            result.person.copy(role = result.knownFor),
-                                                            rowKey = "search",
-                                                        )
+                                                        is SearchResult.Person -> Box(Modifier.width(posterW)) {
+                                                            PersonCard(
+                                                                result.person.copy(role = result.knownFor),
+                                                                rowKey = "search",
+                                                                fillCell = true,
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }

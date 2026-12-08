@@ -1,7 +1,7 @@
 package ro.ak.vodunify.ui.calendar
 
+import androidx.compose.runtime.State
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.semantics.contentDescription
 import ro.ak.vodunify.ui.components.PosterLabel
@@ -76,6 +76,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -195,22 +196,35 @@ fun PressableCard(
 
 /** Siglele de pe postere (pachetele aplicațiilor instalate), date de ecranul Calendar. */
 val LocalCalendarIcons = staticCompositionLocalOf { CalendarIcons() }
-internal val LocalCalendarNow = compositionLocalOf { Instant.now() }
+private val DefaultCalendarNowState = mutableStateOf(Instant.now())
+internal val LocalCalendarNow = staticCompositionLocalOf<State<Instant>> { DefaultCalendarNowState }
 
 /**
  * Sus sunt notele și ora primei apariții sau starea vizionării. Jos sunt sigla și episodul sau tipul lansării.
  */
 @Composable
-internal fun Poster(item: CalendarItem, modifier: Modifier) {
+internal fun Poster(
+    item: CalendarItem,
+    modifier: Modifier,
+    dimmed: Boolean = false,
+    description: String? = null,
+) {
     val spec = layoutSpec()
-    Box(modifier) {
+    Box(
+        modifier.then(
+            if (description != null) Modifier.clearAndSetSemantics { contentDescription = description } else Modifier,
+        ),
+    ) {
         NetworkImage(
             item.posterUrl,
-            item.title,
+            null,
             Modifier.fillMaxSize(),
             fallbackText = item.title,
             targetSize = spec.posterWidth to spec.posterHeight,
         )
+        if (dimmed) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background.copy(alpha = 0.45f)))
+        }
         CalendarPosterHeader(item, Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(4.dp))
         // Jos, ca pe toate posterele: sigla (aplicația ta sau cinema RO / SUA) lângă episod sau tip.
         PosterBottomRow(Modifier.align(Alignment.BottomStart).padding(4.dp), label = item.posterLabel) {
@@ -241,7 +255,7 @@ internal fun CalendarRatings(item: CalendarItem) {
 
 @Composable
 private fun CalendarPosterHeader(item: CalendarItem, modifier: Modifier = Modifier) {
-    val now = LocalCalendarNow.current
+    val now = LocalCalendarNow.current.value
     val time = item.upcomingPosterTime(now)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
@@ -274,10 +288,14 @@ internal fun CalendarPosterCard(
         restoreKey = restoreKey,
         modifier = Modifier
             .size(spec.posterWidth, spec.posterHeight)
-            .onFocusChanged { if (it.isFocused) onFocus(item) }
-            .semantics { contentDescription = "${item.title}, ${item.subtitle}, ${item.time}, ${item.where}" },
+            .onFocusChanged { if (it.isFocused) onFocus(item) },
     ) {
-        Poster(item, Modifier.fillMaxSize().alpha(if (item.passed) 1f else 0.55f))
+        Poster(
+            item,
+            Modifier.fillMaxSize(),
+            dimmed = !item.passed,
+            description = "${item.title}, ${item.subtitle}, ${item.time}, ${item.where}",
+        )
     }
 }
 

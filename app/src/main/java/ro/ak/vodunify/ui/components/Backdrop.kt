@@ -16,6 +16,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -104,7 +106,7 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
                     model = request,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    alpha = opacity,
+                    alpha = 1f,
                     onSuccess = { resultState ->
                         resultState.result.memoryCacheKey?.let { lastLoadedKey = it }
                     },
@@ -131,18 +133,31 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
                 }
             }
         }
+        val dimAlpha = if (isTv) (1f - opacity).coerceIn(0f, 1f) else 0f
         Box(
             Modifier.fillMaxSize().drawWithCache {
+                val leftWidth = size.width * 0.78f
+                val bottomTop = size.height * 0.45f
+                val bottomHeight = size.height - bottomTop
                 val horizontal = Brush.horizontalGradient(
                     0f to background,
                     0.40f to background.copy(alpha = 0.78f),
                     0.72f to background.copy(alpha = 0.15f),
                     1f to Color.Transparent,
+                    startX = 0f,
+                    endX = leftWidth,
                 )
-                val vertical = Brush.verticalGradient(0.45f to Color.Transparent, 1f to background)
+                val vertical = Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    1f to background,
+                    startY = bottomTop,
+                    endY = size.height,
+                )
+                val dimOverlay = if (dimAlpha > 0f) background.copy(alpha = dimAlpha) else null
                 onDrawBehind {
-                    drawRect(horizontal)
-                    drawRect(vertical)
+                    if (dimOverlay != null) drawRect(dimOverlay)
+                    drawRect(horizontal, topLeft = Offset.Zero, size = Size(leftWidth, size.height))
+                    drawRect(vertical, topLeft = Offset(0f, bottomTop), size = Size(size.width, bottomHeight))
                 }
             },
         )

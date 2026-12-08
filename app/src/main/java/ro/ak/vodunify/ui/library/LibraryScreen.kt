@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import ro.ak.vodunify.ui.components.PlatformBadge
 import ro.ak.vodunify.ui.components.PosterRatings
@@ -335,7 +336,7 @@ private fun LibraryRows(
                                 contentType = { _, row -> if (row.items.isEmpty()) "empty_row" else "library_row" },
                             ) { index, row ->
                                 if (row.items.isEmpty()) {
-                                    Column {
+                                    Column(if (spec.isTv) Modifier.height(rowHeight) else Modifier) {
                                         SectionTitle(row.title)
                                         EmptyWatchlist(Modifier.padding(horizontal = spec.screenPadding, vertical = 8.dp))
                                     }
@@ -413,10 +414,10 @@ private fun LibraryCard(item: LibraryItem, rowKey: String = "library", fillCell:
             }
         },
     ) {
-        Box(Modifier.fillMaxSize().semantics { contentDescription = listOf(item.title, item.subtitle).filter { it.isNotBlank() }.joinToString(", ") }) {
+        Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = listOf(item.title, item.subtitle).filter { it.isNotBlank() }.joinToString(", ") }) {
             NetworkImage(
                 item.posterUrl,
-                item.title,
+                null,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
                 targetSize = if (fillCell) (spec.posterWidth * 1.15f) to (spec.posterHeight * 1.15f) else spec.posterWidth to spec.posterHeight,
@@ -432,15 +433,22 @@ private fun LibraryCard(item: LibraryItem, rowKey: String = "library", fillCell:
                 stage = item.posterStage,
                 label = item.subtitle,
             )
-            if (item.showsProgress && item.progress != null) {
-                LinearProgressIndicator(
-                    progress = { item.progress ?: 0f },
-                    modifier = Modifier.fillMaxWidth().height(4.dp).align(Alignment.BottomCenter),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = Color(0xAA000000),
-                    drawStopIndicator = {},
-                    gapSize = 0.dp,
-                )
+            if (hasBar) {
+                val progress = (item.progress ?: 0f).coerceIn(0f, 1f)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(Color(0xAA000000)),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(progress)
+                            .height(4.dp)
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
             }
         }
     }

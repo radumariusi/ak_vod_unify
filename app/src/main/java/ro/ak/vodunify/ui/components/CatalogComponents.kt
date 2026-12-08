@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import coil.compose.AsyncImage
 import coil.imageLoader
@@ -135,13 +136,13 @@ fun formatRating(rating: Double?): String? = rating?.let { String.format(Locale.
 /** Insigna TMDb de pe poster (ca în AK VOD Hub): sigla în culorile TMDb + nota, mică, să nu acopere posterul. */
 @Composable
 fun RatingChip(rating: Double, modifier: Modifier = Modifier) {
-    BrandRating(rating, modifier) { TmdbSquareLogo() }
+    BrandRating("TMDb", rating, modifier) { TmdbSquareLogo() }
 }
 
 /** Nota IMDb, cu sigla pătrată IMDb (galbenă). */
 @Composable
 fun ImdbChip(rating: Double, modifier: Modifier = Modifier) {
-    BrandRating(rating, modifier) { ImdbSquareLogo() }
+    BrandRating("IMDb", rating, modifier) { ImdbSquareLogo() }
 }
 
 /** Textul siglelor mici: fără spațiu în plus deasupra / dedesubt, ca literele să stea în pătrat. */
@@ -160,8 +161,7 @@ fun TmdbSquareLogo(modifier: Modifier = Modifier) {
     Box(
         modifier
             .size(BadgeHeight)
-            .background(Color(0xFF0D253F), BadgeShape)
-            .semantics { contentDescription = "TMDb" },
+            .background(Color(0xFF0D253F), BadgeShape),
         contentAlignment = Alignment.Center,
     ) {
         // Degradeul direct pe TextStyle într-un singur nod Text (fără layer offscreen sau Column per poster).
@@ -181,8 +181,7 @@ fun ImdbSquareLogo(modifier: Modifier = Modifier) {
     Box(
         modifier
             .size(BadgeHeight)
-            .background(Color(0xFFF5C518), BadgeShape)
-            .semantics { contentDescription = "IMDb" },
+            .background(Color(0xFFF5C518), BadgeShape),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -195,18 +194,20 @@ fun ImdbSquareLogo(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun BrandRating(rating: Double, modifier: Modifier, logo: @Composable () -> Unit) {
+private fun BrandRating(brand: String, rating: Double, modifier: Modifier, logo: @Composable () -> Unit) {
     // Aceeași etichetă ca sigla platformei și „S01E02 · 25 nov” (PosterBadges): înălțime, fundal și colțuri.
     // Sigla pătrată lipită în stânga (ca siglele aplicațiilor), nota alături.
+    val score = String.format(Locale.US, "%.1f", rating)
     Row(
         modifier
             .height(BadgeHeight)
-            .background(BadgeBackground, BadgeShape),
+            .background(BadgeBackground, BadgeShape)
+            .clearAndSetSemantics { contentDescription = "$brand $score" },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         logo()
         Text(
-            String.format(Locale.US, "%.1f", rating),
+            score,
             fontSize = 10.sp,
             lineHeight = 11.sp,
             fontWeight = FontWeight.SemiBold,
@@ -245,10 +246,10 @@ fun PosterCard(
         onFocused = { backdrop?.focus(FocusedTitle.of(item).copy(badge = badge)) },
         onLongClick = longPress ?: { actions.titleMenu(item) },
     ) {
-        Box(Modifier.fillMaxSize().semantics { contentDescription = item.title }) {
+        Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = item.title }) {
             NetworkImage(
                 item.posterUrl,
-                item.title,
+                null,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
                 targetSize = targetSize ?: if (fillCell) (spec.posterWidth * 1.15f) to (spec.posterHeight * 1.15f) else spec.posterWidth to spec.posterHeight,
@@ -330,13 +331,21 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
             shape = CardCornerShape,
             restoreKey = "$rowKey|${person.id}|${person.role}",
         ) {
-            NetworkImage(
-                person.profileUrl,
-                person.name,
-                Modifier.fillMaxSize(),
-                fallbackText = initials(person.name),
-                targetSize = if (fillCell) (w * 1.35f) to (w * 1.5f * 1.35f) else w to (w * 1.5f),
-            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clearAndSetSemantics {
+                        contentDescription = listOfNotNull(person.name, person.role?.takeIf { it.isNotBlank() }).joinToString(", ")
+                    },
+            ) {
+                NetworkImage(
+                    person.profileUrl,
+                    null,
+                    Modifier.fillMaxSize(),
+                    fallbackText = initials(person.name),
+                    targetSize = if (fillCell) (w * 1.35f) to (w * 1.5f * 1.35f) else w to (w * 1.5f),
+                )
+            }
         }
         Spacer(Modifier.height(4.dp))
         Text(
@@ -345,7 +354,7 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
             maxLines = 1,
             textAlign = TextAlign.Center,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
         )
         Text(
             person.role.orEmpty(),
@@ -354,7 +363,7 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
             maxLines = 1,
             textAlign = TextAlign.Center,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
         )
     }
 }

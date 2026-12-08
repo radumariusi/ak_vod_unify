@@ -246,7 +246,7 @@ fun AppNavigation() {
         LocalFocusRestore provides restore,
         LocalTabTopFocus provides focusActiveTab,
     ) {
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Box(Modifier.fillMaxSize()) {
             // Fundalul panoramic al titlului focalizat e citit separat, fără a recompune bara de sus / NavHost.
             ScreenBackdrop(onHome, onCalendar, onDetails, backdrop, calendarBackdropState, detailsBackdropState, Modifier.matchParentSize())
             Column(Modifier.fillMaxSize()) {
@@ -390,7 +390,7 @@ private fun TopBar(
 private fun Brand(compact: Boolean) {
     Image(
         painterResource(R.drawable.ic_brand_mark),
-        contentDescription = "AK VOD Unify",
+        contentDescription = null,
         modifier = Modifier.size(if (compact) 36.dp else 48.dp),
     )
 }

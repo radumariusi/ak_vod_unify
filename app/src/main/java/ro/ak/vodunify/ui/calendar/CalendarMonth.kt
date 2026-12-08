@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -162,16 +163,16 @@ internal fun MonthCalendar(
     val spec = layoutSpec()
     val rows by UiPrefs.calendarMonthRows.collectAsStateWithLifecycle()
     val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
-    val now = LocalCalendarNow.current
+    val nowState = LocalCalendarNow.current
     val today = RomaniaTime.today()
     val weeks = remember(from, to) {
         generateSequence(monthMonday(from)) { it.plusWeeks(1) }.takeWhile { it <= to }
             .map { MonthWeek(it, maxOf(it, from), minOf(it.plusDays(6), to)) }.toList()
     }
-    val effectiveNow = if (today in from..to) now else remember(from, to) { now }
+    val effectiveNow = if (today in from..to) nowState.value else remember(from, to) { nowState.value }
     val titlesByDay = remember(items, effectiveNow) { items.groupBy { it.date }.mapValues { monthPreview(it.value, effectiveNow) } }
     val selectedDay = remember(selectedDate, from, to) {
-        selectedDate?.let(LocalDate::parse)?.takeIf { it in from..to } ?: from
+        selectedDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }?.takeIf { it in from..to } ?: from
     }
     val focusState = remember(from) { mutableStateOf<MonthFocus?>(null) }
     val requesters = remember(weeks) {
@@ -342,12 +343,17 @@ internal fun MonthCalendar(
                                             modifier = (requesters[cellKey]?.let { Modifier.focusRequester(it) } ?: Modifier).onFocusChanged {
                                                 if (it.isFocused) {
                                                     focusState.value = MonthFocus(day)
-                                                    onSelectDate(day)
+                                                    if (!spec.isTv) onSelectDate(day)
                                                     if (restoreKey == cellKey) onFocusRestored()
                                                 }
                                             },
                                             onClick = {
-                                                if (spec.isTv || selectedDay == day) onOpenDay(day) else onSelectDate(day)
+                                                if (spec.isTv || selectedDay == day) {
+                                                    onSelectDate(day)
+                                                    onOpenDay(day)
+                                                } else {
+                                                    onSelectDate(day)
+                                                }
                                             },
                                             onOpen = {
                                                 onSelectDate(day)
@@ -376,8 +382,10 @@ private fun MonthHeader(
     modifier: Modifier = Modifier,
 ) {
     Box(modifier, contentAlignment = Alignment.CenterStart) {
-        val monday = focusState.value?.takeIf { it.week }?.monday
-        val titles = if (monday == null) titlesByDay[selectedDay].orEmpty() else emptyList()
+        val focused = focusState.value
+        val monday = focused?.takeIf { it.week }?.monday
+        val activeDay = focused?.takeIf { !it.week }?.date ?: selectedDay
+        val titles = if (monday == null) titlesByDay[activeDay].orEmpty() else emptyList()
         MonthTitleLogos(titles, logoLanguage, loadLogo)
         if (monday != null) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -417,10 +425,13 @@ private fun MonthDayCell(
     PressableCard(
         onClick = onClick, onLongClick = onOpen, focusScale = 1f, restoreKey = monthDayKey(day),
         modifier = modifier.fillMaxSize()
-            .then(if (isToday || selected) Modifier.border(MonthActiveBorder, MonthCellShape) else Modifier)
-            .semantics { contentDescription = "${day.dayOfMonth} ($weekday): ${items.size} titluri" },
+            .then(if (isToday || selected) Modifier.border(MonthActiveBorder, MonthCellShape) else Modifier),
     ) {
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(
+            Modifier.fillMaxSize()
+                .padding(padding)
+                .clearAndSetSemantics { contentDescription = "${day.dayOfMonth} ($weekday): ${items.size} titluri" },
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(Modifier.fillMaxWidth().height(headingHeight), verticalAlignment = Alignment.CenterVertically) {
                     if (stackedHeading) {
@@ -441,11 +452,17 @@ private fun MonthDayCell(
                         items.take(shown).forEach { item ->
                             Box(
                                 Modifier.width(posterWidth).aspectRatio(2f / 3f)
-                                    .clip(MonthPosterShape).background(MaterialTheme.colorScheme.surface)
-                                    .alpha(if (item.passed) 1f else 0.5f),
+                                    .clip(MonthPosterShape).background(MaterialTheme.colorScheme.surface),
                             ) {
+                                val itemAlpha = if (item.passed) 1f else 0.5f
                                 if (item.posterUrl == null) {
-                                    Text(item.title, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        item.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = itemAlpha),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 } else {
                                     val request = remember(item.posterUrl, decodeW, decodeH, context) {
                                         ImageRequest.Builder(context)
@@ -459,6 +476,7 @@ private fun MonthDayCell(
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         filterQuality = FilterQuality.Medium,
+                                        alpha = itemAlpha,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }

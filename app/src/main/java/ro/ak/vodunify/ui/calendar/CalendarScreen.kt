@@ -156,7 +156,7 @@ fun CalendarScreen(
 
     val icons by viewModel.icons.collectAsStateWithLifecycle()
     val logoLanguage by viewModel.logoLanguage.collectAsStateWithLifecycle(initialValue = null)
-    val now by produceState(Instant.now()) {
+    val nowState = produceState(Instant.now()) {
         while (true) {
             value = Instant.now()
             delay(60_000 - value.toEpochMilli() % 60_000)
@@ -178,7 +178,7 @@ fun CalendarScreen(
         onDispose { onBackdropChange(null) }
     }
 
-    CompositionLocalProvider(LocalCalendarIcons provides icons, LocalCalendarNow provides now) {
+    CompositionLocalProvider(LocalCalendarIcons provides icons, LocalCalendarNow provides nowState) {
         Column(Modifier.fillMaxSize()) {
             CalendarToolbar(state, viewModel, showFilters, onFilters = { showFilters = it })
 
