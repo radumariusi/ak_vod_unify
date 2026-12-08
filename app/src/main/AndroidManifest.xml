@@ -114,7 +114,13 @@
             android:name=".core.imports.ServiceHistoryActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode"
             android:exported="false"
+            android:process=":webimport"
             android:windowSoftInputMode="adjustResize" />
+
+        <service
+            android:name=".core.imports.NetflixScanService"
+            android:exported="false"
+            android:process=":webimport" />
 
         <receiver
             android:name=".core.update.InstallResultReceiver"

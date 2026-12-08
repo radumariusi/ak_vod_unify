@@ -14,9 +14,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
-import ro.ak.vodimport.NetflixRecent
 import ro.ak.vodunify.core.imports.HistoryImportRepository
 import ro.ak.vodunify.core.imports.ImportBatch
+import ro.ak.vodunify.core.imports.ImportSources
+import ro.ak.vodunify.core.imports.WebImportProcess
+import java.io.File
 
 /**
  * Punctul prin care AK Scrobbler trimite ce redă televizorul (`/events`) și AK Import RO/US
@@ -41,8 +43,34 @@ class ScrobbleProvider : ContentProvider() {
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? {
         val ctx = context ?: return null
-        val payload = values?.getAsString("payload") ?: return null
         val entry = EntryPointAccessors.fromApplication(ctx.applicationContext, ScrobbleEntryPoint::class.java)
+        if (uri.lastPathSegment == "history_file") {
+            val fileName = WebImportProcess.sanitizeInboxFileName(values?.getAsString("file")) ?: return null
+            val service = values?.getAsString("service").orEmpty()
+            val file = File(WebImportProcess.inboxDir(ctx), fileName)
+            if (!file.isFile) return null
+            return try {
+                val raw = file.readText()
+                val batch = entry.json().decodeFromString(ImportBatch.serializer(), raw)
+                if (batch.items.isNotEmpty()) {
+                    entry.imports().enqueueAll(
+                        batch.items.chunked(300).mapIndexed { index, items ->
+                            batch.copy(items = items, last = (index + 1) * 300 >= batch.items.size)
+                        },
+                    )
+                    if (service == ImportSources.NETFLIX) {
+                        NetflixMatchWorker.enqueue(ctx, JSONObject(raw).put("status", "ok").toString())
+                    }
+                }
+                uri.buildUpon().appendPath(batch.items.size.toString()).build()
+            } catch (e: Exception) {
+                Log.w(TAG, "Lot de istoric din fișier invalid", e)
+                null
+            } finally {
+                runCatching { file.delete() }
+            }
+        }
+        val payload = values?.getAsString("payload") ?: return null
         // AK Import (RO / US): loturi de istoric. Intră într-o coadă; potrivirea se face în fundal.
         if (uri.lastPathSegment == "history") {
             return try {
@@ -58,7 +86,7 @@ class ScrobbleProvider : ContentProvider() {
         if (uri.lastPathSegment == "netflix_recent") {
             return try {
                 val status = JSONObject(payload).optString("status")
-                if (status == "not_logged_in" && NetflixRecent.hasSession()) {
+                if (status == "not_logged_in" && WebImportProcess.hasLocalNetflixCookieFile(ctx)) {
                     NetflixRecentWorker.scanLocal(ctx)
                 } else {
                     NetflixMatchWorker.enqueue(ctx, payload)

@@ -9,15 +9,15 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import ro.ak.vodimport.NetflixRecent
 import ro.ak.vodunify.BuildConfig
+import ro.ak.vodunify.core.imports.WebImportProcess
 import java.util.concurrent.TimeUnit
 
 /** Cere activitatea Netflix după ce serviciul a înregistrat vizionarea. */
 class NetflixRecentWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        // Nu mai trimitem broadcast automat către AK Scrobbler (decuplare totală); scanăm doar local dacă există sesiune.
-        val result = NetflixRecent.scan(applicationContext)
+        // Scanarea WebView rulează izolat în procesul efemer `:webimport`, fără să încarce Chromium în procesul principal.
+        val result = WebImportProcess.scanNetflixInIsolatedProcess(applicationContext) ?: return Result.success()
         NetflixMatchWorker.enqueue(applicationContext, result.toString())
         return Result.success()
     }
