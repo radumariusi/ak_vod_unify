@@ -194,12 +194,15 @@ object TitleParser {
 
     private fun year(s: String) = YEAR.find(s)?.groupValues?.get(1)?.toInt()
 
+    private val NORM_DIACRITICS = Regex("\\p{M}+")
+    private val NORM_NON_ALNUM = Regex("[^\\p{L}\\d]+")
+
     /** Pentru comparații: fără diacritice, litere mici, doar litere/cifre separate de un spațiu. */
     fun normalize(s: String): String {
-        val noMarks = Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+        val noMarks = Normalizer.normalize(s, Normalizer.Form.NFD).replace(NORM_DIACRITICS, "")
         return noMarks.lowercase()
             .replace("&", " and ")
-            .replace(Regex("[^\\p{L}\\d]+"), " ")
+            .replace(NORM_NON_ALNUM, " ")
             .trim()
     }
 }

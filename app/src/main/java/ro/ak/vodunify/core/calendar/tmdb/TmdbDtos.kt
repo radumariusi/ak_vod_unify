@@ -190,9 +190,19 @@ data class MovieDetailsDto(
     @SerialName("external_ids") val externalIds: ExternalIdsDto? = null,
     val translations: TranslationsDto? = null,
 ) {
-    /** Every title the movie is known by: shown, original and translated (Romanian among them). */
+    /** Every title the movie is known by for Romanian cinema matching: shown, original, plus RO/EN translations. */
     val allTitles: List<String>
-        get() = (listOf(title, originalTitle) + translations?.translations.orEmpty().mapNotNull { it.data?.title })
+        get() = (
+            listOf(title, originalTitle) +
+                translations?.translations.orEmpty()
+                    .filter {
+                        it.language.equals("ro", ignoreCase = true) ||
+                            it.language.equals("en", ignoreCase = true) ||
+                            it.country.equals("RO", ignoreCase = true) ||
+                            it.country.equals("US", ignoreCase = true)
+                    }
+                    .mapNotNull { it.data?.title }
+            )
             .filter { it.isNotBlank() }
             .distinct()
 

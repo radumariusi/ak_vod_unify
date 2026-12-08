@@ -63,36 +63,63 @@ class RoCinemaProgram(
                 }
             }.awaitAll()
         }
-        if (all.all { it == null } && cached != null) return@withLock cached!!.third
+        if (all.all { it == null }) {
+            cached?.third?.let { return@withLock it }
+        }
         val merged = merge(all.filterNotNull().flatten())
         cached = Triple(today, now(), merged)
         merged
     }
 
+    private class NormalizedEntry(
+        val release: RoCinemaRelease,
+        val normTitle: String,
+        val normOrig: String,
+    )
+
     companion object {
+        private val DIACRITICS = Regex("\\p{M}+")
+        private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]+")
+        private val BRACKETS = Regex("\\([^)]*\\)")
+
         internal fun merge(list: List<RoCinemaRelease>): List<RoCinemaRelease> {
-            val out = mutableListOf<RoCinemaRelease>()
+            val out = mutableListOf<NormalizedEntry>()
             // Full titles first, so a cut one from Cinema City merges into them.
             for (r in list.sortedWith(compareBy({ it.truncated }, { it.date }))) {
-                val i = out.indexOfFirst { o -> sameFilm(o, r) }
+                val nt = normalize(r.title)
+                val no = r.originalTitle?.let(::normalize).orEmpty()
+                val i = out.indexOfFirst { o -> sameEntry(o, nt, no, r.truncated) }
                 if (i < 0) {
-                    out += r
+                    out += NormalizedEntry(r, nt, no)
                 } else {
-                    val o = out[i]
-                    out[i] = o.copy(
-                        originalTitle = o.originalTitle ?: r.originalTitle,
-                        year = o.year ?: r.year,
-                        date = minOf(o.date, r.date),
-                        source = if (r.date < o.date) r.source else o.source,
+                    val o = out[i].release
+                    val mergedOrig = o.originalTitle ?: r.originalTitle
+                    out[i] = NormalizedEntry(
+                        release = o.copy(
+                            originalTitle = mergedOrig,
+                            year = o.year ?: r.year,
+                            date = minOf(o.date, r.date),
+                            source = if (r.date < o.date) r.source else o.source,
+                        ),
+                        normTitle = out[i].normTitle,
+                        normOrig = if (out[i].normOrig.isNotEmpty()) out[i].normOrig else no,
                     )
                 }
             }
-            return out
+            return out.map { it.release }
         }
 
-        private fun sameFilm(a: RoCinemaRelease, b: RoCinemaRelease): Boolean =
-            titlesMatch(a.title, b.title, a.truncated || b.truncated) ||
-                (a.originalTitle != null && b.originalTitle != null && titlesMatch(a.originalTitle, b.originalTitle, false))
+        private fun sameEntry(a: NormalizedEntry, nbTitle: String, nbOrig: String, bTruncated: Boolean): Boolean =
+            normMatch(a.normTitle, nbTitle, a.release.truncated || bTruncated) ||
+                (a.normOrig.isNotEmpty() && nbOrig.isNotEmpty() && normMatch(a.normOrig, nbOrig, false))
+
+        private fun normMatch(na: String, nb: String, prefix: Boolean): Boolean {
+            if (na.isEmpty() || nb.isEmpty()) return false
+            if (na == nb) return true
+            if (!prefix) return false
+            val (short, long) = if (na.length <= nb.length) na to nb else nb to na
+            return short.length >= MIN_PREFIX && long.startsWith(short)
+        }
 
         /**
          * The film among [program] that a TMDb movie is, by any of its [titles]
@@ -107,26 +134,15 @@ class RoCinemaProgram(
                 .filter { r -> year == null || year >= r.date.year - 3 }
                 .firstOrNull { r ->
                     val names = listOfNotNull(r.title, r.originalTitle)
-                    names.any { n -> wanted.any { w -> titleMatches(n, w, r.truncated && n == r.title) } }
+                    names.any { name ->
+                        val n = normalize(name)
+                        if (n.isEmpty()) false
+                        else {
+                            val truncated = r.truncated && name == r.title
+                            wanted.any { w -> n == w || (truncated && n.length >= MIN_PREFIX && w.startsWith(n)) }
+                        }
+                    }
                 }
-        }
-
-        private fun titlesMatch(a: String, b: String, prefix: Boolean): Boolean {
-            val na = normalize(a)
-            val nb = normalize(b)
-            if (na.isEmpty() || nb.isEmpty()) return false
-            if (na == nb) return true
-            if (!prefix) return false
-            val (short, long) = if (na.length <= nb.length) na to nb else nb to na
-            return short.length >= MIN_PREFIX && long.startsWith(short)
-        }
-
-        /** [cinemaName] from the program against an already normalized TMDb title. */
-        private fun titleMatches(cinemaName: String, normalizedTmdb: String, truncated: Boolean): Boolean {
-            val n = normalize(cinemaName)
-            if (n.isEmpty()) return false
-            if (n == normalizedTmdb) return true
-            return truncated && n.length >= MIN_PREFIX && normalizedTmdb.startsWith(n)
         }
 
         private const val MIN_PREFIX = 12
@@ -136,9 +152,9 @@ class RoCinemaProgram(
         /** Lower case, no diacritics or punctuation, no trailing format words ("dub", "3D", …). */
         fun normalize(title: String): String {
             val plain = Normalizer.normalize(title.lowercase(), Normalizer.Form.NFD)
-                .replace(Regex("\\p{M}+"), "")
+                .replace(DIACRITICS, "")
                 .replace("&", " si ")
-                .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+                .replace(NON_ALNUM, " ")
                 .trim()
             val words = plain.split(' ').filter { it.isNotEmpty() }.toMutableList()
             while (words.size > 1 && words.last() in formatWords) words.removeAt(words.lastIndex)
@@ -147,7 +163,7 @@ class RoCinemaProgram(
 
         /** The title with format words and brackets dropped, for a TMDb search. */
         fun searchQuery(title: String): String {
-            var t = title.replace(Regex("\\([^)]*\\)"), " ").trim()
+            var t = title.replace(BRACKETS, " ").trim()
             while (true) {
                 val last = t.substringAfterLast(' ', t)
                 if (t.contains(' ') && last.lowercase().trim('-', '.') in formatWords) t = t.substringBeforeLast(' ').trim() else break

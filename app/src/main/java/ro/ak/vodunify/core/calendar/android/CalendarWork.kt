@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -91,7 +92,10 @@ class CalendarWorker(context: Context, params: WorkerParameters) : CoroutineWork
             work.enqueueUniquePeriodicWork(
                 WORK_REFRESH,
                 ExistingPeriodicWorkPolicy.KEEP,
-                PeriodicWorkRequestBuilder<CalendarWorker>(3, TimeUnit.HOURS).setConstraints(network).build(),
+                PeriodicWorkRequestBuilder<CalendarWorker>(3, TimeUnit.HOURS)
+                    .setInitialDelay(10, TimeUnit.MINUTES)
+                    .setConstraints(network)
+                    .build(),
             )
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             if (settings.notifications.mode == NotificationMode.OFF) {
@@ -143,7 +147,10 @@ object CalendarWork {
     /** Extra pe intentul de deschidere (notificare, canal TV): deschide direct tabul Calendar. */
     const val EXTRA_OPEN_CALENDAR = "ro.ak.vodunify.OPEN_CALENDAR"
 
+    private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun start(context: Context) {
+        if (!started.compareAndSet(false, true)) return
         val app = context.applicationContext
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             runCatching { TodayNotifier.createChannel(app) }
@@ -152,6 +159,7 @@ object CalendarWork {
             calendar.settings
                 .map { Triple(it.notifications, it.tvChannel, it.trackedShows.size + it.trackedMovies.size) }
                 .distinctUntilChanged()
+                .catch { Log.w("CalendarWork", "settings flow error", it) }
                 .collect {
                     val settings = calendar.settings.first()
                     runCatching { CalendarWorker.schedule(app, settings) }

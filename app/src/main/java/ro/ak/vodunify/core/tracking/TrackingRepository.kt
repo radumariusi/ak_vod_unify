@@ -131,29 +131,16 @@ class TrackingRepository @Inject constructor(
             .shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1)
     }
 
-    /** Reconcilierea calculată acum, direct din Room (fără valoarea partajată, care poate întârzia). */
+    /** Reconcilierea calculată acum, direct din Room (citire pură, fără blocaj exclusiv de scriere). */
     suspend fun reconcileNow(): ReconciledView {
-        val snapshot = db.withTransaction {
-            TrackingSnapshot(
-                dao.readResume().visible { it.source },
-                dao.latestWatches().visible { it.source },
-                dao.watchedTitles().visible { it.source },
-                dao.watchlist().visible { it.source },
-                dao.upNext().visible { it.source },
-                dao.ownWrites().visible { it.source },
-            )
-        }
-        return reconcile(snapshot.resume, snapshot.history, snapshot.watched, snapshot.watchlist, snapshot.upNext, snapshot.ownWrites)
+        val resume = dao.readResume().visible { it.source }
+        val history = dao.latestWatches().visible { it.source }
+        val watched = dao.watchedTitles().visible { it.source }
+        val watchlist = dao.watchlist().visible { it.source }
+        val upNext = dao.upNext().visible { it.source }
+        val ownWrites = dao.ownWrites().visible { it.source }
+        return reconcile(resume, history, watched, watchlist, upNext, ownWrites)
     }
-
-    private data class TrackingSnapshot(
-        val resume: List<ResumePointEntity>,
-        val history: List<WatchEventEntity>,
-        val watched: List<WatchedTitleEntity>,
-        val watchlist: List<WatchlistEntity>,
-        val upNext: List<UpNextEntity>,
-        val ownWrites: List<OwnWriteEntity>,
-    )
 
     /**
      * „Continuă vizionarea” vine DOAR din AK Scrobbler (sursa locală): ce ai început în Netflix,

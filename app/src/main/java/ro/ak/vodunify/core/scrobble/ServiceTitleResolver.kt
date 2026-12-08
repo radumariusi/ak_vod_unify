@@ -36,6 +36,12 @@ object ServicePages {
     private val PRIME_LD_SEQ = Regex(""""(?:episodeNumber|sequenceNumber)"\s*:\s*"?(\d{1,3})"?""")
     private val PRIME_LD_SEASON = Regex(""""seasonNumber"\s*:\s*"?(\d{1,2})"?""")
 
+    private val PRIME_TITLE_SITE = Regex("""(?i)\s*[|–—-]\s*(amazon\.com\s*:\s*|amazon\s+)?prime\s*video.*$""")
+    private val PRIME_TITLE_PREFIX = Regex("""(?i)^(amazon\.com:\s*|prime video:\s*|watch\s+|vizioneaz[aă]\s+|urm[aă]re[sș]te\s+)""")
+    private val PRIME_SEASON_OBJ = Regex(""""sequenceNumber"\s*:\s*(\d{1,2})\s*,\s*"titleType"\s*:\s*"season"""")
+    private val NETFLIX_TITLE_SITE = Regex("""(?i)\s*[|–—-]\s*netflix.*$""")
+    private val NETFLIX_TITLE_PREFIX = Regex("""(?i)^(watch\s+|vizioneaz[aă]\s+)""")
+
     fun pageTitle(html: String): String? {
         val raw = OG_TITLE.find(html)?.groupValues?.get(1)
             ?: OG_TITLE_REV.find(html)?.groupValues?.get(1)
@@ -48,14 +54,14 @@ object ServicePages {
     fun prime(html: String, gti: String): ServiceTitle? {
         val rawTitle = pageTitle(html) ?: return null
         val t = rawTitle
-            .replace(Regex("""(?i)\s*[|–—-]\s*(amazon\.com\s*:\s*|amazon\s+)?prime\s*video.*$"""), "")
-            .replace(Regex("""(?i)^(amazon\.com:\s*|prime video:\s*|watch\s+|vizioneaz[aă]\s+|urm[aă]re[sș]te\s+)"""), "")
+            .replace(PRIME_TITLE_SITE, "")
+            .replace(PRIME_TITLE_PREFIX, "")
             .trim()
         val inline = PRIME_INLINE_EP.find(t)
         val escapedGti = Regex.escape(gti)
         val selfEp = Regex(""""$escapedGti"\s*:\s*\{[^}]{0,350}?"sequenceNumber"\s*:\s*(\d{1,3})\s*,\s*"titleType"\s*:\s*"episode"""").find(html)
             ?: Regex(""""gti"\s*:\s*"$escapedGti"[^}]{0,250}?"sequenceNumber"\s*:\s*(\d{1,3})\s*,\s*"titleType"\s*:\s*"episode"""").find(html)
-        val selfSeason = Regex(""""sequenceNumber"\s*:\s*(\d{1,2})\s*,\s*"titleType"\s*:\s*"season"""").find(html)
+        val selfSeason = PRIME_SEASON_OBJ.find(html)
         val season = inline?.groupValues?.get(1)?.toIntOrNull()
             ?: SEASON.find(t)?.groupValues?.get(1)?.toIntOrNull()
             ?: selfSeason?.groupValues?.get(1)?.toIntOrNull()
@@ -98,8 +104,8 @@ object ServicePages {
     /** „Stranger Things | Netflix Official Site” / „Watch Stranger Things | Netflix” → Stranger Things. */
     fun netflix(html: String): ServiceTitle? {
         val t = pageTitle(html) ?: return null
-        val show = t.replace(Regex("""(?i)\s*[|–—-]\s*netflix.*$"""), "")
-            .replace(Regex("""(?i)^(watch\s+|vizioneaz[aă]\s+)"""), "")
+        val show = t.replace(NETFLIX_TITLE_SITE, "")
+            .replace(NETFLIX_TITLE_PREFIX, "")
             .trim()
         if (show.isEmpty() || show.equals("netflix", ignoreCase = true)) return null
         return ServiceTitle(show)

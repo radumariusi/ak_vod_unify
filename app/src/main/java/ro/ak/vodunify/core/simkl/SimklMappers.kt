@@ -79,10 +79,12 @@ object SimklMappers {
 
     // ---------- Episoade ----------
 
+    private val EPISODE_CODE_REGEX = Regex("""^\s*(?:S(\d+))?\s*E(\d+)\s*$""", RegexOption.IGNORE_CASE)
+
     /** „S01E05” / „E12” (anime) → numere. */
     fun parseEpisodeCode(code: String?): EpisodeNumber? {
         if (code.isNullOrBlank()) return null
-        val m = Regex("""^\s*(?:S(\d+))?\s*E(\d+)\s*$""", RegexOption.IGNORE_CASE).find(code) ?: return null
+        val m = EPISODE_CODE_REGEX.find(code) ?: return null
         val season = m.groupValues[1].toIntOrNull() ?: 1
         val episode = m.groupValues[2].toIntOrNull() ?: return null
         return EpisodeNumber(season, episode)

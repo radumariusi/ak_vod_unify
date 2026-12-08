@@ -115,11 +115,13 @@ object Reconciler {
         /** Ultima dată când aplicația a făcut [action] pe element (în orice sursă). */
         fun latest(itemKey: String, action: OwnWriteAction): Long? = latestByItemAction[itemKey to action.name]
 
-        fun manualCutoff(itemKey: String, titleKey: String, season: Int?, unwatchedOnly: Boolean = false): Long =
-            listOfNotNull(itemKey, titleKey, season?.let { seasonTrackingKey(titleKey, it) }).maxOf { key ->
+        fun manualCutoff(itemKey: String, titleKey: String, season: Int?, unwatchedOnly: Boolean = false): Long {
+            if (localMarks.isEmpty()) return Long.MIN_VALUE
+            return listOfNotNull(itemKey, titleKey, season?.let { seasonTrackingKey(titleKey, it) }).maxOf { key ->
                 val unwatched = localMarks[key to OwnWriteAction.UNWATCHED.name] ?: Long.MIN_VALUE
                 if (unwatchedOnly) unwatched else maxOf(unwatched, localMarks[key to OwnWriteAction.WATCHED.name] ?: Long.MIN_VALUE)
             }
+        }
     }
 
     // ---------- Istoric ----------
