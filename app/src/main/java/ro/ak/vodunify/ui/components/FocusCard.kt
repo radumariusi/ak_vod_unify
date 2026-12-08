@@ -4,13 +4,16 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -105,8 +108,9 @@ fun FocusCard(
         rememberFocus()
         onClick()
     }
-    val base = modifier
-        .focusScaleTransform(scaleState, focusScale)
+    val cardModifier = modifier
+        .focusCardLayer(scaleState, focusScale, shape)
+        .background(MaterialTheme.colorScheme.surfaceVariant)
         .focusRequester(requester)
         .onFocusChanged { state ->
             val isFocused = state.isFocused
@@ -121,12 +125,14 @@ fun FocusCard(
             }
         }
     if (onLongClick == null) {
-        Surface(
-            onClick = click,
-            modifier = base,
-            shape = shape,
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            interactionSource = interaction,
+        Box(
+            modifier = cardModifier.clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = click,
+            ),
+            propagateMinConstraints = true,
         ) {
             FocusBorderBox(focusedState, shape, content)
         }
@@ -139,8 +145,8 @@ fun FocusCard(
         onLongClick()
     }
     var longFired by remember { mutableStateOf(false) }
-    Surface(
-        modifier = base
+    Box(
+        modifier = cardModifier
             .onPreviewKeyEvent { e ->
                 if (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter) return@onPreviewKeyEvent false
                 when (e.type) {
@@ -162,11 +168,11 @@ fun FocusCard(
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
+                role = Role.Button,
                 onClick = { currentClick() },
                 onLongClick = { currentLong() },
             ),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        propagateMinConstraints = true,
     ) {
         FocusBorderBox(focusedState, shape, content)
     }
@@ -220,10 +226,22 @@ internal class FocusScaleState {
         if (anim.targetValue == target && (job?.isActive == true || anim.value == target)) return
         job?.cancel()
         job = scope.launch {
-            anim.animateTo(target, tween(durationMillis = 100, easing = FastOutSlowInEasing))
+            anim.animateTo(target, tween(durationMillis = 80, easing = FastOutSlowInEasing))
         }
     }
 }
+
+/** Combină scalarea și decuparea într-un singur RenderNode (în locul a două straturi: Surface + graphicsLayer). */
+internal fun Modifier.focusCardLayer(state: FocusScaleState, focusScale: Float, shape: Shape): Modifier =
+    graphicsLayer {
+        if (focusScale != 1f) {
+            val s = state.anim.value
+            scaleX = s
+            scaleY = s
+        }
+        this.shape = shape
+        clip = true
+    }
 
 /** Atașează constant transformarea de scalare (fără reallocare de modificatori și fără layer offscreen când scalarea e 1f). */
 internal fun Modifier.focusScaleTransform(state: FocusScaleState, focusScale: Float): Modifier =

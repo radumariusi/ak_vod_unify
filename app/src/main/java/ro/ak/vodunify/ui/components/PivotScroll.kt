@@ -2,9 +2,12 @@
 
 package ro.ak.vodunify.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -149,10 +152,30 @@ class HomeRows(
         scroll?.cancel()
         moving = target
         targetIndex = next
+        // Mutăm focusul imediat dacă rândul adiacent e deja compus, ca chenarul și Hero să răspundă pe loc
+        // și să nu pierdem focusul cât timp rândul vechi iese din ecran.
+        runCatching { requesters[target]?.requestFocus() }
         scroll = scope.launch {
             try {
-                if (animate) state.animateScrollToItem(next) else state.scrollToItem(next)
-                repeat(4) {
+                if (animate) {
+                    val visible = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == next }
+                    if (visible != null) {
+                        if (visible.offset != 0) {
+                            state.animateScrollBy(
+                                visible.offset.toFloat(),
+                                tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                            )
+                        }
+                        if (state.firstVisibleItemIndex != next || state.firstVisibleItemScrollOffset != 0) {
+                            state.scrollToItem(next)
+                        }
+                    } else {
+                        state.scrollToItem(next)
+                    }
+                } else {
+                    state.scrollToItem(next)
+                }
+                repeat(6) {
                     withFrameNanos { }
                     // Rândul se poate schimba între derulare și următorul cadru, la încărcarea datelor.
                     runCatching { requesters[target]?.requestFocus() }

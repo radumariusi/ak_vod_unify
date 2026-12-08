@@ -82,8 +82,8 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
     val isTv = layoutSpec().isTv
     val background = MaterialTheme.colorScheme.background
     val context = LocalContext.current
-    val targetW = if (isTv) 1280 else 960
-    val targetH = if (isTv) 720 else 540
+    val targetW = 960
+    val targetH = 540
     Box(modifier.clipToBounds()) {
         Crossfade(shown, animationSpec = tween(if (isTv) 110 else 220), label = "backdrop") { image ->
             if (image != null) {

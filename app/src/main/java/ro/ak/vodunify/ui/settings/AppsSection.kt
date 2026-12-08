@@ -69,9 +69,11 @@ fun AppsSection(viewModel: PlaybackSettingsViewModel = hiltViewModel()) {
             "AK Scrobbler confirmă singur o metodă când recunoaște o vizionare: ✓ cu data și titlul. " +
                 "„Netestat” = pornește ceva în aplicație câteva minute, apoi revino aici.",
         )
-        val sorted = TargetApp.active.sortedWith(
-            compareBy<TargetApp> { it !in installed }.thenBy { it.role.ordinal },
-        )
+        val sorted = remember(installed, registryVersion) {
+            TargetApp.active.sortedWith(
+                compareBy<TargetApp> { it !in installed }.thenBy { it.role.ordinal },
+            )
+        }
         sorted.forEach { app ->
             val proof = groupedProofs[app]?.maxByOrNull { it.at }
             AppMethodRow(app, installed[app], proof, onRemove = { viewModel.remove(app) })
@@ -87,16 +89,21 @@ fun AppsSection(viewModel: PlaybackSettingsViewModel = hiltViewModel()) {
         OutlinedButton(onClick = viewModel::refreshInstalled) { Text("Actualizează lista aplicațiilor instalate") }
     }
 
+    val servicesSummary = remember(settings, installed, registryVersion) {
+        StreamingService.active
+            .filter { s -> TargetApp.byId(s.appId)?.let { it in installed } == true }
+            .joinToString(", ") { "${it.displayName} (${ServiceLibrary(it, settings.marketOf(it)).region})" }
+            .ifEmpty { "Niciun serviciu instalat" }
+    }
     SettingsCard(
         "Servicii de streaming, pe biblioteci",
         collapsible = true,
-        summary = StreamingService.active
-            .filter { s -> TargetApp.byId(s.appId)?.let { it in installed } == true }
-            .joinToString(", ") { "${it.displayName} (${ServiceLibrary(it, settings.marketOf(it)).region})" }
-            .ifEmpty { "Niciun serviciu instalat" },
+        summary = servicesSummary,
     ) {
         SettingHint("Pe Acasă apar serviciile instalate. Folosim biblioteca aleasă pentru fiecare serviciu, iar pentru ARTE folosim catalogul JustWatch Franța.")
-        val (mine, others) = StreamingService.active.filter { s -> TargetApp.byId(s.appId)?.isActive == true }.partition { s -> TargetApp.byId(s.appId)?.let { it in installed } == true }
+        val (mine, others) = remember(installed, registryVersion) {
+            StreamingService.active.filter { s -> TargetApp.byId(s.appId)?.isActive == true }.partition { s -> TargetApp.byId(s.appId)?.let { it in installed } == true }
+        }
         Text("Serviciile tale (instalate)", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
         if (mine.isEmpty()) SettingHint("Niciun serviciu instalat.")
         mine.forEach { ServiceRow(it, settings, installed, viewModel) }
@@ -148,7 +155,7 @@ private fun AppMethodRow(app: TargetApp, installed: InstalledApp?, proof: AppPro
 
 @Composable
 private fun ProofLine(proof: AppProof) {
-    val date = SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(Date(proof.at))
+    val date = remember(proof.at) { SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(Date(proof.at)) }
     Text(
         "✓ Confirmat $date · ${proof.method}" + (proof.title?.let { " · $it" } ?: ""),
         style = MaterialTheme.typography.bodySmall,

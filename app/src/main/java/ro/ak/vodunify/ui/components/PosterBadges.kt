@@ -131,11 +131,14 @@ class ServiceLogoLookup(val byPackage: KeyLookup, val byService: KeyLookup)
 
 val LocalServiceLogos = staticCompositionLocalOf<ServiceLogoLookup?> { null }
 
-/** Cât timp lista chiar se derulează rapid, amânăm interogările până la oprire; în repaus pornesc imediat (0 ms). */
+/** Cât timp lista chiar se derulează rapid, amânăm interogările neîncărcate; chiar și în repaus cedăm scurt la scroll rapid cu D-pad. */
 private suspend fun awaitScrollIdle(scrollActive: () -> Boolean) {
-    if (!scrollActive()) return
-    snapshotFlow { scrollActive() }.filter { !it }.first()
-    delay(40)
+    if (scrollActive()) {
+        snapshotFlow { scrollActive() }.filter { !it }.first()
+        delay(180)
+    } else {
+        delay(120)
+    }
 }
 
 /**
@@ -158,22 +161,30 @@ private fun rememberKeyLookup(lookup: KeyLookup?, key: String?): Pair<String?, B
     return url to ready
 }
 
+internal fun clearAppIconCache() {
+    AppIcons.clear()
+}
+
 /**
  * Iconițele aplicațiilor, citite din sistem în fundal și partajate între postere.
  */
 private object AppIcons {
     data class InstalledIcon(val bitmap: ImageBitmap?, val label: String?)
 
-    private val cache = LruCache<String, InstalledIcon>(64)
+    private val cache = LruCache<String, InstalledIcon>(32)
     private val lock = Mutex()
 
     fun peek(packageName: String): InstalledIcon? = cache.get(packageName)
+
+    fun clear() {
+        cache.evictAll()
+    }
 
     suspend fun load(context: Context, packageName: String): InstalledIcon = lock.withLock {
         peek(packageName) ?: withContext(Dispatchers.IO) {
             val pm = context.packageManager
             val app = runCatching { pm.getApplicationInfo(packageName, 0) }.getOrNull()
-            val bitmap = app?.let { runCatching { pm.getApplicationIcon(it).toBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap() }.getOrNull() }
+            val bitmap = app?.let { runCatching { pm.getApplicationIcon(it).toBitmap(72, 72, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap() }.getOrNull() }
             val label = app?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }
             InstalledIcon(bitmap, label).also { cache.put(packageName, it) }
         }
@@ -185,8 +196,8 @@ private object AppIcons {
 private fun SquareLogo(url: String, fallback: Painter?, modifier: Modifier = Modifier, onLoadError: () -> Unit = {}) {
     val context = LocalContext.current
     val sizePx = with(LocalDensity.current) { BadgeHeight.roundToPx() }.coerceAtLeast(16)
-    // Decodare supersampled în ARGB_8888 + FilterQuality.High ca siglele să rămână clare pe TV cu DPI mic.
-    val decodePx = maxOf(sizePx * 3, 96)
+    // Decodare supersampled în ARGB_8888 + FilterQuality.Medium ca siglele să rămână clare fără consum mare de RAM/GPU.
+    val decodePx = maxOf(sizePx * 2, 64)
     val model = remember(url, decodePx, context) {
         ImageRequest.Builder(context)
             .data(url)
@@ -198,7 +209,7 @@ private fun SquareLogo(url: String, fallback: Painter?, modifier: Modifier = Mod
         model = model,
         contentDescription = null,
         contentScale = ContentScale.Crop,
-        filterQuality = FilterQuality.High,
+        filterQuality = FilterQuality.Medium,
         placeholder = fallback,
         error = fallback,
         onError = { onLoadError() },
@@ -256,7 +267,7 @@ fun AppIconBadge(
             icon,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            filterQuality = FilterQuality.High,
+            filterQuality = FilterQuality.Medium,
             modifier = modifier.size(BadgeHeight).clip(BadgeShape),
         )
         !name.isNullOrBlank() -> LetterLogo(name, modifier)

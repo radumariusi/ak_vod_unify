@@ -75,6 +75,11 @@ class PosterBadges @Inject constructor(
         }.also { apps = it }
     }
 
+    /** Preîncarcă lista aplicațiilor instalate în memorie în timpul ecranului de pornire. */
+    suspend fun warmInstalled() {
+        installed()
+    }
+
     private fun key(request: PosterBadgeRequest) = request.titleId?.let { "${request.kind.path}:$it" }
 
     fun peek(request: PosterBadgeRequest, playback: PlaybackSettings, prefs: PosterBadgeSettings): List<PosterBadge>? {

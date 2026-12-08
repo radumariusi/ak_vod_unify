@@ -60,17 +60,31 @@ class ScrobblerSettingsViewModel @Inject constructor(
 
     fun setWatchedPercent(value: Int) = repository.setWatchedPercent(value)
 
-    private val _installed = MutableStateFlow(repository.isScrobblerInstalled())
+    private val _installed = MutableStateFlow(false)
     val installed: StateFlow<Boolean> = _installed.asStateFlow()
 
     /** Un singur rând de stare: „totul e pregătit” sau exact ce lipsește. null = necunoscut. */
     private val _readiness = MutableStateFlow<List<String>?>(null)
     val readiness: StateFlow<List<String>?> = _readiness.asStateFlow()
+    private var lastAutoPullAt = 0L
+
+    init {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _installed.value = repository.isScrobblerInstalled()
+            _readiness.value = readReadiness()
+        }
+    }
 
     fun refresh() {
-        _installed.value = repository.isScrobblerInstalled()
-        puller.pullInForegroundAsync()
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { _readiness.value = readReadiness() }
+        val now = System.currentTimeMillis()
+        if (now - lastAutoPullAt >= 30_000L) {
+            lastAutoPullAt = now
+            puller.pullInForegroundAsync()
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _installed.value = repository.isScrobblerInstalled()
+            _readiness.value = readReadiness()
+        }
     }
 
     private fun readReadiness(): List<String>? {

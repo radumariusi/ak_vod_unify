@@ -36,6 +36,7 @@ import ro.ak.vodunify.core.catalog.TitleDetails
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.prefs.CatalogPreferences
 import ro.ak.vodunify.core.prefs.CatalogSettings
+import ro.ak.vodunify.core.prefs.ContentLanguage
 import ro.ak.vodunify.core.playback.PlaybackPreferences
 import ro.ak.vodunify.core.playback.TargetApp
 import ro.ak.vodunify.core.playback.TargetResolver
@@ -94,14 +95,21 @@ class DetailsViewModel @Inject constructor(
                 } else {
                     emit(LoadState.Loading)
                 }
-                val loaded = loadCatching { catalog.details(kind, id, s) }
+                val loaded = loadCatching { catalog.detailsFast(kind, id, s) }
                 if (loaded is LoadState.Data) {
+                    val d = loaded.value
                     _recsPaging.value = RecsPaging(
-                        items = loaded.value.recommendations,
+                        items = d.recommendations,
                         nextPage = 2,
-                        hasMore = loaded.value.recommendationsHasMore,
+                        hasMore = d.recommendationsHasMore,
                     )
                     emit(loaded)
+                    if (s.language == ContentLanguage.ROMANIAN && d.item.overview.isBlank()) {
+                        val en = catalog.englishOverview(kind, id)
+                        if (!en.isNullOrBlank()) {
+                            emit(LoadState.Data(d.copy(item = d.item.copy(overview = en))))
+                        }
+                    }
                 } else if (cached == null) {
                     emit(loaded)
                 }
@@ -135,11 +143,14 @@ class DetailsViewModel @Inject constructor(
     }
 
     /** Aplicațiile instalate (citite la deschiderea fișei și la revenirea în aplicație). */
-    private val installed = MutableStateFlow<Set<TargetApp>?>(null)
+    private val installed = MutableStateFlow<Set<TargetApp>?>(cachedInstalled())
 
     fun refreshInstalled() {
         viewModelScope.launch {
-            installed.value = withContext(Dispatchers.IO) { runCatching { resolver.profileApps().keys }.getOrDefault(emptySet()) }
+            val apps = withContext(Dispatchers.IO) { runCatching { resolver.profileApps().keys }.getOrDefault(emptySet()) }
+            lastInstalledApps = apps
+            lastInstalledAt = System.currentTimeMillis()
+            installed.value = apps
         }
     }
 
@@ -300,5 +311,14 @@ class DetailsViewModel @Inject constructor(
                 _busy.value = false
             }
         }
+    }
+
+    private companion object {
+        const val INSTALLED_TTL_MS = 30_000L
+        @Volatile var lastInstalledApps: Set<TargetApp>? = null
+        @Volatile var lastInstalledAt: Long = 0L
+
+        fun cachedInstalled(): Set<TargetApp>? =
+            lastInstalledApps?.takeIf { System.currentTimeMillis() - lastInstalledAt in 0 until INSTALLED_TTL_MS }
     }
 }

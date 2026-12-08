@@ -1,29 +1,58 @@
 package ro.ak.vodunify.ui.discover
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
-import ro.ak.vodunify.ui.components.rowSpacing
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import ro.ak.vodunify.ui.navigation.TabBackToStart
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.DiscoverFilters
 import ro.ak.vodunify.core.catalog.DiscoverPeriod
 import ro.ak.vodunify.core.catalog.DiscoverQuery
@@ -31,11 +60,14 @@ import ro.ak.vodunify.core.catalog.DiscoverService
 import ro.ak.vodunify.core.catalog.DiscoverSort
 import ro.ak.vodunify.core.catalog.Genre
 import ro.ak.vodunify.core.catalog.TitleKind
+import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.ErrorPanel
-import ro.ak.vodunify.ui.components.InfiniteGridEffect
+import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.GridFocusScroll
+import ro.ak.vodunify.ui.components.InfiniteGridEffect
+import ro.ak.vodunify.ui.components.InfiniteRowEffect
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.OutlinedButton
 import ro.ak.vodunify.ui.components.PosterCard
@@ -43,6 +75,54 @@ import ro.ak.vodunify.ui.components.TrackScrollState
 import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.rememberRestoringGridState
+import ro.ak.vodunify.ui.components.returningFocus
+import ro.ak.vodunify.ui.components.rowSpacing
+import ro.ak.vodunify.ui.navigation.TabBackToStart
+
+internal data class DiscoverTvLayout(
+    val cols: Int,
+    val posterWidth: Dp,
+    val rowHeight: Dp,
+    val horizontalGap: Dp,
+)
+
+/** Calculează dimensiunile exacte pentru 2 rânduri complete de postere pe TV, fără tăieri sus sau jos. */
+internal fun discoverTvRowMetrics(
+    availableWidth: Dp,
+    availableHeight: Dp,
+    minGap: Dp = 14.dp,
+    rowGap: Dp = 12.dp,
+    verticalPad: Dp = 8.dp,
+): DiscoverTvLayout {
+    val maxRowHeight = ((availableHeight - verticalPad * 2 - rowGap) / 2).coerceAtLeast(110.dp)
+    val maxPosterWidth = maxRowHeight * (2f / 3f)
+    val cols = ((availableWidth + minGap) / (maxPosterWidth + minGap)).toInt().coerceAtLeast(2)
+    val fittedWidth = ((availableWidth - minGap * (cols - 1)) / cols).coerceAtLeast(72.dp)
+    val posterWidth = minOf(maxPosterWidth, fittedWidth)
+    val rowHeight = posterWidth * 1.5f
+    val horizontalGap = if (cols > 1) {
+        ((availableWidth - posterWidth * cols) / (cols - 1)).coerceAtLeast(minGap)
+    } else {
+        0.dp
+    }
+    return DiscoverTvLayout(cols, posterWidth, rowHeight, horizontalGap)
+}
+
+/** Fereastra de rânduri vizibile (exact 2 rânduri): nu derulează dacă ținta e deja în fereastră. */
+internal fun discoverRowWindow(currentFirst: Int, targetRow: Int, visibleRows: Int = 2, totalRows: Int): Int {
+    if (totalRows <= visibleRows) return 0
+    val start = when {
+        targetRow < currentFirst -> targetRow
+        targetRow >= currentFirst + visibleRows -> targetRow - visibleRows + 1
+        else -> currentFirst
+    }
+    return start.coerceIn(0, (totalRows - visibleRows).coerceAtLeast(0))
+}
+
+private class TvGridFocusState {
+    var row: Int = -1
+    var col: Int = 0
+}
 
 /**
  * Descoperă: tot catalogul, filtrat cu liste de alegere (ca restul aplicației): filme sau seriale, ordinea,
@@ -54,6 +134,11 @@ fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
     val spec = layoutSpec()
     val periods = remember { DiscoverPeriod.options() }
 
+    if (spec.isTv) {
+        DiscoverTvScreen(state, periods, viewModel)
+        return
+    }
+
     val grid = rememberRestoringGridState { cardKey ->
         val idx = state.items.indexOfFirst { "discover|${it.mediaKey}" == cardKey }
         if (idx >= 0) 1 + idx else null
@@ -61,7 +146,7 @@ fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
     TabBackToStart { grid.scrollToItem(0) }
     InfiniteGridEffect(grid, hasMore = state.canLoadMore, loading = state.loading || state.refreshing, onLoadMore = viewModel::loadMore)
 
-    GridFocusScroll(spec.isTv) {
+    GridFocusScroll(false) {
         TrackScrollState({ grid.isScrollInProgress }) {
             LazyVerticalGrid(
                 state = grid,
@@ -99,6 +184,209 @@ fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
     }
 }
 
+/** Pe TV: filtrele rămân fixe sus, iar zona de jos afișează mereu exact 2 rânduri întregi de postere. */
+@Composable
+private fun DiscoverTvScreen(
+    state: DiscoverUiState,
+    periods: List<DiscoverPeriod>,
+    viewModel: DiscoverViewModel,
+) {
+    val spec = layoutSpec()
+    val listState = rememberLazyListState()
+    val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val focusState = remember { TvGridFocusState() }
+    val requesters = remember { HashMap<Pair<Int, Int>, FocusRequester>() }
+    val scrollJobState = remember { arrayOfNulls<Job>(1) }
+    val targetRowState = remember { arrayOfNulls<Int>(1) }
+
+    TabBackToStart { listState.scrollToItem(0) }
+    LaunchedEffect(state.filters) {
+        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 4.dp)) {
+            Filters(state.filters, state.genres, state.services, periods, viewModel)
+            Box(Modifier.fillMaxWidth().height(4.dp).padding(vertical = 1.dp)) {
+                if (state.refreshing) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                }
+            }
+        }
+
+        val error = state.error
+        when {
+            error != null && state.items.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = spec.screenPadding)) {
+                ErrorPanel(error, onRetry = if (state.appendError) viewModel::loadMore else viewModel::reload)
+            }
+            state.items.isEmpty() && (state.loading || state.refreshing) -> Box(Modifier.weight(1f).fillMaxWidth()) {
+                LoadingPanel()
+            }
+            state.items.isEmpty() -> Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 12.dp)) {
+                Text("Nimic cu filtrele astea. Încearcă altă combinație.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            else -> BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val showAttribution = maxHeight >= 280.dp
+                val attributionReserve = if (showAttribution) 22.dp else 0.dp
+                val gridAreaHeight = (maxHeight - attributionReserve).coerceAtLeast(140.dp)
+                val vPad = 8.dp
+                val rowGap = 12.dp
+                val contentWidth = (maxWidth - spec.screenPadding * 2).coerceAtLeast(160.dp)
+                val metrics = remember(contentWidth, gridAreaHeight) {
+                    discoverTvRowMetrics(contentWidth, gridAreaHeight, minGap = 14.dp, rowGap = rowGap, verticalPad = vPad)
+                }
+                val rows = remember(state.items, metrics.cols) { state.items.chunked(metrics.cols) }
+                val density = LocalDensity.current
+                val gridHeight = with(density) { (metrics.rowHeight.roundToPx() * 2 + rowGap.roundToPx() + vPad.roundToPx() * 2).toDp() }
+                val returning = returningFocus()
+                val returningRow = remember(returning, state.items, metrics.cols) {
+                    val key = returning?.cardKey ?: return@remember null
+                    val idx = state.items.indexOfFirst { "discover|${it.mediaKey}" == key }
+                    if (idx >= 0) idx / metrics.cols else null
+                }
+                LaunchedEffect(returning, returningRow, rows.size) {
+                    val r = returningRow ?: return@LaunchedEffect
+                    val win = discoverRowWindow(listState.firstVisibleItemIndex, r, visibleRows = 2, totalRows = rows.size)
+                    if (listState.firstVisibleItemIndex != win || listState.firstVisibleItemScrollOffset != 0) {
+                        listState.scrollToItem(win)
+                    }
+                }
+
+                InfiniteRowEffect(
+                    state = listState,
+                    hasMore = state.canLoadMore,
+                    loading = state.loading || state.refreshing,
+                    onLoadMore = viewModel::loadMore,
+                    threshold = 2,
+                )
+
+                Column(Modifier.fillMaxSize()) {
+                    FixedRowsScroll(true) {
+                        TrackScrollState({ listState.isScrollInProgress }) {
+                            LazyColumn(
+                                state = listState,
+                                userScrollEnabled = false,
+                                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = vPad),
+                                verticalArrangement = Arrangement.spacedBy(rowGap),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(gridHeight)
+                                    .clipToBounds()
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        val step = when (event.key) {
+                                            Key.DirectionUp -> -1
+                                            Key.DirectionDown -> 1
+                                            else -> return@onPreviewKeyEvent false
+                                        }
+                                        val baseRow = targetRowState[0] ?: focusState.row
+                                        if (baseRow < 0) return@onPreviewKeyEvent false
+                                        val nextRow = baseRow + step
+                                        if (nextRow < 0) return@onPreviewKeyEvent false
+                                        val rowItems = rows.getOrNull(nextRow) ?: return@onPreviewKeyEvent true
+                                        val nextCol = focusState.col.coerceAtMost(rowItems.lastIndex)
+                                        val targetCoord = nextRow to nextCol
+                                        val windowStart = discoverRowWindow(listState.firstVisibleItemIndex, nextRow, visibleRows = 2, totalRows = rows.size)
+                                        scrollJobState[0]?.cancel()
+                                        if (windowStart == listState.firstVisibleItemIndex && listState.firstVisibleItemScrollOffset == 0) {
+                                            targetRowState[0] = null
+                                            runCatching { requesters[targetCoord]?.requestFocus() }
+                                        } else {
+                                            targetRowState[0] = nextRow
+                                            runCatching { requesters[targetCoord]?.requestFocus() }
+                                            scrollJobState[0] = scope.launch {
+                                                try {
+                                                    animateToDiscoverWindow(listState, windowStart, animate)
+                                                    repeat(6) {
+                                                        withFrameNanos { }
+                                                        runCatching { requesters[targetCoord]?.requestFocus() }
+                                                        if (focusState.row == nextRow && focusState.col == nextCol) return@launch
+                                                    }
+                                                } finally {
+                                                    if (targetRowState[0] == nextRow) targetRowState[0] = null
+                                                }
+                                            }
+                                        }
+                                        true
+                                    },
+                            ) {
+                                itemsIndexed(
+                                    rows,
+                                    key = { rowIdx, rowItems -> "$rowIdx:${rowItems.first().mediaKey}" },
+                                    contentType = { _, _ -> "discover_row" },
+                                ) { rowIdx, rowItems ->
+                                    Row(
+                                        Modifier.fillMaxWidth().height(metrics.rowHeight),
+                                        horizontalArrangement = Arrangement.spacedBy(metrics.horizontalGap),
+                                    ) {
+                                        rowItems.forEachIndexed { colIdx, item ->
+                                            val coord = rowIdx to colIdx
+                                            val req = remember(coord) { FocusRequester() }
+                                            DisposableEffect(requesters, coord, req) {
+                                                requesters[coord] = req
+                                                onDispose { requesters.remove(coord, req) }
+                                            }
+                                            Box(Modifier.size(metrics.posterWidth, metrics.rowHeight)) {
+                                                PosterCard(
+                                                    item = item,
+                                                    rowKey = "discover",
+                                                    fillCell = true,
+                                                    modifier = Modifier
+                                                        .focusRequester(req)
+                                                        .onFocusChanged { fs ->
+                                                            if (fs.isFocused) {
+                                                                focusState.row = rowIdx
+                                                                focusState.col = colIdx
+                                                            }
+                                                        },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (showAttribution) {
+                        val baseNote = "Date despre titluri: TMDb. Acest produs folosește API-ul TMDb, dar nu este aprobat sau certificat de TMDb."
+                        val note = if (state.filters.service != null) "$baseNote Disponibilitatea pe servicii este furnizată de JustWatch." else baseNote
+                        Text(
+                            note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = spec.screenPadding, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private suspend fun animateToDiscoverWindow(listState: LazyListState, start: Int, animate: Boolean) {
+    if (animate) {
+        val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == start }
+        if (visible != null) {
+            if (visible.offset != 0) {
+                listState.animateScrollBy(
+                    visible.offset.toFloat(),
+                    tween(durationMillis = 120, easing = FastOutSlowInEasing),
+                )
+            }
+            if (listState.firstVisibleItemIndex != start || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(start)
+            }
+            return
+        }
+    }
+    listState.scrollToItem(start)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Filters(
@@ -108,11 +396,15 @@ private fun Filters(
     periods: List<DiscoverPeriod>,
     viewModel: DiscoverViewModel,
 ) {
+    val kinds = remember { listOf(TitleKind.MOVIE, TitleKind.TV) }
+    val genreOptions = remember(genres) { listOf<Genre?>(null) + genres }
+    val serviceOptions = remember(services) { listOf<DiscoverService?>(null) + services }
+    val ratings = remember { listOf<Int?>(null, 5, 6, 7, 8) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         Dropdown(
             label = null,
             value = f.kind,
-            options = listOf(TitleKind.MOVIE, TitleKind.TV),
+            options = kinds,
             optionLabel = { if (it == TitleKind.MOVIE) "Filme" else "Seriale" },
             onSelect = viewModel::setKind,
             dialogTitle = "Ce descoperi",
@@ -125,7 +417,6 @@ private fun Filters(
             onSelect = { s -> viewModel.setFilters { it.copy(sort = s) } },
             dialogTitle = "Ordinea",
         )
-        val genreOptions = listOf<Genre?>(null) + genres
         Dropdown(
             label = null,
             value = genreOptions.firstOrNull { it?.id == f.genreId },
@@ -142,7 +433,6 @@ private fun Filters(
             onSelect = { p -> viewModel.setFilters { it.copy(period = p) } },
             dialogTitle = "Lansat în",
         )
-        val serviceOptions = listOf<DiscoverService?>(null) + services
         Dropdown(
             label = null,
             value = serviceOptions.firstOrNull { it == f.service },
@@ -152,7 +442,6 @@ private fun Filters(
             onSelect = { s -> viewModel.setFilters { it.copy(service = s) } },
             dialogTitle = "Disponibil pe (în biblioteca ta)",
         )
-        val ratings = listOf<Int?>(null, 5, 6, 7, 8)
         Dropdown(
             label = null,
             value = f.minRating,

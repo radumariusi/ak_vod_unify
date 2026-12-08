@@ -37,9 +37,17 @@ class CalendarSettingsViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    private val _tvChannelSupported = MutableStateFlow(false)
+    val tvChannelSupported: StateFlow<Boolean> = _tvChannelSupported.asStateFlow()
+
     val omdbBuiltIn: Boolean get() = BuildConfig.OMDB_API_KEY.isNotBlank()
-    val tvChannelSupported: Boolean get() = TodayChannel.isSupported(context)
     fun canNotify(): Boolean = TodayNotifier.canNotify(context)
+
+    init {
+        viewModelScope.launch {
+            _tvChannelSupported.value = withContext(Dispatchers.IO) { runCatching { TodayChannel.isSupported(context) }.getOrDefault(false) }
+        }
+    }
 
     private fun edit(transform: (CalendarSettings) -> CalendarSettings) {
         viewModelScope.launch { calendar.updateSettings(transform) }

@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +57,7 @@ fun CalendarSection(viewModel: CalendarSettingsViewModel = hiltViewModel()) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val monthRows by UiPrefs.calendarMonthRows.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
+    val tvChannelSupported by viewModel.tvChannelSupported.collectAsStateWithLifecycle()
     val context = LocalContext.current
     LaunchedEffect(message) {
         message?.let {
@@ -134,7 +136,7 @@ fun CalendarSection(viewModel: CalendarSettingsViewModel = hiltViewModel()) {
                 )
                 OnOffDropdown("Include și filmele", s.notifications.includeMovies, { if (it != s.notifications.includeMovies) viewModel.toggleIncludeMovies() }, on = "Da", off = "Nu")
             }
-            if (viewModel.tvChannelSupported) {
+            if (tvChannelSupported) {
                 OnOffDropdown("Canalul „Azi apare” pe ecranul TV", s.tvChannel, { if (it != s.tvChannel) viewModel.toggleTvChannel() })
             }
             OutlinedButton(onClick = viewModel::showTodayNow) { Text("Arată acum ce apare azi") }
@@ -167,15 +169,19 @@ private fun Hint(text: String) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThresholdEditor(t: QualityThresholds, newLabel: String, onChange: ((QualityThresholds) -> QualityThresholds) -> Unit) {
-    val ro = Locale.forLanguageTag("ro-RO")
-    val ratings = (0..19).map { it * 0.5 }
+    val ro = remember { Locale.forLanguageTag("ro-RO") }
+    val ratings = remember { (0..19).map { it * 0.5 } }
     fun rating(v: Double) = if (v <= 0.0) "Oricare" else "≥ %.1f".format(ro, v)
     fun votes(v: Int) = if (v <= 0) "Oricâte" else "≥ $v"
     Dropdown("Notă IMDb", ratings.minByOrNull { kotlin.math.abs(it - t.minImdbRating) } ?: 0.0, ratings, ::rating, { v -> onChange { it.copy(minImdbRating = v) } })
-    val imdbVotes = (listOf(0, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000) + t.minImdbVotes).distinct().sorted()
+    val imdbVotes = remember(t.minImdbVotes) {
+        (listOf(0, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000) + t.minImdbVotes).distinct().sorted()
+    }
     Dropdown("Voturi IMDb", t.minImdbVotes, imdbVotes, ::votes, { v -> onChange { it.copy(minImdbVotes = v) } })
     Dropdown("Notă TMDb", ratings.minByOrNull { kotlin.math.abs(it - t.minTmdbRating) } ?: 0.0, ratings, ::rating, { v -> onChange { it.copy(minTmdbRating = v) } })
-    val tmdbVotes = (listOf(0, 50, 100, 200, 300, 500, 1_000, 2_000, 5_000) + t.minTmdbVotes).distinct().sorted()
+    val tmdbVotes = remember(t.minTmdbVotes) {
+        (listOf(0, 50, 100, 200, 300, 500, 1_000, 2_000, 5_000) + t.minTmdbVotes).distinct().sorted()
+    }
     Dropdown("Voturi TMDb", t.minTmdbVotes, tmdbVotes, ::votes, { v -> onChange { it.copy(minTmdbVotes = v) } })
     OnOffDropdown(newLabel, t.newShowsOnlyIfAnticipated, { v -> onChange { it.copy(newShowsOnlyIfAnticipated = v) } }, on = "Da", off = "Nu")
 }

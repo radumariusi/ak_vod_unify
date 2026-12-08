@@ -191,6 +191,8 @@ private fun resultKey(r: SearchResult) = when (r) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Filters(filters: SearchFilters, genres: List<Genre>, years: List<Int>, viewModel: SearchViewModel) {
+    val genreOptions = remember(genres) { listOf<Genre?>(null) + genres }
+    val yearOptions = remember(years) { listOf<Int?>(null) + years }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Dropdown(
             label = null,
@@ -201,7 +203,6 @@ private fun Filters(filters: SearchFilters, genres: List<Genre>, years: List<Int
             dialogTitle = "Ce cauți",
         )
         if (filters.type != SearchType.PERSON) {
-            val genreOptions = listOf<Genre?>(null) + genres
             Dropdown(
                 label = null,
                 value = genreOptions.firstOrNull { it?.id == filters.genreId },
@@ -210,7 +211,6 @@ private fun Filters(filters: SearchFilters, genres: List<Genre>, years: List<Int
                 onSelect = { viewModel.onGenreChange(it?.id) },
                 dialogTitle = "Genul",
             )
-            val yearOptions = listOf<Int?>(null) + years
             Dropdown(
                 label = null,
                 value = filters.year,
