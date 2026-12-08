@@ -66,7 +66,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.size.Precision
 import kotlinx.coroutines.delay
+import ro.ak.vodunify.ui.components.prefetchImageUrls
 import ro.ak.vodunify.core.catalog.CatalogRow
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.ServiceCatalogStatus
@@ -130,14 +135,28 @@ fun HomeScreen(
         is LoadState.Failed -> HomeRow("home-error", true) { ErrorPanel(current.error, onRetry = viewModel::retry) }
         is LoadState.Data -> null
     }
-    HomeContent(catalog, personalRows, statusRow, paging, viewModel, personalReady = personal.state != PersonalState.LOADING, splashVisible = splashVisible, firstHeroTarget = firstHeroTarget)
+    HomeContent(catalog, personal, personalRows, statusRow, paging, viewModel, personalReady = personal.state != PersonalState.LOADING, splashVisible = splashVisible, firstHeroTarget = firstHeroTarget)
 }
 
 private val EmptyCatalog = HomeCatalog(emptyList(), emptyList())
 
+private fun homeRowPreviewMedia(rowKey: String, personal: PersonalRows, catalog: HomeCatalog): Pair<Boolean, Sequence<String?>> {
+    fun wideUrls(list: List<PersonalItem>) = true to list.asSequence().map { it.backdropUrl?.replace("/w1280/", "/w780/") ?: it.posterUrl }
+    return when (rowKey) {
+        "p_continue_movies" -> wideUrls(personal.continueMovies)
+        "p_continue_shows" -> wideUrls(personal.continueShows)
+        "p_new_movies" -> false to personal.newMovies.asSequence().map { it.posterUrl }
+        "p_new_episodes" -> false to personal.newEpisodes.asSequence().map { it.posterUrl }
+        "p_soon_movies" -> false to personal.soonMovies.asSequence().map { it.posterUrl }
+        "p_soon_episodes" -> false to personal.soonEpisodes.asSequence().map { it.posterUrl }
+        else -> false to catalog.rows.firstOrNull { it.id == rowKey }?.items.orEmpty().asSequence().map { it.posterUrl }
+    }
+}
+
 @Composable
 private fun HomeContent(
     catalog: HomeCatalog,
+    personal: PersonalRows,
     personalRows: List<HomeRow>,
     statusRow: HomeRow?,
     paging: Map<String, HomeRowPaging>,
@@ -152,15 +171,12 @@ private fun HomeContent(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val backdrop = LocalBackdrop.current
-    if (spec.isTv) {
-        // Pre-focalizăm primul titlu din rândul de sus cât timp rulează Splash-ul, ca fundalul și sigla lui să fie gata pe loc.
-        LaunchedEffect(splashVisible, firstHeroTarget, backdrop) {
-            if (splashVisible && firstHeroTarget != null && backdrop != null && backdrop.focused == null) {
-                backdrop.focus(firstHeroTarget)
-            }
-        }
-    }
-
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val posterWPx = with(density) { spec.posterWidth.roundToPx() }
+    val posterHPx = with(density) { spec.posterHeight.roundToPx() }
+    val wideWPx = with(density) { spec.cardWidth.roundToPx() }
+    val wideHPx = with(density) { spec.cardHeight.roundToPx() }
     val pagingState = rememberUpdatedState(paging)
     val allRows = remember(personalRows, catalog.rows, statusRow, viewModel) {
         personalRows + catalog.rows.map { row ->
@@ -170,6 +186,47 @@ private fun HomeContent(
         } + listOfNotNull(statusRow)
     }
     val keys = remember(allRows) { allRows.map { row -> row.key.takeIf { row.focusable } } }
+    if (spec.isTv) {
+        // Pre-focalizăm primul titlu și pre-decodăm fundalul, sigla și primele 2 rânduri în RAM cât timp rulează Splash-ul.
+        LaunchedEffect(splashVisible, firstHeroTarget, backdrop, keys, personal, catalog) {
+            if (!splashVisible) return@LaunchedEffect
+            if (firstHeroTarget != null && backdrop != null && backdrop.focused == null) {
+                backdrop.focus(firstHeroTarget)
+            }
+            firstHeroTarget?.backdropUrl?.let { url ->
+                context.imageLoader.enqueue(
+                    ImageRequest.Builder(context)
+                        .data(url)
+                        .size(960, 540)
+                        .precision(Precision.INEXACT)
+                        .build(),
+                )
+            }
+            firstHeroTarget?.let { t -> launch { runCatching { viewModel.logo(t.kind, t.id) } } }
+            val warmKeys = keys.filterNotNull().take(2)
+            warmKeys.forEachIndexed { idx, rowKey ->
+                val (isWide, urls) = homeRowPreviewMedia(rowKey, personal, catalog)
+                prefetchImageUrls(
+                    context,
+                    urls,
+                    if (isWide) wideWPx else posterWPx,
+                    if (isWide) wideHPx else posterHPx,
+                    maxCount = if (idx == 0) 7 else 5,
+                )
+            }
+        }
+        // Pre-decodare tăcută pentru rândul următor după ce utilizatorul stă 400 ms pe rândul curent.
+        LaunchedEffect(listState, keys, personal, catalog) {
+            snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
+                .collectLatest { (firstIdx, scrolling) ->
+                    if (scrolling) return@collectLatest
+                    delay(400L)
+                    val nextKey = (firstIdx + 1 until keys.size).firstNotNullOfOrNull { keys[it] } ?: return@collectLatest
+                    val (isWide, urls) = homeRowPreviewMedia(nextKey, personal, catalog)
+                    prefetchImageUrls(context, urls, if (isWide) wideWPx else posterWPx, if (isWide) wideHPx else posterHPx, maxCount = 6)
+                }
+        }
+    }
     val firstFocusableIndex = keys.indexOfFirst { it != null }.takeIf { it >= 0 }
     val firstFocusableKey = firstFocusableIndex?.let { keys[it] }
     val hasRows = firstFocusableIndex != null

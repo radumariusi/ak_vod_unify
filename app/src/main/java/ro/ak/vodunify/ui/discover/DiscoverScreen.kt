@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -44,6 +45,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -51,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.DiscoverFilters
@@ -74,6 +78,7 @@ import ro.ak.vodunify.ui.components.PosterCard
 import ro.ak.vodunify.ui.components.TrackScrollState
 import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.layoutSpec
+import ro.ak.vodunify.ui.components.prefetchImageUrls
 import ro.ak.vodunify.ui.components.rememberRestoringGridState
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
@@ -90,9 +95,9 @@ internal data class DiscoverTvLayout(
 internal fun discoverTvRowMetrics(
     availableWidth: Dp,
     availableHeight: Dp,
-    minGap: Dp = 14.dp,
-    rowGap: Dp = 12.dp,
-    verticalPad: Dp = 8.dp,
+    minGap: Dp = 18.dp,
+    rowGap: Dp = 16.dp,
+    verticalPad: Dp = 12.dp,
 ): DiscoverTvLayout {
     val maxRowHeight = ((availableHeight - verticalPad * 2 - rowGap) / 2).coerceAtLeast(110.dp)
     val maxPosterWidth = maxRowHeight * (2f / 3f)
@@ -232,15 +237,27 @@ private fun DiscoverTvScreen(
                 val showAttribution = maxHeight >= 280.dp
                 val attributionReserve = if (showAttribution) 22.dp else 0.dp
                 val gridAreaHeight = (maxHeight - attributionReserve).coerceAtLeast(140.dp)
-                val vPad = 8.dp
-                val rowGap = 12.dp
+                val vPad = 12.dp
+                val rowGap = 16.dp
                 val contentWidth = (maxWidth - spec.screenPadding * 2).coerceAtLeast(160.dp)
                 val metrics = remember(contentWidth, gridAreaHeight) {
-                    discoverTvRowMetrics(contentWidth, gridAreaHeight, minGap = 14.dp, rowGap = rowGap, verticalPad = vPad)
+                    discoverTvRowMetrics(contentWidth, gridAreaHeight, minGap = 18.dp, rowGap = rowGap, verticalPad = vPad)
                 }
                 val rows = remember(state.items, metrics.cols) { state.items.chunked(metrics.cols) }
+                val context = LocalContext.current
                 val density = LocalDensity.current
                 val gridHeight = with(density) { (metrics.rowHeight.roundToPx() * 2 + rowGap.roundToPx() + vPad.roundToPx() * 2).toDp() }
+                val posterWPx = with(density) { metrics.posterWidth.roundToPx() }
+                val posterHPx = with(density) { metrics.rowHeight.roundToPx() }
+                LaunchedEffect(listState, rows, posterWPx, posterHPx) {
+                    snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
+                        .collectLatest { (firstIdx, scrolling) ->
+                            if (scrolling) return@collectLatest
+                            delay(400L)
+                            val nextRow = rows.getOrNull(firstIdx + 2) ?: return@collectLatest
+                            prefetchImageUrls(context, nextRow.asSequence().map { it.posterUrl }, posterWPx, posterHPx, maxCount = nextRow.size)
+                        }
+                }
                 val returning = returningFocus()
                 val returningRow = remember(returning, state.items, metrics.cols) {
                     val key = returning?.cardKey ?: return@remember null
@@ -368,7 +385,7 @@ private fun DiscoverTvScreen(
     }
 }
 
-private suspend fun animateToDiscoverWindow(listState: LazyListState, start: Int, animate: Boolean) {
+internal suspend fun animateToDiscoverWindow(listState: LazyListState, start: Int, animate: Boolean) {
     if (animate) {
         val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == start }
         if (visible != null) {

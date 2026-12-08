@@ -267,7 +267,7 @@ val LocalPosterLongPress = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /** Spațiul dintre carduri: destul cât cardul mărit la focus să nu atingă vecinii. */
 @Composable
-fun rowSpacing() = if (layoutSpec().isTv) 18.dp else 12.dp
+fun rowSpacing() = if (layoutSpec().isTv) 20.dp else 12.dp
 
 /** Spațiul vertical dintre rândurile unei grile (permite 2 rânduri întregi + filtre sub bara de sus pe TV). */
 @Composable
@@ -296,7 +296,7 @@ fun TitleRow(
             TrackScrollState({ state.isScrollInProgress }) {
                 LazyRow(
                     state = state,
-                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
                     items(items, key = { it.mediaKey }, contentType = { "poster" }) { PosterCard(it, rowKey = title, badge = badge) }
@@ -373,7 +373,7 @@ fun PersonRow(title: String, people: List<PersonSummary>, rowKey: String = "pers
             TrackScrollState({ state.isScrollInProgress }) {
                 LazyRow(
                     state = state,
-                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
                     itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }, contentType = { _, _ -> "person" }) { _, person ->
@@ -449,6 +449,30 @@ fun PlaceholderRow(title: String, message: String) {
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
         }
+    }
+}
+
+/** Preîncarcă un șir scurt de imagini în cache-ul de memorie/disc Coil (la dimensiunea exactă de afișare). */
+internal fun prefetchImageUrls(
+    context: android.content.Context,
+    urls: Sequence<String?>,
+    wPx: Int,
+    hPx: Int,
+    maxCount: Int = 8,
+) {
+    val loader = context.imageLoader
+    var queued = 0
+    for (raw in urls) {
+        if (queued >= maxCount) break
+        val url = raw?.takeIf { it.isNotBlank() } ?: continue
+        loader.enqueue(
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(wPx.coerceAtLeast(1), hPx.coerceAtLeast(1))
+                .precision(Precision.INEXACT)
+                .build(),
+        )
+        queued++
     }
 }
 

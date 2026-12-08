@@ -91,7 +91,8 @@ class ServiceLogos @Inject constructor(private val tmdb: TmdbClient) {
     }
 
     private companion object {
-        const val IMAGE_BASE = "https://image.tmdb.org/t/p/w154"
+        // Siglele serviciilor sunt câteva iconițe mici; /original (PNG curat) elimină artefactele JPEG de pe /w154.
+        const val IMAGE_BASE = "https://image.tmdb.org/t/p/original"
         const val RETRY_MS = 5 * 60_000L
     }
 }

@@ -1,8 +1,10 @@
 package ro.ak.vodunify.ui.navigation
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,6 +37,7 @@ import javax.inject.Inject
  */
 @HiltViewModel
 class PosterBadgesViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val badges: PosterBadges,
     playback: PlaybackPreferences,
     tracking: TrackingRepository,
@@ -50,7 +53,13 @@ class PosterBadgesViewModel @Inject constructor(
             launch { runCatching { librarySnapshots.load() } }
             launch { runCatching { discoverSnapshots.load() } }
             launch { runCatching { logos.warm() } }
-            launch { runCatching { badges.warmInstalled() } }
+            launch {
+                runCatching {
+                    badges.warmInstalled()
+                    val pkgs = resolver.profileApps(includeServicesWithoutLauncher = true).values.map { it.packageName }
+                    ro.ak.vodunify.ui.components.warmAppIcons(appContext, pkgs)
+                }
+            }
         }
     }
     val profileVersion = resolver.profileVersion

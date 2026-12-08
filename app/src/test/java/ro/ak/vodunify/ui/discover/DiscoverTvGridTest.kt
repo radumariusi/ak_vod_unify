@@ -11,9 +11,9 @@ class DiscoverTvGridTest {
     fun metricsFitExactlyTwoRowsWithoutOverflow() {
         val availableWidth = 880.dp
         val availableHeight = 362.dp
-        val vPad = 8.dp
-        val rowGap = 12.dp
-        val m = discoverTvRowMetrics(availableWidth, availableHeight, minGap = 14.dp, rowGap = rowGap, verticalPad = vPad)
+        val vPad = 12.dp
+        val rowGap = 16.dp
+        val m = discoverTvRowMetrics(availableWidth, availableHeight, minGap = 18.dp, rowGap = rowGap, verticalPad = vPad)
 
         assertTrue("Cel puțin 2 coloane", m.cols >= 2)
         val totalHeight = m.rowHeight * 2 + rowGap + vPad * 2
@@ -25,10 +25,10 @@ class DiscoverTvGridTest {
 
     @Test
     fun metricsHandleNarrowOrShortViewports() {
-        val m = discoverTvRowMetrics(400.dp, 260.dp)
+        val m = discoverTvRowMetrics(400.dp, 268.dp)
         assertTrue(m.cols >= 2)
         assertTrue(m.posterWidth >= 72.dp)
-        assertTrue(m.rowHeight * 2 + 12.dp + 16.dp <= 260.5.dp)
+        assertTrue(m.rowHeight * 2 + 16.dp + 24.dp <= 268.5.dp)
     }
 
     @Test

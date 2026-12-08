@@ -44,7 +44,6 @@ import ro.ak.vodunify.ui.components.InfiniteRowEffect
 import ro.ak.vodunify.ui.components.SectionTitle
 import ro.ak.vodunify.ui.components.TrackScrollState
 import ro.ak.vodunify.ui.components.gridVerticalSpacing
-import ro.ak.vodunify.ui.components.peekRow
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.components.tvHomeRowHeight
 import androidx.compose.ui.text.font.FontWeight
@@ -62,6 +61,13 @@ import ro.ak.vodunify.ui.components.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import ro.ak.vodunify.ui.components.prefetchImageUrls
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.navigation.TabBackToStart
@@ -270,12 +276,8 @@ private fun LibraryRows(
     val list = rememberLazyListState()
     TabBackToStart { list.scrollToItem(0) }
     val scope = rememberCoroutineScope()
-    val rowHeight = tvHomeRowHeight(spec)
-    val rows = remember(rowHeight, list, scope) { HomeRows(rowHeight, list, scope) }
     val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
-    val keys = remember(state.rows, header) {
-        (if (header) listOf<String?>(null) else emptyList()) + state.rows.map { row -> row.key.takeIf { row.items.isNotEmpty() } }
-    }
+    val keys = remember(state.rows) { state.rows.map { row -> row.key.takeIf { row.items.isNotEmpty() } } }
     val returning = returningFocus()
     val returnRow = keys.indexOf(returning?.homeRow).takeIf { returning?.homeRow != null }
     LaunchedEffect(returning, returnRow) {
@@ -283,75 +285,108 @@ private fun LibraryRows(
             list.scrollToItem(returnRow)
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val bottom = if (spec.isTv) (maxHeight - rowHeight).coerceAtLeast(24.dp) else 24.dp
-        FixedRowsScroll(spec.isTv) {
-            CompositionLocalProvider(LocalHomeRows provides rows.takeIf { spec.isTv }) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().onPreviewKeyEvent { spec.isTv && rows.move(it, keys, animate) },
-                    state = list,
-                    contentPadding = PaddingValues(bottom = bottom),
-                ) {
-                    // Fără titlul „Lista mea” deasupra primului rând (e deja fila curentă din meniu).
-                    if (header) {
-                        item(key = "header", contentType = "header") {
-                            Row(
-                                Modifier.padding(horizontal = spec.screenPadding),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                if (syncRunning) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                if (state.connected) {
-                                    OutlinedButton(onClick = viewModel::syncNow, enabled = !syncRunning) { Text("Sincronizează") }
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val posterWPx = with(density) { spec.posterWidth.roundToPx() }
+    val posterHPx = with(density) { spec.posterHeight.roundToPx() }
+    if (spec.isTv) {
+        LaunchedEffect(list, state.rows) {
+            snapshotFlow { list.firstVisibleItemIndex to list.isScrollInProgress }
+                .collectLatest { (firstIdx, scrolling) ->
+                    if (scrolling) return@collectLatest
+                    delay(400L)
+                    val nextRow = state.rows.getOrNull(firstIdx + 1) ?: return@collectLatest
+                    prefetchImageUrls(context, nextRow.items.asSequence().map { it.posterUrl }, posterWPx, posterHPx, maxCount = 6)
+                }
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        // Fără titlul „Lista mea” deasupra primului rând (e deja fila curentă din meniu).
+        if (header) {
+            Row(
+                Modifier.padding(horizontal = spec.screenPadding, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (syncRunning) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                if (state.connected) {
+                    OutlinedButton(onClick = viewModel::syncNow, enabled = !syncRunning) { Text("Sincronizează") }
+                }
+            }
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val tvSlotHeight = (maxHeight / 2).coerceAtLeast(180.dp)
+            val rowHeight = if (spec.isTv) tvSlotHeight else tvHomeRowHeight(spec)
+            val tvPosterH = if (spec.isTv) minOf(spec.posterHeight, (tvSlotHeight - 64.dp).coerceAtLeast(110.dp)) else spec.posterHeight
+            val tvPosterW = tvPosterH * (2f / 3f)
+            val rows = remember(rowHeight, list, scope) { HomeRows(rowHeight, list, scope) }
+            val listMod = if (spec.isTv) {
+                Modifier.fillMaxWidth().height(rowHeight * 2).clipToBounds()
+            } else {
+                Modifier.fillMaxSize()
+            }
+            val bottom = if (spec.isTv) rowHeight else 24.dp
+            FixedRowsScroll(spec.isTv) {
+                CompositionLocalProvider(LocalHomeRows provides rows.takeIf { spec.isTv }) {
+                    LazyColumn(
+                        modifier = listMod.onPreviewKeyEvent { spec.isTv && rows.move(it, keys, animate) },
+                        state = list,
+                        contentPadding = PaddingValues(bottom = bottom),
+                    ) {
+                        when {
+                            state.loading -> item(key = "loading", contentType = "status") {
+                                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                            }
+                            !state.connected -> item(key = "connect", contentType = "status") {
+                                Column(Modifier.padding(horizontal = spec.screenPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text("Conectează Trakt sau SIMKL ca să-ți vezi aici istoricul.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Button(onClick = actions.openSettings) { Text("Deschide Setări") }
                                 }
                             }
-                        }
-                    }
-                    when {
-                        state.loading -> item(key = "loading", contentType = "status") {
-                            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                        }
-                        !state.connected -> item(key = "connect", contentType = "status") {
-                            Column(Modifier.padding(horizontal = spec.screenPadding), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text("Conectează Trakt sau SIMKL ca să-ți vezi aici istoricul.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Button(onClick = actions.openSettings) { Text("Deschide Setări") }
+                            state.rows.isEmpty() -> item(key = "empty", contentType = "status") {
+                                Text(
+                                    if (status is SyncStatus.Running) "Se sincronizează…" else "Nimic aici încă. Ce vezi, prin AK Scrobbler, apare aici.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = spec.screenPadding),
+                                )
                             }
-                        }
-                        state.rows.isEmpty() -> item(key = "empty", contentType = "status") {
-                            Text(
-                                if (status is SyncStatus.Running) "Se sincronizează…" else "Nimic aici încă. Ce vezi, prin AK Scrobbler, apare aici.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = spec.screenPadding),
-                            )
-                        }
-                        else -> itemsIndexed(
-                            state.rows,
-                            key = { _, row -> row.key },
-                            contentType = { _, row -> if (row.items.isEmpty()) "empty_row" else "library_row" },
-                        ) { index, row ->
-                            if (row.items.isEmpty()) {
-                                Column {
-                                    SectionTitle(row.title)
-                                    EmptyWatchlist(Modifier.padding(horizontal = spec.screenPadding, vertical = 8.dp))
-                                }
-                            } else HomeRowFocus(row.key, index + if (header) 1 else 0) {
-                                Column(if (spec.isTv) Modifier.peekRow() else Modifier) {
-                                    SectionTitle(row.title)
-                                    DefaultScroll {
-                                        val rowState = rememberRestoringRowState(row.key, row.items) { it.key }
-                                        InfiniteRowEffect(
-                                            rowState,
-                                            hasMore = row.hasMore,
-                                            loading = false,
-                                            onLoadMore = { viewModel.loadMoreRow(row.key) },
-                                        )
-                                        TrackScrollState({ rowState.isScrollInProgress }) {
-                                            LazyRow(
-                                                state = rowState,
-                                                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-                                            ) {
-                                                items(row.items, key = { it.key }, contentType = { "library_card" }) { LibraryCard(it, rowKey = row.key) }
+                            else -> itemsIndexed(
+                                state.rows,
+                                key = { _, row -> row.key },
+                                contentType = { _, row -> if (row.items.isEmpty()) "empty_row" else "library_row" },
+                            ) { index, row ->
+                                if (row.items.isEmpty()) {
+                                    Column {
+                                        SectionTitle(row.title)
+                                        EmptyWatchlist(Modifier.padding(horizontal = spec.screenPadding, vertical = 8.dp))
+                                    }
+                                } else HomeRowFocus(row.key, index) {
+                                    Column(if (spec.isTv) Modifier.height(rowHeight) else Modifier) {
+                                        SectionTitle(row.title)
+                                        DefaultScroll {
+                                            val rowState = rememberRestoringRowState(row.key, row.items) { it.key }
+                                            InfiniteRowEffect(
+                                                rowState,
+                                                hasMore = row.hasMore,
+                                                loading = false,
+                                                onLoadMore = { viewModel.loadMoreRow(row.key) },
+                                            )
+                                            TrackScrollState({ rowState.isScrollInProgress }) {
+                                                LazyRow(
+                                                    state = rowState,
+                                                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
+                                                ) {
+                                                    items(row.items, key = { it.key }, contentType = { "library_card" }) { item ->
+                                                        if (spec.isTv) {
+                                                            Box(Modifier.size(tvPosterW, tvPosterH)) {
+                                                                LibraryCard(item, rowKey = row.key, fillCell = true)
+                                                            }
+                                                        } else {
+                                                            LibraryCard(item, rowKey = row.key)
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }

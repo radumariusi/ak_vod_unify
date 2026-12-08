@@ -74,19 +74,20 @@ val LocalBackdrop = staticCompositionLocalOf<BackdropState?> { null }
 /** Imaginea de fundal cu degradeurile AK VOD: stânga și jos se topesc în culoarea fundalului. */
 @Composable
 fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 0.86f, settleMillis: Long = 240) {
+    val isTv = layoutSpec().isTv
+    val effectiveSettle = if (isTv && settleMillis > 0) 180L else settleMillis
     var shown by remember { mutableStateOf(url) }
-    LaunchedEffect(url) {
-        if (shown != null && url != shown) delay(settleMillis)
+    LaunchedEffect(url, effectiveSettle) {
+        if (shown != null && url != shown) delay(effectiveSettle)
         shown = url
     }
-    val isTv = layoutSpec().isTv
     val background = MaterialTheme.colorScheme.background
     val context = LocalContext.current
     val targetW = 960
     val targetH = 540
     Box(modifier.clipToBounds()) {
-        Crossfade(shown, animationSpec = tween(if (isTv) 110 else 220), label = "backdrop") { image ->
-            if (image != null) {
+        if (isTv) {
+            shown?.let { image ->
                 val request = remember(image, targetW, targetH, context) {
                     ImageRequest.Builder(context)
                         .data(image)
@@ -101,6 +102,25 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
                     alpha = opacity,
                     modifier = Modifier.fillMaxSize(),
                 )
+            }
+        } else {
+            Crossfade(shown, animationSpec = tween(220), label = "backdrop") { image ->
+                if (image != null) {
+                    val request = remember(image, targetW, targetH, context) {
+                        ImageRequest.Builder(context)
+                            .data(image)
+                            .size(targetW, targetH)
+                            .precision(Precision.INEXACT)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = request,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alpha = opacity,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
         Box(
