@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
@@ -74,7 +75,7 @@ data class FocusedTitle(
 
 val LocalBackdrop = staticCompositionLocalOf<BackdropState?> { null }
 
-internal fun tvBackdropUrl(url: String?): String? = url?.replace("/t/p/w1280/", "/t/p/w780/")
+internal fun tvBackdropUrl(url: String?): String? = url?.replace("/t/p/w780/", "/t/p/w1280/")
 
 /** Imaginea de fundal cu degradeurile AK VOD: stânga și jos se topesc în culoarea fundalului. */
 @Composable
@@ -88,8 +89,8 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
     }
     val background = MaterialTheme.colorScheme.background
     val context = LocalContext.current
-    val targetW = if (isTv) 854 else 960
-    val targetH = if (isTv) 480 else 540
+    val targetW = if (isTv) 1280 else 960
+    val targetH = if (isTv) 720 else 540
     Box(modifier.clipToBounds()) {
         if (isTv) {
             var lastLoadedKey by remember { mutableStateOf<coil.memory.MemoryCache.Key?>(null) }
@@ -110,6 +111,7 @@ fun TitleBackdrop(url: String?, modifier: Modifier = Modifier, opacity: Float = 
                     model = request,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.Medium,
                     alpha = 1f,
                     onSuccess = { resultState ->
                         resultState.result.memoryCacheKey?.let { lastLoadedKey = it }

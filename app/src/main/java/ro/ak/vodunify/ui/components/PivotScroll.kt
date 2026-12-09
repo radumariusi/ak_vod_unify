@@ -115,6 +115,7 @@ class HomeRows(
     private val state: LazyListState,
     private val scope: CoroutineScope,
     private val canScrollOnEnter: (Int) -> Boolean = { true },
+    private val visibleRows: Int = 1,
 ) {
     private val requesters = mutableMapOf<String, FocusRequester>()
     private var focused: String? = null
@@ -126,11 +127,25 @@ class HomeRows(
 
     fun unregister(key: String, requester: FocusRequester) { requesters.remove(key, requester) }
 
+    private fun windowFor(index: Int, totalCount: Int): Int {
+        if (visibleRows <= 1 || totalCount <= visibleRows) return index
+        val first = state.firstVisibleItemIndex
+        val start = when {
+            index < first -> index
+            index >= first + visibleRows -> index - visibleRows + 1
+            else -> first
+        }
+        return start.coerceIn(0, (totalCount - visibleRows).coerceAtLeast(0))
+    }
+
     fun entered(key: String, index: Int) {
         focused = key
-        if (!canScrollOnEnter(index) || moving != null || (state.firstVisibleItemIndex == index && state.firstVisibleItemScrollOffset == 0)) return
+        if (!canScrollOnEnter(index) || moving != null) return
+        val total = state.layoutInfo.totalItemsCount
+        val targetScroll = if (visibleRows > 1 && total > 0) windowFor(index, total) else index
+        if (state.firstVisibleItemIndex == targetScroll && state.firstVisibleItemScrollOffset == 0) return
         scroll?.cancel()
-        scroll = scope.launch { state.scrollToItem(index) }
+        scroll = scope.launch { state.scrollToItem(targetScroll) }
     }
 
     fun move(event: KeyEvent, keys: List<String?>, animate: Boolean): Boolean {
@@ -149,6 +164,7 @@ class HomeRows(
         }
         if (next == null) return step > 0
         val target = checkNotNull(keys[next])
+        val scrollTarget = windowFor(next, keys.size)
         scroll?.cancel()
         moving = target
         targetIndex = next
@@ -157,8 +173,16 @@ class HomeRows(
         runCatching { requesters[target]?.requestFocus() }
         scroll = scope.launch {
             try {
+                if (scrollTarget == state.firstVisibleItemIndex && state.firstVisibleItemScrollOffset == 0) {
+                    repeat(4) {
+                        withFrameNanos { }
+                        runCatching { requesters[target]?.requestFocus() }
+                        if (focused == target) return@launch
+                    }
+                    return@launch
+                }
                 if (animate) {
-                    val visible = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == next }
+                    val visible = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == scrollTarget }
                     if (visible != null) {
                         if (visible.offset != 0) {
                             state.animateScrollBy(
@@ -166,14 +190,14 @@ class HomeRows(
                                 tween(durationMillis = 140, easing = FastOutSlowInEasing),
                             )
                         }
-                        if (state.firstVisibleItemIndex != next || state.firstVisibleItemScrollOffset != 0) {
-                            state.scrollToItem(next)
+                        if (state.firstVisibleItemIndex != scrollTarget || state.firstVisibleItemScrollOffset != 0) {
+                            state.scrollToItem(scrollTarget)
                         }
                     } else {
-                        state.scrollToItem(next)
+                        state.scrollToItem(scrollTarget)
                     }
                 } else {
-                    state.scrollToItem(next)
+                    state.scrollToItem(scrollTarget)
                 }
                 repeat(6) {
                     withFrameNanos { }

@@ -204,7 +204,7 @@ private fun HomeContent(
                 context.imageLoader.enqueue(
                     ImageRequest.Builder(context)
                         .data(url)
-                        .size(854, 480)
+                        .size(1280, 720)
                         .precision(Precision.INEXACT)
                         .scale(Scale.FILL)
                         .build(),

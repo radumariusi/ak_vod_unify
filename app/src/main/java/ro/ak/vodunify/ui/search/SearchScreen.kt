@@ -101,9 +101,9 @@ import ro.ak.vodunify.ui.components.rememberRestoringGridState
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
+import ro.ak.vodunify.ui.components.tvGridColumns
 import ro.ak.vodunify.ui.discover.animateToDiscoverWindow
 import ro.ak.vodunify.ui.discover.discoverRowWindow
-import ro.ak.vodunify.ui.discover.discoverTvRowMetrics
 import ro.ak.vodunify.ui.navigation.LocalTabTopFocus
 import ro.ak.vodunify.ui.navigation.TabBackToStart
 import ro.ak.vodunify.ui.theme.GlassIdle
@@ -490,12 +490,11 @@ private fun SearchTvMultiGroupRows(
     }
 
     BoxWithConstraints(modifier) {
-        val rowHeight = (maxHeight / 2).coerceAtLeast(180.dp)
+        val baseRowHeight = (maxHeight / 2).coerceAtLeast(198.dp)
         val hasPerson = remember(groups) { groups.any { (_, list) -> list.firstOrNull() is SearchResult.Person } }
-        val reserveForText = if (hasPerson) 96.dp else 64.dp
-        val posterH = minOf(spec.posterHeight, (rowHeight - reserveForText).coerceAtLeast(100.dp))
-        val posterW = posterH * (2f / 3f)
-        val rows = remember(rowHeight, listState, scope) { HomeRows(rowHeight, listState, scope) }
+        val personRowHeight = if (hasPerson) 224.dp.coerceAtLeast(baseRowHeight) else baseRowHeight
+        val titleRowHeight = if (hasPerson) (maxHeight - personRowHeight).coerceIn(194.dp, baseRowHeight) else baseRowHeight
+        val rows = remember(baseRowHeight, listState, scope) { HomeRows(baseRowHeight, listState, scope, visibleRows = 2) }
         FixedRowsScroll(true) {
             CompositionLocalProvider(LocalHomeRows provides rows) {
                 TrackScrollState({ listState.isScrollInProgress }) {
@@ -503,10 +502,10 @@ private fun SearchTvMultiGroupRows(
                         state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(rowHeight * 2)
+                            .height(maxHeight)
                             .clipToBounds()
                             .onPreviewKeyEvent { rows.move(it, keys, animate) },
-                        contentPadding = PaddingValues(bottom = rowHeight),
+                        contentPadding = PaddingValues(bottom = 0.dp),
                     ) {
                         itemsIndexed(
                             groups,
@@ -514,16 +513,18 @@ private fun SearchTvMultiGroupRows(
                             contentType = { _, _ -> "search_row" },
                         ) { index, (label, list) ->
                             val rowKey = "search_group_$label"
+                            val isPersonRow = list.firstOrNull() is SearchResult.Person
+                            val rowH = if (isPersonRow) personRowHeight else titleRowHeight
                             HomeRowFocus(rowKey, index) {
-                                Column(Modifier.height(rowHeight)) {
-                                    SectionTitle("$label (${list.size})")
+                                Column(Modifier.height(rowH)) {
+                                    SectionTitle("$label (${list.size})", compact = true)
                                     DefaultScroll {
                                         val rowState = rememberRestoringRowState(rowKey, list) { resultKey(it) }
                                         InfiniteRowEffect(rowState, hasMore = canLoadMore, loading = loading, onLoadMore = onLoadMore)
                                         TrackScrollState({ rowState.isScrollInProgress }) {
                                             LazyRow(
                                                 state = rowState,
-                                                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
+                                                contentPadding = PaddingValues(start = spec.screenPadding, top = 6.dp, end = spec.screenPadding, bottom = 6.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                                             ) {
                                                 items(
@@ -532,16 +533,12 @@ private fun SearchTvMultiGroupRows(
                                                     contentType = { if (it is SearchResult.Title) "poster" else "person" },
                                                 ) { result ->
                                                     when (result) {
-                                                        is SearchResult.Title -> Box(Modifier.size(posterW, posterH)) {
-                                                            PosterCard(result.item, rowKey = rowKey, fillCell = true)
-                                                        }
-                                                        is SearchResult.Person -> Box(Modifier.width(posterW)) {
-                                                            PersonCard(
-                                                                result.person.copy(role = result.knownFor),
-                                                                rowKey = "search",
-                                                                fillCell = true,
-                                                            )
-                                                        }
+                                                        is SearchResult.Title -> PosterCard(result.item, rowKey = rowKey)
+                                                        is SearchResult.Person -> PersonCard(
+                                                            result.person.copy(role = result.knownFor),
+                                                            rowKey = "search",
+                                                            compactText = true,
+                                                        )
                                                     }
                                                 }
                                             }
@@ -576,27 +573,21 @@ private fun SearchTvSingleGrid(
     val targetRowState = remember { arrayOfNulls<Int>(1) }
 
     BoxWithConstraints(modifier) {
-        val headerReserve = 28.dp
-        val gridAreaHeight = (maxHeight - headerReserve).coerceAtLeast(150.dp)
-        val vPad = 12.dp
-        val rowGap = 16.dp
+        val headerReserve = 24.dp
         val contentWidth = (maxWidth - spec.screenPadding * 2).coerceAtLeast(160.dp)
-        val metrics = remember(contentWidth, gridAreaHeight) {
-            discoverTvRowMetrics(contentWidth, gridAreaHeight, minGap = 18.dp, rowGap = rowGap, verticalPad = vPad)
-        }
+        val cols = remember(contentWidth, spec.posterWidth) { tvGridColumns(contentWidth, spec.posterWidth) }
         val isPersonOnly = results.firstOrNull() is SearchResult.Person
-        val cardWidth = if (isPersonOnly) ((metrics.rowHeight - 36.dp).coerceAtLeast(90.dp)) * (2f / 3f) else metrics.posterWidth
-        val rows = remember(results, metrics.cols) { results.chunked(metrics.cols) }
-        val density = LocalDensity.current
-        val gridHeight = with(density) { (metrics.rowHeight.roundToPx() * 2 + rowGap.roundToPx() + vPad.roundToPx() * 2).toDp() }
+        val rowHeight = ((maxHeight - headerReserve) / 2).coerceAtLeast(if (isPersonOnly) 202.dp else 186.dp)
+        val rows = remember(results, cols.cols) { results.chunked(cols.cols) }
+        val gridHeight = rowHeight * 2
         val returning = returningFocus()
-        val returningRow = remember(returning, results, metrics.cols) {
+        val returningRow = remember(returning, results, cols.cols) {
             val key = returning?.cardKey ?: return@remember null
             val idx = results.indexOfFirst { r ->
                 (r is SearchResult.Title && "search|${r.item.mediaKey}" == key) ||
                     (r is SearchResult.Person && "search|${r.person.id}|${r.knownFor}" == key)
             }
-            if (idx >= 0) idx / metrics.cols else null
+            if (idx >= 0) idx / cols.cols else null
         }
         LaunchedEffect(returning, returningRow, rows.size) {
             val r = returningRow ?: return@LaunchedEffect
@@ -608,19 +599,14 @@ private fun SearchTvSingleGrid(
         InfiniteRowEffect(state = listState, hasMore = canLoadMore, loading = loading, onLoadMore = onLoadMore, threshold = 2)
 
         Column(Modifier.fillMaxSize()) {
-            Text(
-                "$sectionLabel (${results.size})",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = spec.screenPadding, vertical = 2.dp),
-            )
+            SectionTitle("$sectionLabel (${results.size})", compact = true)
             FixedRowsScroll(true) {
                 TrackScrollState({ listState.isScrollInProgress }) {
                     LazyColumn(
                         state = listState,
                         userScrollEnabled = false,
-                        contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = vPad),
-                        verticalArrangement = Arrangement.spacedBy(rowGap),
+                        contentPadding = PaddingValues(horizontal = spec.screenPadding),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(gridHeight)
@@ -669,8 +655,8 @@ private fun SearchTvSingleGrid(
                             contentType = { _, _ -> "search_grid_row" },
                         ) { rowIdx, rowItems ->
                             Row(
-                                Modifier.fillMaxWidth().height(metrics.rowHeight),
-                                horizontalArrangement = Arrangement.spacedBy(metrics.horizontalGap),
+                                Modifier.fillMaxWidth().height(rowHeight).padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(cols.horizontalGap),
                             ) {
                                 rowItems.forEachIndexed { colIdx, result ->
                                     val coord = rowIdx to colIdx
@@ -687,18 +673,16 @@ private fun SearchTvSingleGrid(
                                                 focusState.col = colIdx
                                             }
                                         }
-                                    Box(Modifier.size(cardWidth, metrics.rowHeight)) {
-                                        when (result) {
-                                            is SearchResult.Title -> PosterCard(
-                                                result.item,
-                                                rowKey = "search",
-                                                fillCell = true,
-                                                modifier = navMod,
-                                            )
-                                            is SearchResult.Person -> PersonCard(
+                                    when (result) {
+                                        is SearchResult.Title -> Box(Modifier.size(spec.posterWidth, spec.posterHeight)) {
+                                            PosterCard(result.item, rowKey = "search", fillCell = true, modifier = navMod)
+                                        }
+                                        is SearchResult.Person -> Box(Modifier.width(spec.posterWidth)) {
+                                            PersonCard(
                                                 result.person.copy(role = result.knownFor),
                                                 rowKey = "search",
                                                 fillCell = true,
+                                                compactText = true,
                                                 modifier = navMod,
                                             )
                                         }

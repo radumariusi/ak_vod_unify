@@ -40,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -242,12 +243,15 @@ private fun Overview(
     val hasCrew = details.crew.isNotEmpty()
     val hasRecs = recItems.isNotEmpty()
     val hasStudios = details.studios.isNotEmpty()
-    val hasLowerSections = hasCast || hasCrew || hasRecs || hasStudios
-    var nextIndex = 1
-    val castIndex = if (hasCast) nextIndex++ else null
-    val crewIndex = if (hasCrew) nextIndex++ else null
-    val recsIndex = if (hasRecs) nextIndex++ else null
-    val studiosIndex = if (hasStudios) nextIndex else null
+    val lowerOrder = remember(hasCast, hasCrew, hasRecs, hasStudios) {
+        listOfNotNull(
+            "cast".takeIf { hasCast },
+            "crew".takeIf { hasCrew },
+            "recs".takeIf { hasRecs },
+            "studios".takeIf { hasStudios },
+        )
+    }
+    var firstLowerIndex by remember(details.item.mediaKey) { mutableIntStateOf(0) }
     var focusedSection by rememberSaveable(details.item.mediaKey) { mutableStateOf("top") }
     val activeSection = remember(details.item.mediaKey) { mutableStateOf("top") }
     val enterSection: (String) -> Unit = remember(details.item.mediaKey) {
@@ -258,15 +262,17 @@ private fun Overview(
     }
     if (spec.isTv) {
         val animate by ro.ak.vodunify.core.prefs.UiPrefs.rowAnimation.collectAsStateWithLifecycle()
-        LaunchedEffect(focusedSection, hasCast, hasCrew, hasRecs, hasStudios) {
-            val target = when (focusedSection) {
-                "top" -> 0
-                "cast" -> castIndex
-                "crew" -> if (hasRecs || hasStudios) crewIndex else (castIndex ?: crewIndex)
-                "recs" -> if (hasStudios) recsIndex else (crewIndex ?: castIndex ?: recsIndex)
-                "studios" -> recsIndex ?: crewIndex ?: castIndex ?: studiosIndex
-                else -> null
-            } ?: return@LaunchedEffect
+        LaunchedEffect(focusedSection, lowerOrder) {
+            val target = if (focusedSection == "top") {
+                firstLowerIndex = 0
+                0
+            } else {
+                val pos = lowerOrder.indexOf(focusedSection)
+                if (pos < 0) return@LaunchedEffect
+                val win = ro.ak.vodunify.ui.discover.discoverRowWindow(firstLowerIndex, pos, visibleRows = 2, totalRows = lowerOrder.size)
+                firstLowerIndex = win
+                1 + win
+            }
             if (listState.firstVisibleItemIndex != target || listState.firstVisibleItemScrollOffset != 0) {
                 if (animate) listState.animateScrollToItem(target) else listState.scrollToItem(target)
             }
@@ -274,14 +280,16 @@ private fun Overview(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val topMinHeight = if (spec.isTv && hasLowerSections) (maxHeight - 52.dp).coerceAtLeast(0.dp) else 0.dp
-        val heroHeight = if (spec.isTv) 148.dp else 0.dp
+        val topMinHeight = if (spec.isTv) maxHeight else 0.dp
+        val heroHeight = if (spec.isTv) 176.dp else 0.dp
+        val sectionHeight = if (spec.isTv) (maxHeight / 2).coerceAtLeast(224.dp) else Dp.Unspecified
+        val lowerBoxMod = if (spec.isTv) Modifier.fillMaxWidth().height(sectionHeight).clipToBounds() else Modifier.fillMaxWidth()
         DetailsSectionScroll(spec.isTv, inTopSection = { activeSection.value == "top" }) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().clipToBounds(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 8.dp else 12.dp),
+                contentPadding = PaddingValues(top = if (spec.isTv) 0.dp else 4.dp, bottom = if (spec.isTv) 0.dp else 24.dp),
+                verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 0.dp else 12.dp),
             ) {
                 item(key = "top", contentType = "top") {
                     Column(
@@ -326,43 +334,45 @@ private fun Overview(
                             }
                         }
                         InfoLines(details, Modifier.padding(horizontal = spec.screenPadding))
+                        if (spec.isTv) AttributionNote()
                     }
                 }
                 if (hasCast) {
                     item(key = "cast", contentType = "cast") {
-                        Box(Modifier.tvSectionFocus(spec.isTv, "cast", enterSection)) {
-                            PersonRow("Distribuție", details.cast, rowKey = "cast")
+                        Box(lowerBoxMod.tvSectionFocus(spec.isTv, "cast", enterSection)) {
+                            PersonRow("Distribuție", details.cast, rowKey = "cast", compactTitle = spec.isTv)
                         }
                     }
                 }
                 if (hasCrew) {
                     item(key = "crew", contentType = "crew") {
-                        Box(Modifier.tvSectionFocus(spec.isTv, "crew", enterSection)) {
-                            PersonRow("Echipă", details.crew, rowKey = "crew")
+                        Box(lowerBoxMod.tvSectionFocus(spec.isTv, "crew", enterSection)) {
+                            PersonRow("Echipă", details.crew, rowKey = "crew", compactTitle = spec.isTv)
                         }
                     }
                 }
                 if (hasRecs) {
                     item(key = "recs", contentType = "recs") {
-                        Box(Modifier.tvSectionFocus(spec.isTv, "recs", enterSection)) {
+                        Box(lowerBoxMod.tvSectionFocus(spec.isTv, "recs", enterSection)) {
                             TitleRow(
                                 "Recomandări",
                                 recItems,
                                 hasMore = recs.hasMore,
                                 loadingMore = recs.loading,
                                 onLoadMore = viewModel::loadMoreRecommendations,
+                                compactTitle = spec.isTv,
                             )
                         }
                     }
                 }
                 if (hasStudios) {
                     item(key = "studios", contentType = "studios") {
-                        Box(Modifier.tvSectionFocus(spec.isTv, "studios", enterSection)) {
+                        Box(lowerBoxMod.tvSectionFocus(spec.isTv, "studios", enterSection)) {
                             StudioRow(details.studios)
                         }
                     }
                 }
-                item(key = "attribution", contentType = "attribution") { AttributionNote() }
+                if (!spec.isTv) item(key = "attribution", contentType = "attribution") { AttributionNote() }
             }
         }
     }
@@ -811,23 +821,26 @@ private fun StudioRow(studios: List<StudioRef>) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
     Column {
-        SectionTitle("Studiouri și rețele")
+        SectionTitle("Studiouri și rețele", compact = spec.isTv)
         DefaultScroll {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
+                contentPadding = if (spec.isTv) PaddingValues(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding, bottom = 12.dp)
+                    else PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
             ) {
             items(studios, key = { "${it.kind}:${it.id}" }, contentType = { "studio" }) { studio ->
-                FocusCard(onClick = { actions.openStudio(studio.kind, studio.id) }, modifier = Modifier.width(160.dp)) {
+                val cardW = if (spec.isTv) spec.posterHeight else 160.dp
+                val cardH = if (spec.isTv) spec.posterWidth else 44.dp
+                FocusCard(onClick = { actions.openStudio(studio.kind, studio.id) }, modifier = Modifier.width(cardW)) {
                     Column(
-                        Modifier.padding(10.dp),
+                        Modifier.padding(if (spec.isTv) 12.dp else 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 8.dp else 6.dp),
                     ) {
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .height(44.dp)
+                                .height(cardH)
                                 .background(StudioLogoBg, MaterialTheme.shapes.extraSmall),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -835,10 +848,10 @@ private fun StudioRow(studios: List<StudioRef>) {
                                 NetworkImage(
                                     studio.logoUrl,
                                     studio.name,
-                                    Modifier.fillMaxSize().padding(6.dp),
+                                    Modifier.fillMaxSize().padding(if (spec.isTv) 10.dp else 6.dp),
                                     contentScale = ContentScale.Fit,
                                     placeholderColor = Color.Transparent,
-                                    targetSize = 148.dp to 32.dp,
+                                    targetSize = if (spec.isTv) (144.dp to 88.dp) else (148.dp to 32.dp),
                                 )
                             } else {
                                 Text(studio.name, color = StudioLogoText, maxLines = 1, overflow = TextOverflow.Ellipsis)
