@@ -39,8 +39,6 @@ import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.connector.ExternalTrackers
 import ro.ak.vodunify.core.prefs.CatalogPreferences
 import ro.ak.vodunify.core.prefs.CatalogSettings
-import ro.ak.vodunify.core.prefs.LibraryLayout
-import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.core.reconcile.LibraryEntry
 import ro.ak.vodunify.core.sync.DriveSyncRepository
 import ro.ak.vodunify.core.tmdb.TmdbClient
@@ -56,16 +54,12 @@ data class LibraryUiState(
     val filter: LibraryFilter = LibraryFilter(),
     val sources: List<SourceOption> = emptyList(),
     @kotlinx.serialization.Transient val counts: Map<String?, Int> = emptyMap(),
-    val items: List<LibraryItem> = emptyList(),
     val total: Int = 0,
-    /** Aspectul ales în Setări → Interfață. */
-    val layout: LibraryLayout = LibraryLayout.ROWS,
-    /** La aspectul pe rânduri: câte un rând pe categorie și tip. */
+    /** Câte un rând pe categorie și tip. */
     val rows: List<LibraryRow> = emptyList(),
-    val hasMore: Boolean = false,
 )
 
-/** Un rând din Lista mea (aspectul pe rânduri). */
+/** Un rând din Lista mea. */
 @kotlinx.serialization.Serializable
 data class LibraryRow(
     val title: String,
@@ -91,7 +85,6 @@ class LibraryViewModel @Inject constructor(
 
     private val filter = MutableStateFlow(LibraryFilter())
     private val rowLimits = MutableStateFlow<Map<String, Int>>(emptyMap())
-    private val gridLimit = MutableStateFlow(GRID_ITEMS)
     private val manualRefreshTick = MutableStateFlow(0L)
     private val _localSyncBusy = MutableStateFlow(false)
     val localSyncBusy: StateFlow<Boolean> = _localSyncBusy.asStateFlow()
@@ -118,12 +111,12 @@ class LibraryViewModel @Inject constructor(
 
     private val fresh = combine(
         tracking.reconciled,
-        combine(filter, UiPrefs.libraryLayout, tracking.hiddenTitles) { f, l, h -> Triple(f, l, h) },
+        combine(filter, tracking.hiddenTitles) { f, h -> f to h },
         if (ExternalTrackers.ENABLED) tracking.anyConnected else flowOf(true),
         settingsAndRefresh,
-        combine(rowLimits, gridLimit) { r, g -> r to g },
-    ) { view, flh, connected, settings, limits ->
-        Input(view.library, view.series, flh.first, connected, settings, flh.second, flh.third, limits.first, limits.second)
+        rowLimits,
+    ) { view, fh, connected, settings, limits ->
+        Input(view.library, view.series, fh.first, connected, settings, fh.second, limits)
     }
         .debounce { if (computed) 250L else 0L }
         .transformLatest { raw ->
@@ -131,21 +124,15 @@ class LibraryViewModel @Inject constructor(
             val initial = show(raw)
             val missing = if (!catalog.isConfigured) emptyList() else {
                 val shown = buildList {
-                    if (initial.rows.isNotEmpty()) {
-                        val maxHead = 10
-                        for (i in 0 until maxHead) {
-                            for (row in initial.rows) {
-                                val item = row.items.getOrNull(i) ?: continue
-                                item.tmdbId?.let { add(ArtKey(item.kind, it, raw.settings.apiLanguage)) }
-                            }
-                        }
+                    val maxHead = 10
+                    for (i in 0 until maxHead) {
                         for (row in initial.rows) {
-                            row.items.drop(maxHead).forEach { item ->
-                                item.tmdbId?.let { add(ArtKey(item.kind, it, raw.settings.apiLanguage)) }
-                            }
+                            val item = row.items.getOrNull(i) ?: continue
+                            item.tmdbId?.let { add(ArtKey(item.kind, it, raw.settings.apiLanguage)) }
                         }
-                    } else {
-                        initial.items.forEach { item ->
+                    }
+                    for (row in initial.rows) {
+                        row.items.drop(maxHead).forEach { item ->
                             item.tmdbId?.let { add(ArtKey(item.kind, it, raw.settings.apiLanguage)) }
                         }
                     }
@@ -186,7 +173,7 @@ class LibraryViewModel @Inject constructor(
         .distinctUntilChanged()
         .onEach { state ->
             computed = true
-            if (state.filter == LibraryFilter() && rowLimits.value.isEmpty() && gridLimit.value == GRID_ITEMS) {
+            if (state.filter == LibraryFilter() && rowLimits.value.isEmpty()) {
                 snapshotsToSave.tryEmit(state)
             }
         }
@@ -229,30 +216,19 @@ class LibraryViewModel @Inject constructor(
                 backdropUrl = art?.backdropUrl,
             )
         }
-        val filtered = LibraryLogic.sort(
-            LibraryLogic.filter(input.entries, input.filter),
-            input.filter.sort,
-            titleOf,
-            ratingOf,
-        )
-        val rows = if (input.layout == LibraryLayout.ROWS) {
-            // Câte un rând pe categorie și tip, ca în Acasă, cu încărcare progresivă pe măsură ce derulezi.
-            LibraryTab.visible.filter { it != LibraryTab.ALL }.flatMap { tab ->
-                val inTab = LibraryLogic.filter(input.entries, LibraryFilter(tab, null))
-                listOf(TitleKind.MOVIE to "Filme", TitleKind.TV to "Seriale").mapNotNull { (kind, label) ->
-                    val part = inTab.filter { (it.ref.type == "MOVIE") == (kind == TitleKind.MOVIE) }
-                    if (part.isEmpty() && tab != LibraryTab.WATCHLIST) null else {
-                        val sorted = LibraryLogic.sort(part, input.filter.sort, titleOf, ratingOf)
-                        val title = if (tab == LibraryTab.WATCHLIST) "${tab.label} $label" else "${tab.label} · $label"
-                        val limit = input.rowLimits[title] ?: ROW_ITEMS
-                        LibraryRow("$title (${sorted.size})", toItems(sorted.take(limit), tab), hasMore = sorted.size > limit)
-                    }
+        // Câte un rând pe categorie și tip, ca în Acasă, cu încărcare progresivă pe măsură ce derulezi.
+        val rows = LibraryTab.visible.filter { it != LibraryTab.ALL }.flatMap { tab ->
+            val inTab = LibraryLogic.filter(input.entries, LibraryFilter(tab, null))
+            listOf(TitleKind.MOVIE to "Filme", TitleKind.TV to "Seriale").mapNotNull { (kind, label) ->
+                val part = inTab.filter { (it.ref.type == "MOVIE") == (kind == TitleKind.MOVIE) }
+                if (part.isEmpty() && tab != LibraryTab.WATCHLIST) null else {
+                    val sorted = LibraryLogic.sort(part, input.filter.sort, titleOf, ratingOf)
+                    val title = if (tab == LibraryTab.WATCHLIST) "${tab.label} $label" else "${tab.label} · $label"
+                    val limit = input.rowLimits[title] ?: ROW_ITEMS
+                    LibraryRow("$title (${sorted.size})", toItems(sorted.take(limit), tab), hasMore = sorted.size > limit)
                 }
             }
-        } else {
-            emptyList()
         }
-        val items = if (input.layout == LibraryLayout.GRID) toItems(filtered.take(input.gridLimit), input.filter.tab) else emptyList()
         val present = input.entries.flatMap { it.sources }.toSet()
         return LibraryUiState(
             loading = false,
@@ -265,11 +241,8 @@ class LibraryViewModel @Inject constructor(
                 tracking.trackers.filter { it.id in present }.map { SourceOption(it.id, it.displayName) } +
                 ro.ak.vodunify.core.imports.ImportSources.labels.filterKeys { it in present }.map { (id, label) -> SourceOption(id, label) },
             counts = LibraryLogic.countsBySource(input.entries, input.filter.tab, input.filter.kind),
-            items = items,
-            total = if (input.layout == LibraryLayout.ROWS) input.entries.size else filtered.size,
-            layout = input.layout,
+            total = input.entries.size,
             rows = rows,
-            hasMore = input.layout == LibraryLayout.GRID && filtered.size > items.size,
         )
     }
 
@@ -287,39 +260,27 @@ class LibraryViewModel @Inject constructor(
         val filter: LibraryFilter,
         val connected: Boolean,
         val settings: CatalogSettings,
-        val layout: LibraryLayout,
         val hidden: Map<String, Long>,
         val rowLimits: Map<String, Int>,
-        val gridLimit: Int,
     )
 
-    fun toggleLayout() {
-        val next = if (UiPrefs.libraryLayout.value == LibraryLayout.ROWS) LibraryLayout.GRID else LibraryLayout.ROWS
-        UiPrefs.setLibraryLayout(next)
-    }
-
     fun selectTab(tab: LibraryTab) {
-        gridLimit.value = GRID_ITEMS
         filter.value = filter.value.copy(tab = tab)
     }
 
     fun selectSource(source: String?) {
-        gridLimit.value = GRID_ITEMS
         filter.value = filter.value.copy(source = source)
     }
 
     fun selectSort(sort: LibrarySort) {
-        gridLimit.value = GRID_ITEMS
         filter.value = filter.value.copy(sort = sort)
     }
 
     fun selectKind(kind: LibraryKindFilter) {
-        gridLimit.value = GRID_ITEMS
         filter.value = filter.value.copy(kind = kind)
     }
 
     fun resetFilters() {
-        gridLimit.value = GRID_ITEMS
         rowLimits.value = emptyMap()
         filter.value = LibraryFilter()
     }
@@ -329,10 +290,6 @@ class LibraryViewModel @Inject constructor(
             val current = map[rowKey] ?: ROW_ITEMS
             map + (rowKey to current + ROW_ITEMS)
         }
-    }
-
-    fun loadMoreGrid() {
-        gridLimit.update { it + GRID_ITEMS }
     }
 
     val currentFilter: StateFlow<LibraryFilter> = filter.asStateFlow()
@@ -382,8 +339,7 @@ class LibraryViewModel @Inject constructor(
 
     private fun seedArtFromSnapshot(snap: LibraryUiState?, lang: String) {
         snap ?: return
-        val all = snap.items + snap.rows.flatMap { it.items }
-        all.forEach { item ->
+        snap.rows.flatMap { it.items }.forEach { item ->
             val id = item.tmdbId ?: return@forEach
             val key = ArtKey(item.kind, id, lang)
             if (artCache[key] == null && (item.posterUrl != null || item.backdropUrl != null)) {
@@ -427,9 +383,6 @@ class LibraryViewModel @Inject constructor(
         val artGate = Semaphore(6)
 
         const val LOCAL_LABEL = "AK Scrobbler"
-
-        /** Câte titluri se încarcă inițial / pe pas în grilă (infinite scroll). */
-        const val GRID_ITEMS = 120
 
         /** Câte titluri se încarcă inițial / pe pas într-un rând (infinite scroll). */
         const val ROW_ITEMS = 24

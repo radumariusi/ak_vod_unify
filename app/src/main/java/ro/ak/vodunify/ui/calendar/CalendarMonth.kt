@@ -1,11 +1,8 @@
 package ro.ak.vodunify.ui.calendar
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
@@ -26,13 +23,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +71,7 @@ import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.CinemaBadges
 import ro.ak.vodunify.ui.components.ViewingStatusBadge
+import ro.ak.vodunify.ui.components.animateVerticalToWindow
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.theme.Accent
@@ -96,25 +97,22 @@ internal fun monthWeekWindow(current: Int, target: Int, visibleRows: Int, totalR
 
 internal fun monthWeekNumber(monday: LocalDate): Int = monday.get(WeekFields.ISO.weekOfWeekBasedYear())
 
-private suspend fun animateMonthWindow(listState: LazyListState, start: Int, animate: Boolean) {
-    if (animate) {
-        val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == start }
-        if (visible != null) {
-            if (visible.offset != 0) {
-                listState.animateScrollBy(
-                    visible.offset.toFloat(),
-                    tween(durationMillis = 140, easing = FastOutSlowInEasing),
-                )
-            }
-            if (listState.firstVisibleItemIndex != start || listState.firstVisibleItemScrollOffset != 0) {
-                listState.scrollToItem(start)
-            }
-        } else {
-            listState.scrollToItem(start)
-        }
-    } else {
-        listState.scrollToItem(start)
-    }
+private suspend fun animateMonthWindow(
+    listState: LazyListState,
+    start: Int,
+    slotHeightPx: Float,
+    animate: Boolean,
+) {
+    animateVerticalToWindow(listState, start, slotHeightPx, animate)
+}
+
+@Stable
+internal class MonthBackHandle {
+    var isFocusedOnDay by mutableStateOf(false)
+        internal set
+    var isFocusedOnWeek by mutableStateOf(false)
+        internal set
+    internal var focusWeekStart: (() -> Unit)? = null
 }
 
 private data class MonthWeek(val monday: LocalDate, val from: LocalDate, val to: LocalDate) {
@@ -158,6 +156,7 @@ internal fun MonthCalendar(
     onOpenWeek: (LocalDate) -> Unit,
     logoLanguage: String?,
     loadLogo: suspend (CalendarItem) -> String?,
+    backHandle: MonthBackHandle? = null,
     modifier: Modifier = Modifier,
 ) {
     val spec = layoutSpec()
@@ -191,6 +190,27 @@ internal fun MonthCalendar(
     val scope = rememberCoroutineScope()
     var moving by remember(from) { mutableStateOf<Job?>(null) }
     var targetWeekIndex by remember(from) { mutableStateOf<Int?>(null) }
+
+    if (backHandle != null) {
+        LaunchedEffect(backHandle, from) {
+            snapshotFlow { focusState.value }.collect { focused ->
+                backHandle.isFocusedOnDay = focused != null && !focused.week
+                backHandle.isFocusedOnWeek = focused?.week == true
+            }
+        }
+        DisposableEffect(backHandle, requesters) {
+            backHandle.focusWeekStart = {
+                focusState.value?.let { current ->
+                    runCatching { requesters[monthWeekKey(current.monday)]?.requestFocus() }
+                }
+            }
+            onDispose {
+                backHandle.isFocusedOnDay = false
+                backHandle.isFocusedOnWeek = false
+                backHandle.focusWeekStart = null
+            }
+        }
+    }
 
     LaunchedEffect(target, from, rows) {
         val index = weeks.indexOfFirst { it.monday == monthMonday(target?.date ?: selectedDay) }
@@ -229,6 +249,7 @@ internal fun MonthCalendar(
         )
         val weekHeight = minOf(baseHeight + preferredPosterWidth * 1.5f, (available - reservedLogos) / rows)
         val gridHeight = with(LocalDensity.current) { (weekHeight.roundToPx() * rows + gap.roundToPx() * (rows - 1)).toDp() }
+        val slotPx = with(LocalDensity.current) { (weekHeight + gap).toPx() }
         val posterWidth = minOf(preferredPosterWidth, ((weekHeight - baseHeight) / 1.5f).coerceAtLeast(0.dp))
 
         Column(Modifier.fillMaxSize().padding(vertical = verticalPadding)) {
@@ -247,6 +268,7 @@ internal fun MonthCalendar(
                     flingBehavior = rememberSnapFlingBehavior(listState, SnapPosition.Start),
                     verticalArrangement = Arrangement.spacedBy(gap),
                     modifier = Modifier.fillMaxWidth().height(gridHeight).clipToBounds()
+                        .onFocusChanged { if (!it.hasFocus) focusState.value = null }
                         .onPreviewKeyEvent { event ->
                             if (!spec.isTv || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             val step = when (event.key) {
@@ -268,7 +290,7 @@ internal fun MonthCalendar(
                                 moving?.cancel()
                                 moving = scope.launch {
                                     try {
-                                        animateMonthWindow(listState, start, animate)
+                                        animateMonthWindow(listState, start, slotPx, animate)
                                         repeat(4) {
                                             withFrameNanos { }
                                             runCatching { requester.requestFocus() }
@@ -294,7 +316,7 @@ internal fun MonthCalendar(
                                 moving = scope.launch {
                                     try {
                                         runCatching { requester.requestFocus() }
-                                        animateMonthWindow(listState, start, animate)
+                                        animateMonthWindow(listState, start, slotPx, animate)
                                         repeat(4) {
                                             withFrameNanos { }
                                             runCatching { requester.requestFocus() }

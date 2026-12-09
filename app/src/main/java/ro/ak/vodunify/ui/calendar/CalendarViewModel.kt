@@ -106,6 +106,7 @@ data class CalendarUiState(
     val showRejected: Boolean = false,
     /** Doar titlurile urmărite (din calendar sau din Lista mea). */
     val onlyFollowed: Boolean = false,
+    val canBackToMonth: Boolean = false,
 ) {
     val visible: List<CalendarItem>
         get() {
@@ -232,9 +233,22 @@ class CalendarViewModel @Inject constructor(
         "$tab|$mode|$from|$to|${s.hashCode()}"
 
     val state: StateFlow<CalendarUiState> =
-        combine(loaded, calendar.watched, startedTitles, showRejected, onlyFollowed) { s, watched, started, rejected, followed ->
-            s.withViewingStatus(watched, started).copy(showRejected = rejected, onlyFollowed = followed)
+        combine(
+            loaded,
+            calendar.watched,
+            startedTitles,
+            combine(showRejected, onlyFollowed, position.map { it.month != null }.distinctUntilChanged()) { r, f, b ->
+                Triple(r, f, b)
+            },
+        ) { s, watched, started, flags ->
+            s.withViewingStatus(watched, started).copy(
+                showRejected = flags.first,
+                onlyFollowed = flags.second,
+                canBackToMonth = flags.third,
+            )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Lazily, CalendarUiState())
+
+    val canBackToMonth: Boolean get() = position.value.month != null
 
     val isConfigured: Boolean get() = calendar.isConfigured
 

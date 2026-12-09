@@ -5,10 +5,8 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.DiscoverFilters
-import ro.ak.vodunify.core.catalog.DiscoverKind
 import ro.ak.vodunify.core.catalog.DiscoverPeriod
 import ro.ak.vodunify.core.catalog.DiscoverQuery
-import ro.ak.vodunify.core.catalog.DiscoverRuntime
 import ro.ak.vodunify.core.catalog.DiscoverService
 import ro.ak.vodunify.core.catalog.DiscoverSort
 import ro.ak.vodunify.core.catalog.EpisodeAir
@@ -124,46 +122,50 @@ class HomeSectionsTest {
 
     @Test fun discoverParamsUseTheServiceLibrary() {
         val f = DiscoverFilters(
-            kind = DiscoverKind.TV,
             sort = DiscoverSort.NEWEST,
             genreId = 18,
-            excludeGenreId = 10767,
             period = DiscoverPeriod("2026", LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31)),
             service = DiscoverService("HBO Max", setOf(1899, 384), Market.US, owned = true),
+            minRating = 7,
             minVotes = 500,
-            runtime = DiscoverRuntime.MEDIUM,
             country = "KR",
+            language = "ko",
         )
-        val p = DiscoverQuery.params(f, 2, "ro-RO", today)
+        val p = DiscoverQuery.params(f, 2, "ro-RO", today, targetKind = TitleKind.TV)
         assertEquals("first_air_date.desc", p["sort_by"])
         assertEquals("2026-01-01", p["first_air_date.gte"])
         assertEquals("2026-11-21", p["first_air_date.lte"])
         assertEquals("384|1899", p["with_watch_providers"])
         assertEquals("US", p["watch_region"])
         assertEquals("KR", p["with_origin_country"])
+        assertEquals("ko", p["with_original_language"])
         assertEquals("18", p["with_genres"])
-        assertEquals("10767", p["without_genres"])
+        assertEquals("7", p["vote_average.gte"])
         assertEquals("500", p["vote_count.gte"])
-        assertEquals("35", p["with_runtime.gte"])
-        assertEquals("55", p["with_runtime.lte"])
         assertEquals("2", p["page"])
+        assertNull(p["without_genres"])
+        assertNull(p["with_runtime.gte"])
+        assertNull(p["with_runtime.lte"])
         assertNull(DiscoverQuery.params(DiscoverFilters(), 1, "ro-RO", today)["watch_region"])
     }
 
-    @Test fun discoverRuntimeAndMergeAllWorkAcrossMoviesAndShows() {
-        val movieFilters = DiscoverFilters(kind = DiscoverKind.ALL, runtime = DiscoverRuntime.LONG)
-        val mp = DiscoverQuery.params(movieFilters, 1, "ro-RO", today, targetKind = TitleKind.MOVIE)
-        val tp = DiscoverQuery.params(movieFilters, 1, "ro-RO", today, targetKind = TitleKind.TV)
-        assertEquals("120", mp["with_runtime.gte"])
-        assertEquals("55", tp["with_runtime.gte"])
+    @Test fun discoverParamsTargetMoviesAndShowsIndependently() {
+        val filters = DiscoverFilters(
+            sort = DiscoverSort.NEWEST,
+            period = DiscoverPeriod("2025", LocalDate.of(2025, 1, 1), LocalDate.of(2025, 12, 31)),
+            minRating = 8,
+        )
+        val mp = DiscoverQuery.params(filters, 1, "ro-RO", today, targetKind = TitleKind.MOVIE, genreIdOverride = 28)
+        val tp = DiscoverQuery.params(filters, 1, "ro-RO", today, targetKind = TitleKind.TV, genreIdOverride = 10759)
+        assertEquals("primary_release_date.desc", mp["sort_by"])
+        assertEquals("2025-01-01", mp["primary_release_date.gte"])
+        assertEquals("28", mp["with_genres"])
+        assertEquals("100", mp["vote_count.gte"])
 
-        val m1 = item(1, TitleKind.MOVIE).copy(rating = 7.5, year = 2024)
-        val m2 = item(2, TitleKind.MOVIE).copy(rating = 8.9, year = 2025)
-        val s1 = item(3, TitleKind.TV).copy(rating = 8.2, year = 2026)
-
-        assertEquals(listOf(1L, 3L, 2L), DiscoverQuery.mergeAll(listOf(m1, m2), listOf(s1), DiscoverSort.POPULAR).map { it.id })
-        assertEquals(listOf(2L, 3L, 1L), DiscoverQuery.mergeAll(listOf(m1, m2), listOf(s1), DiscoverSort.TOP_RATED).map { it.id })
-        assertEquals(listOf(3L, 2L, 1L), DiscoverQuery.mergeAll(listOf(m1, m2), listOf(s1), DiscoverSort.NEWEST).map { it.id })
+        assertEquals("first_air_date.desc", tp["sort_by"])
+        assertEquals("2025-01-01", tp["first_air_date.gte"])
+        assertEquals("10759", tp["with_genres"])
+        assertEquals("100", tp["vote_count.gte"])
     }
 
     @Test

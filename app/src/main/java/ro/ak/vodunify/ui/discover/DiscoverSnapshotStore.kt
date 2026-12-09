@@ -11,11 +11,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import ro.ak.vodunify.core.catalog.CatalogItem
-import ro.ak.vodunify.core.catalog.DiscoverKind
 import ro.ak.vodunify.core.catalog.Genre
+import ro.ak.vodunify.core.catalog.TitleKind
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,25 +25,22 @@ import javax.inject.Singleton
 data class DiscoverFeedSnapshot(
     val items: List<CatalogItem> = emptyList(),
     val totalPages: Int = 0,
-    val genres: List<Genre> = emptyList(),
 )
 
 @Serializable
 data class DiscoverSnapshot(
-    val all: DiscoverFeedSnapshot? = null,
     val movies: DiscoverFeedSnapshot? = null,
     val shows: DiscoverFeedSnapshot? = null,
+    val genres: List<Genre> = emptyList(),
 ) {
-    fun feed(kind: DiscoverKind): DiscoverFeedSnapshot? = when (kind) {
-        DiscoverKind.ALL -> all
-        DiscoverKind.MOVIE -> movies
-        DiscoverKind.TV -> shows
+    fun feed(kind: TitleKind): DiscoverFeedSnapshot? = when (kind) {
+        TitleKind.MOVIE -> movies
+        TitleKind.TV -> shows
     }
 
-    fun withFeed(kind: DiscoverKind, feed: DiscoverFeedSnapshot): DiscoverSnapshot = when (kind) {
-        DiscoverKind.ALL -> copy(all = feed)
-        DiscoverKind.MOVIE -> copy(movies = feed)
-        DiscoverKind.TV -> copy(shows = feed)
+    fun withFeed(kind: TitleKind, feed: DiscoverFeedSnapshot): DiscoverSnapshot = when (kind) {
+        TitleKind.MOVIE -> copy(movies = feed)
+        TitleKind.TV -> copy(shows = feed)
     }
 }
 
@@ -70,14 +68,12 @@ class DiscoverSnapshotStore @Inject constructor(@ApplicationContext context: Con
         return memory
     }
 
-    fun saveFeed(kind: DiscoverKind, items: List<CatalogItem>, totalPages: Int) = save { snapshot ->
-        val existing = snapshot.feed(kind) ?: DiscoverFeedSnapshot()
-        snapshot.withFeed(kind, existing.copy(items = items, totalPages = totalPages))
+    fun saveFeed(kind: TitleKind, items: List<CatalogItem>, totalPages: Int) = save { snapshot ->
+        snapshot.withFeed(kind, DiscoverFeedSnapshot(items = items, totalPages = totalPages))
     }
 
-    fun saveGenres(kind: DiscoverKind, genres: List<Genre>) = save { snapshot ->
-        val existing = snapshot.feed(kind) ?: DiscoverFeedSnapshot()
-        snapshot.withFeed(kind, existing.copy(genres = genres))
+    fun saveGenres(genres: List<Genre>) = save { snapshot ->
+        snapshot.copy(genres = genres)
     }
 
     private fun save(change: (DiscoverSnapshot) -> DiscoverSnapshot) {
@@ -99,7 +95,8 @@ class DiscoverSnapshotStore @Inject constructor(@ApplicationContext context: Con
         }
     }
 
-    private companion object {
+    @OptIn(ExperimentalSerializationApi::class)
+    internal companion object {
         const val SAVE_DEBOUNCE_MS = 250L
         val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     }

@@ -1,5 +1,6 @@
 package ro.ak.vodunify.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,7 +30,6 @@ class FixedFocusRowTest {
 
     @Test
     fun dpadRightClampsAtLastNavigableItemExcludingLoadingMoreSpinner() {
-        // Ex.: 5 titluri navigabile + 1 element loadingMore în LazyRow -> navigableCount = 5
         val itemsCount = 5
         val stepFromLast = fixedFocusStep(currentIndex = itemsCount - 1, step = 1, navigableCount = itemsCount)
         assertNull(stepFromLast.targetIndex)
@@ -39,7 +39,6 @@ class FixedFocusRowTest {
         assertEquals(itemsCount - 1, stepBeforeLast.targetIndex)
         assertTrue(stepBeforeLast.consumeEvent)
 
-        // Dacă indexul curent a depășit navigableCount (ex. listă scurtată), se plafonează corect la capăt
         val clamped = fixedFocusStep(currentIndex = 9, step = 1, navigableCount = itemsCount)
         assertNull(clamped.targetIndex)
         assertTrue(clamped.consumeEvent)
@@ -65,46 +64,145 @@ class FixedFocusRowTest {
     }
 
     @Test
-    fun frameScrollDeltaConvergesSmoothlyWithoutOvershootAsNeighborShrinks() {
-        // Simulează glisarea pe 150ms (10 cadre a câte 15ms) în timp ce cardul din stânga
-        // se micșorează din 298 dp (596 px @ 320dpi) la 112 dp (224 px @ 320dpi).
-        val totalNanos = 150_000_000L
-        val dtNanos = 15_000_000L
-        val shrinkTotalPx = (298f - 112f) * 2f // 372 px la 320 dpi
-        // Poziția inițială a cardului 1 când cardul 0 e încă expandat: 596 + 40 (gap 20dp*2) = 636 px
-        var neighborWidthPx = 596f
+    fun trueScrollOffsetIsInvariantOnPortraitRightNavigation() {
+        val unfocusedPx = 224f // 112.dp @ 320dpi
+        val expandedPx = 596f // 298.dp @ 320dpi
+        val gapPx = 40f // 20.dp @ 320dpi
+
+        // La t = 0: item[0] are 596px, item[1].offset = 596 + 40 = 636px -> distanța reală este 264px
+        assertEquals(264f, fixedFocusTrueScrollOffsetPx(636f, listOf(expandedPx), unfocusedPx), 0.001f)
+
+        // La jumătatea micșorării (ex. 80% din FastOutSlowInEasing): item[0] = 596 - 372*0.8 = 298.4px
+        val midNeighborPx = expandedPx - (expandedPx - unfocusedPx) * 0.8f
+        val midScrolled = 120f
+        val midTargetOffset = (midNeighborPx + gapPx) - midScrolled
+        assertEquals(
+            264f - midScrolled,
+            fixedFocusTrueScrollOffsetPx(midTargetOffset, listOf(midNeighborPx), unfocusedPx),
+            0.001f,
+        )
+
+        // Carduri cu lățime fixă (unfocused == focused): pendingShrink = 0
+        assertEquals(264f, fixedFocusTrueScrollOffsetPx(264f, listOf(224f), 224f), 0.001f)
+    }
+
+    @Test
+    fun rightNavigationUnderFastOutSlowInEasingHasZeroRecoilAndZeroOvershoot() {
+        // Simulează tranziția 0 -> 1 pe 150ms (10 cadre a câte 15ms) cu animateDpAsState(FastOutSlowInEasing)
+        // incluzând un lag realist de 1 cadru la pornirea micșorării vecinului.
+        val expandedPx = 596f
+        val unfocusedPx = 224f
+        val shrinkTotalPx = expandedPx - unfocusedPx // 372px
         val gapPx = 40f
+        val frames = 10
+
+        val initialTargetOffset = expandedPx + gapPx // 636px
+        val initialTrue = fixedFocusTrueScrollOffsetPx(initialTargetOffset, listOf(expandedPx), unfocusedPx)
+        assertEquals(264f, initialTrue, 0.001f)
+
         var scrolledPx = 0f
+        var neighborWidthPx = expandedPx
+        for (frame in 1..frames) {
+            val scrollProgress = frame / frames.toFloat()
+            val shrinkProgress = ((frame - 1).coerceAtLeast(0)) / frames.toFloat()
+            neighborWidthPx = expandedPx - shrinkTotalPx * FastOutSlowInEasing.transform(shrinkProgress)
+            val targetOffset = (neighborWidthPx + gapPx) - scrolledPx
+            val currentTrue = fixedFocusTrueScrollOffsetPx(targetOffset, listOf(neighborWidthPx), unfocusedPx)
 
-        for (frame in 1..10) {
-            val elapsed = frame * dtNanos
-            val remaining = totalNanos - elapsed
-            // Pe măsură ce vecinul se micșorează liniar în 150ms, offset-ul vizibil scade natural
-            neighborWidthPx = 596f - shrinkTotalPx * (frame / 10f)
-            val visibleOffset = (neighborWidthPx + gapPx) - scrolledPx
-            val delta = fixedFocusFrameScrollDelta(visibleOffset, dtNanos, remaining)
-            assertTrue("Magnitudinea delta ($delta) nu trebuie să depășească offset-ul curent ($visibleOffset)", kotlin.math.abs(delta) <= kotlin.math.abs(visibleOffset) + 0.001f)
+            val delta = fixedFocusEasedFrameDeltaPx(initialTrue, currentTrue, scrollProgress)
+            assertTrue("Delta ($delta) la cadrul $frame nu trebuie să fie negativă (fără recul)", delta >= 0f)
+            assertTrue("Delta ($delta) la cadrul $frame nu trebuie să depășească currentTrue ($currentTrue)", delta <= currentTrue + 0.001f)
             scrolledPx += delta
+
+            val offsetAfterScroll = (neighborWidthPx + gapPx) - scrolledPx
+            assertTrue("Offset-ul ($offsetAfterScroll) nu trebuie să depășească spre stânga (fără overshoot)", offsetAfterScroll >= -0.5f)
         }
 
-        val finalVisibleOffset = (neighborWidthPx + gapPx) - scrolledPx
-        assertEquals(0f, finalVisibleOffset, 0.01f)
-        assertEquals(224f + gapPx, scrolledPx, 0.01f)
+        // După încă 1 cadru de settle, vecinul termină micșorarea și offset-ul ajunge exact la 0
+        neighborWidthPx = unfocusedPx
+        assertEquals(264f, scrolledPx, 0.01f)
+        assertEquals(0f, (neighborWidthPx + gapPx) - scrolledPx, 0.01f)
+    }
 
-        // Fără micșorare (ex. PersonRow / StudioRow), fiecare pas rămâne monotonic pozitiv și nu depășește offset-ul țintă
-        var monoRemaining = 264f
+    @Test
+    fun leftNavigationHasZeroPositiveRecoil() {
+        val initialTrue = -264f
+        var currentTrue = initialTrue
         for (frame in 1..10) {
-            val remaining = totalNanos - frame * dtNanos
-            val delta = fixedFocusFrameScrollDelta(monoRemaining, dtNanos, remaining)
-            assertTrue("Delta ($delta) trebuie să fie >= 0", delta >= 0f)
-            assertTrue("Delta ($delta) nu trebuie să depășească ($monoRemaining)", delta <= monoRemaining + 0.001f)
-            monoRemaining -= delta
+            val progress = frame / 10f
+            val delta = fixedFocusEasedFrameDeltaPx(initialTrue, currentTrue, progress)
+            assertTrue("Delta ($delta) la navigare stânga trebuie să fie <= 0", delta <= 0f)
+            assertTrue("Delta ($delta) nu trebuie să depășească remaining ($currentTrue)", delta >= currentTrue - 0.001f)
+            currentTrue -= delta
         }
-        assertEquals(0f, monoRemaining, 0.01f)
+        assertEquals(0f, currentTrue, 0.01f)
+    }
 
-        // Când remainingNanos <= 0, întoarce exact offset-ul rămas fără scalare
-        assertEquals(42.5f, fixedFocusFrameScrollDelta(42.5f, dtNanos, 0L), 0.001f)
-        assertEquals(42.5f, fixedFocusFrameScrollDelta(42.5f, dtNanos, -5L), 0.001f)
-        assertEquals(0f, fixedFocusFrameScrollDelta(0f, dtNanos, 50_000_000L), 0.001f)
+    @Test
+    fun rowHandleAtStartHelperDistinguishesTvAndTouch() {
+        assertTrue(isFixedFocusRowAtStart(isTv = true, focusedIndex = 0, firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0))
+        assertFalse(isFixedFocusRowAtStart(isTv = true, focusedIndex = 1, firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0))
+        assertFalse(isFixedFocusRowAtStart(isTv = true, focusedIndex = 0, firstVisibleItemIndex = 1, firstVisibleItemScrollOffset = 0))
+        assertFalse(isFixedFocusRowAtStart(isTv = true, focusedIndex = 0, firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 12))
+
+        // Pe touch, contează doar poziția de derulare orizontală (0, 0)
+        assertTrue(isFixedFocusRowAtStart(isTv = false, focusedIndex = 3, firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0))
+        assertFalse(isFixedFocusRowAtStart(isTv = false, focusedIndex = 0, firstVisibleItemIndex = 1, firstVisibleItemScrollOffset = 0))
+        assertFalse(isFixedFocusRowAtStart(isTv = false, focusedIndex = 0, firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 24))
+    }
+
+    @Test
+    fun verticalScrollDeltaPxComputesExactVisibleAndOffscreenDeltas() {
+        // Sus (Up-nav) către rândul 0 aflat în afara ecranului (462px deasupra)
+        assertEquals(
+            -462f,
+            verticalScrollDeltaPx(
+                firstVisibleIndex = 1,
+                firstVisibleScrollOffset = 0,
+                visibleOffsets = mapOf(1 to 0, 2 to 462),
+                targetIndex = 0,
+                estimatedOffsetFromFirstPx = -462f,
+            ),
+            0.001f,
+        )
+
+        // Sus (Up-nav) când lista era deja derulată parțial cu +100px în interiorul rândului 1
+        assertEquals(
+            -562f,
+            verticalScrollDeltaPx(
+                firstVisibleIndex = 1,
+                firstVisibleScrollOffset = 100,
+                visibleOffsets = mapOf(1 to -100, 2 to 362),
+                targetIndex = 0,
+                estimatedOffsetFromFirstPx = -462f,
+            ),
+            0.001f,
+        )
+
+        // Jos (Down-nav rapid) către rândul 3 aflat în afara ecranului
+        assertEquals(
+            824f,
+            verticalScrollDeltaPx(
+                firstVisibleIndex = 1,
+                firstVisibleScrollOffset = 100,
+                visibleOffsets = mapOf(1 to -100, 2 to 362),
+                targetIndex = 3,
+                estimatedOffsetFromFirstPx = 924f,
+            ),
+            0.001f,
+        )
+
+        // Când ținta este vizibilă, folosește offset-ul măsurat exact
+        assertEquals(
+            362f,
+            verticalScrollDeltaPx(
+                firstVisibleIndex = 1,
+                firstVisibleScrollOffset = 100,
+                visibleOffsets = mapOf(1 to -100, 2 to 362),
+                targetIndex = 2,
+                estimatedOffsetFromFirstPx = 999f,
+            ),
+            0.001f,
+        )
     }
 }

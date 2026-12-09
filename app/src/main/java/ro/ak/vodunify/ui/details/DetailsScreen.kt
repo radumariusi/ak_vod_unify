@@ -61,6 +61,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -107,6 +108,7 @@ import ro.ak.vodunify.ui.components.TitleBackdrop
 import ro.ak.vodunify.ui.components.TitleLogo
 import ro.ak.vodunify.ui.components.TitleHero
 import ro.ak.vodunify.ui.components.TitleRow
+import ro.ak.vodunify.ui.components.animateVerticalToWindow
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.openUrl
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
@@ -270,30 +272,38 @@ private fun Overview(
             focusedSection = section
         }
     }
-    if (spec.isTv) {
-        val animate by ro.ak.vodunify.core.prefs.UiPrefs.rowAnimation.collectAsStateWithLifecycle()
-        LaunchedEffect(focusedSection, lowerOrder) {
-            val target = if (focusedSection == "top") {
-                firstLowerIndex = 0
-                0
-            } else {
-                val pos = lowerOrder.indexOf(focusedSection)
-                if (pos < 0) return@LaunchedEffect
-                val win = ro.ak.vodunify.ui.discover.discoverRowWindow(firstLowerIndex, pos, visibleRows = 2, totalRows = lowerOrder.size)
-                firstLowerIndex = win
-                1 + win
-            }
-            if (listState.firstVisibleItemIndex != target || listState.firstVisibleItemScrollOffset != 0) {
-                if (animate) listState.animateScrollToItem(target) else listState.scrollToItem(target)
-            }
-        }
-    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val topMinHeight = if (spec.isTv) maxHeight else 0.dp
         val heroHeight = if (spec.isTv) 176.dp else 0.dp
         val sectionHeight = if (spec.isTv) (maxHeight / 2).coerceAtLeast(224.dp) else Dp.Unspecified
         val lowerBoxMod = if (spec.isTv) Modifier.fillMaxWidth().height(sectionHeight).clipToBounds() else Modifier.fillMaxWidth()
+        if (spec.isTv) {
+            val density = LocalDensity.current
+            val topHeightPx = with(density) { maxHeight.toPx() }
+            val sectionHeightPx = with(density) { sectionHeight.toPx() }
+            val animate by ro.ak.vodunify.core.prefs.UiPrefs.rowAnimation.collectAsStateWithLifecycle()
+            LaunchedEffect(focusedSection, lowerOrder) {
+                val target = if (focusedSection == "top") {
+                    firstLowerIndex = 0
+                    0
+                } else {
+                    val pos = lowerOrder.indexOf(focusedSection)
+                    if (pos < 0) return@LaunchedEffect
+                    val win = ro.ak.vodunify.ui.discover.discoverRowWindow(firstLowerIndex, pos, visibleRows = 2, totalRows = lowerOrder.size)
+                    firstLowerIndex = win
+                    1 + win
+                }
+                if (listState.firstVisibleItemIndex != target || listState.firstVisibleItemScrollOffset != 0) {
+                    animateVerticalToWindow(
+                        listState = listState,
+                        targetIndex = target,
+                        slotHeightPx = if (target == 0) topHeightPx else sectionHeightPx,
+                        animate = animate,
+                    )
+                }
+            }
+        }
         DetailsSectionScroll(spec.isTv, inTopSection = { activeSection.value == "top" }) {
             LazyColumn(
                 state = listState,

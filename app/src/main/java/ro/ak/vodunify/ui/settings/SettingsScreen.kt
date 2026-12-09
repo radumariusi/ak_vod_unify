@@ -77,7 +77,7 @@ import ro.ak.vodunify.ui.components.readable
 private enum class SettingsCategory(val title: String, val subtitle: String) {
     APP("Aplicație", "Versiune, actualizări, aplicațiile AK"),
     CATALOG("Catalog", "Limba titlurilor, note IMDb (cheie OMDb)"),
-    INTERFACE("Interfață", "Derulare, Lista mea și iconițe pe postere"),
+    INTERFACE("Interfață", "Derulare și iconițe pe postere"),
     APPS("Aplicații și servicii", "Ce citim din fiecare, biblioteci RO/US, playere"),
     PLAYBACK("Redare", "Player standard, unde se deschid serviciile"),
     SCROBBLER("AK Scrobbler", "Continuă vizionarea, automat"),
@@ -348,7 +348,6 @@ private fun CatalogCategory(viewModel: SettingsViewModel) {
 @Composable
 private fun InterfaceCategory() {
     val animation by ro.ak.vodunify.core.prefs.UiPrefs.rowAnimation.collectAsStateWithLifecycle()
-    val library by ro.ak.vodunify.core.prefs.UiPrefs.libraryLayout.collectAsStateWithLifecycle()
     SettingsCard("Interfață") {
         OnOffDropdown(
             label = "Animație la schimbarea rândului (TV)",
@@ -358,15 +357,6 @@ private fun InterfaceCategory() {
             off = "Oprită: rândul apare pe loc",
         )
         SettingHint("Se aplică în Acasă, Calendar și Lista mea.")
-        Spacer(Modifier.height(4.dp))
-        Dropdown(
-            label = "Lista mea",
-            value = library,
-            options = ro.ak.vodunify.core.prefs.LibraryLayout.entries,
-            optionLabel = { it.label },
-            onSelect = ro.ak.vodunify.core.prefs.UiPrefs::setLibraryLayout,
-            optionDetail = { it.detail },
-        )
     }
 }
 

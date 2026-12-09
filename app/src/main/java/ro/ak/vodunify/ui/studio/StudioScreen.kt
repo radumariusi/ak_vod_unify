@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -45,6 +46,7 @@ import ro.ak.vodunify.ui.components.LoadState
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.NetworkImage
 import ro.ak.vodunify.ui.components.TitleRow
+import ro.ak.vodunify.ui.components.animateVerticalToWindow
 import ro.ak.vodunify.ui.components.layoutSpec
 
 /** Pagina unui studio (companie de producție) sau a unei rețele TV. */
@@ -75,19 +77,20 @@ private fun StudioContent(
     val hasMovies = movieItems.isNotEmpty()
     var targetIndex by remember(studio.ref.id) { mutableIntStateOf(0) }
     var scrollTick by remember(studio.ref.id) { mutableIntStateOf(0) }
-    if (spec.isTv) {
-        val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
-        LaunchedEffect(scrollTick, animate) {
-            if (scrollTick > 0 && (listState.firstVisibleItemIndex != targetIndex || listState.firstVisibleItemScrollOffset != 0)) {
-                if (animate) listState.animateScrollToItem(targetIndex) else listState.scrollToItem(targetIndex)
-            }
-        }
-    }
 
     FixedRowsScroll(spec.isTv) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val rowHeight = if (spec.isTv) (maxHeight / 2).coerceAtLeast(214.dp) else androidx.compose.ui.unit.Dp.Unspecified
             val rowMod = if (spec.isTv) Modifier.fillMaxWidth().height(rowHeight).clipToBounds() else Modifier.fillMaxWidth()
+            if (spec.isTv) {
+                val rowHeightPx = with(LocalDensity.current) { rowHeight.toPx() }
+                val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
+                LaunchedEffect(scrollTick, animate) {
+                    if (scrollTick > 0 && (listState.firstVisibleItemIndex != targetIndex || listState.firstVisibleItemScrollOffset != 0)) {
+                        animateVerticalToWindow(listState, targetIndex, rowHeightPx, animate)
+                    }
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -155,7 +158,7 @@ private fun StudioContent(
                 }
                 if (showItems.isNotEmpty()) {
                     item(key = "shows") {
-                        Box(rowMod.studioRowFocus(spec.isTv) { targetIndex = 1; scrollTick++ }) {
+                        Box(rowMod.studioRowFocus(spec.isTv) { targetIndex = if (hasMovies) 2 else 1; scrollTick++ }) {
                             TitleRow(
                                 "Seriale",
                                 showItems,

@@ -36,12 +36,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +58,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +81,7 @@ import ro.ak.vodunify.ui.components.Button
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.ErrorPanel
 import ro.ak.vodunify.ui.components.FixedFocusRow
+import ro.ak.vodunify.ui.components.FixedFocusRowHandle
 import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.GridFocusScroll
 import ro.ak.vodunify.ui.components.HomeRowFocus
@@ -92,6 +98,7 @@ import ro.ak.vodunify.ui.components.PrefetchRowImages
 import ro.ak.vodunify.ui.components.SectionTitle
 import ro.ak.vodunify.ui.components.TitleRow
 import ro.ak.vodunify.ui.components.TrackScrollState
+import ro.ak.vodunify.ui.components.animateVerticalToWindow
 import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.rememberRestoringGridState
@@ -99,10 +106,8 @@ import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.components.tvGridColumns
-import ro.ak.vodunify.ui.discover.animateToDiscoverWindow
 import ro.ak.vodunify.ui.discover.discoverRowWindow
-import ro.ak.vodunify.ui.navigation.LocalTabTopFocus
-import ro.ak.vodunify.ui.navigation.TabBackToStart
+import ro.ak.vodunify.ui.navigation.MainTabBackHandler
 import ro.ak.vodunify.ui.theme.GlassIdle
 import ro.ak.vodunify.ui.theme.PillShape
 import java.time.Year
@@ -141,7 +146,12 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
         }
         null
     }
-    TabBackToStart { grid.scrollToItem(0) }
+    MainTabBackHandler(
+        step1CanMoveToRowStart = false,
+        onStep1RowStart = {},
+        step2CanMoveToTop = grid.firstVisibleItemIndex > 0 || grid.firstVisibleItemScrollOffset > 0,
+        onStep2Top = { grid.scrollToItem(0) },
+    )
     InfiniteGridEffect(grid, hasMore = state.canLoadMore, loading = state.loading, onLoadMore = viewModel::loadMore)
 
     GridFocusScroll(false) {
@@ -244,11 +254,10 @@ private fun SearchTvScreen(
 ) {
     val spec = layoutSpec()
     val searchFocus = remember { FocusRequester() }
-    val searchFocusedState = remember { arrayOf(false) }
     val listState = rememberLazyListState()
     val gridListState = rememberLazyListState()
+    val rowHandles = remember { mutableStateMapOf<String, FixedFocusRowHandle>() }
     val returning = returningFocus()
-    val focusTab = LocalTabTopFocus.current
     val genreOptions = remember(state.genres) { listOf<Genre?>(null) + state.genres }
     val yearOptions = remember(years) { listOf<Int?>(null) + years }
 
@@ -266,15 +275,28 @@ private fun SearchTvScreen(
             gridListState.scrollToItem(0)
         }
     }
-    TabBackToStart {
-        listState.scrollToItem(0)
-        gridListState.scrollToItem(0)
-        if (searchFocusedState[0]) {
-            focusTab()
-        } else {
+    val activeRow = rowHandles.values.firstOrNull { it.hasFocus }
+    val step1 = activeRow != null && !activeRow.isAtStart
+    val step2 = (activeRow != null && activeRow.isAtStart) ||
+        listState.firstVisibleItemIndex > 0 ||
+        listState.firstVisibleItemScrollOffset > 0 ||
+        gridListState.firstVisibleItemIndex > 0 ||
+        gridListState.firstVisibleItemScrollOffset > 0
+    MainTabBackHandler(
+        step1CanMoveToRowStart = step1,
+        onStep1RowStart = { activeRow?.scrollToStartAndFocus() },
+        step2CanMoveToTop = step2,
+        onStep2Top = {
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(0)
+            }
+            if (gridListState.firstVisibleItemIndex != 0 || gridListState.firstVisibleItemScrollOffset != 0) {
+                gridListState.scrollToItem(0)
+            }
+            withFrameNanos { }
             runCatching { searchFocus.requestFocus() }
-        }
-    }
+        },
+    )
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -290,8 +312,7 @@ private fun SearchTvScreen(
                 onSubmit = viewModel::submit,
                 modifier = Modifier
                     .weight(1f)
-                    .focusRequester(searchFocus)
-                    .onFocusChanged { searchFocusedState[0] = it.hasFocus },
+                    .focusRequester(searchFocus),
             )
             IconButton(
                 onClick = {
@@ -356,6 +377,7 @@ private fun SearchTvScreen(
             groups.size > 1 -> SearchTvMultiGroupRows(
                 groups = groups,
                 listState = listState,
+                rowHandles = rowHandles,
                 canLoadMore = state.canLoadMore,
                 loading = state.loading,
                 onLoadMore = viewModel::loadMore,
@@ -367,6 +389,7 @@ private fun SearchTvScreen(
                     sectionLabel = label,
                     results = singleList,
                     listState = gridListState,
+                    rowHandles = rowHandles,
                     canLoadMore = state.canLoadMore,
                     loading = state.loading,
                     onLoadMore = viewModel::loadMore,
@@ -459,6 +482,7 @@ private fun SearchBoxPill(
 private fun SearchTvMultiGroupRows(
     groups: List<Pair<String, List<SearchResult>>>,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    rowHandles: SnapshotStateMap<String, FixedFocusRowHandle>,
     canLoadMore: Boolean,
     loading: Boolean,
     onLoadMore: () -> Unit,
@@ -491,7 +515,22 @@ private fun SearchTvMultiGroupRows(
         val hasPerson = remember(groups) { groups.any { (_, list) -> list.firstOrNull() is SearchResult.Person } }
         val personRowHeight = if (hasPerson) 230.dp.coerceAtLeast(baseRowHeight) else baseRowHeight
         val titleRowHeight = if (hasPerson) (maxHeight - personRowHeight).coerceIn(194.dp, baseRowHeight) else baseRowHeight
-        val rows = remember(baseRowHeight, listState, scope) { HomeRows(baseRowHeight, listState, scope, visibleRows = 2) }
+        val currentGroups by rememberUpdatedState(groups)
+        val rows = remember(baseRowHeight, personRowHeight, titleRowHeight, listState, scope) {
+            HomeRows(
+                slotHeight = baseRowHeight,
+                state = listState,
+                scope = scope,
+                visibleRows = 2,
+                rowHeightAt = { idx ->
+                    if (currentGroups.getOrNull(idx)?.second?.firstOrNull() is SearchResult.Person) {
+                        personRowHeight
+                    } else {
+                        titleRowHeight
+                    }
+                },
+            )
+        }
         FixedRowsScroll(true) {
             CompositionLocalProvider(LocalHomeRows provides rows) {
                 TrackScrollState({ listState.isScrollInProgress }) {
@@ -513,6 +552,11 @@ private fun SearchTvMultiGroupRows(
                             val sectionTitle = "$label (${list.size})"
                             val isPersonRow = list.firstOrNull() is SearchResult.Person
                             val rowH = if (isPersonRow) personRowHeight else titleRowHeight
+                            val rowHandle = remember(rowKey) { FixedFocusRowHandle() }
+                            DisposableEffect(rowHandles, rowKey, rowHandle) {
+                                rowHandles[rowKey] = rowHandle
+                                onDispose { rowHandles.remove(rowKey, rowHandle) }
+                            }
                             HomeRowFocus(rowKey, index) {
                                 if (isPersonRow) {
                                     val people = remember(list) { list.filterIsInstance<SearchResult.Person>() }
@@ -540,6 +584,7 @@ private fun SearchTvMultiGroupRows(
                                             bottomPadding = 2.dp,
                                             isReturningTarget = returningPersonIndex != null,
                                             returningIndex = returningPersonIndex,
+                                            handle = rowHandle,
                                         ) { rowScope ->
                                             itemsIndexed(
                                                 people,
@@ -568,6 +613,7 @@ private fun SearchTvMultiGroupRows(
                                         onLoadMore = onLoadMore,
                                         compactTitle = true,
                                         showTitleLogoOnFocus = true,
+                                        rowHandle = rowHandle,
                                     )
                                 }
                             }
@@ -584,6 +630,7 @@ private fun SearchTvSingleGrid(
     sectionLabel: String,
     results: List<SearchResult>,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    rowHandles: SnapshotStateMap<String, FixedFocusRowHandle>,
     canLoadMore: Boolean,
     loading: Boolean,
     onLoadMore: () -> Unit,
@@ -603,6 +650,7 @@ private fun SearchTvSingleGrid(
         val cols = remember(contentWidth, spec.posterWidth) { tvGridColumns(contentWidth, spec.posterWidth) }
         val isPersonOnly = results.firstOrNull() is SearchResult.Person
         val rowHeight = ((maxHeight - headerReserve) / 2).coerceAtLeast(if (isPersonOnly) 202.dp else 186.dp)
+        val rowHeightPx = with(LocalDensity.current) { rowHeight.toPx() }
         val rows = remember(results, cols.cols) { results.chunked(cols.cols) }
         val gridHeight = rowHeight * 2
         val returning = returningFocus()
@@ -667,7 +715,7 @@ private fun SearchTvSingleGrid(
                                     runCatching { requesters[targetCoord]?.requestFocus() }
                                     scrollJobState[0] = scope.launch {
                                         try {
-                                            animateToDiscoverWindow(listState, windowStart, animate)
+                                            animateVerticalToWindow(listState, windowStart, rowHeightPx, animate)
                                             repeat(6) {
                                                 withFrameNanos { }
                                                 runCatching { requesters[targetCoord]?.requestFocus() }
@@ -688,11 +736,18 @@ private fun SearchTvSingleGrid(
                         ) { rowIdx, rowItems ->
                             val rowListState = rememberLazyListState()
                             val isPersonRow = rowItems.firstOrNull() is SearchResult.Person
+                            val rowHandleKey = "single_$rowIdx"
+                            val rowHandle = remember(rowHandleKey) { FixedFocusRowHandle() }
+                            DisposableEffect(rowHandles, rowHandleKey, rowHandle) {
+                                rowHandles[rowHandleKey] = rowHandle
+                                onDispose { rowHandles.remove(rowHandleKey, rowHandle) }
+                            }
                             FixedFocusRow(
                                 state = rowListState,
                                 itemCount = rowItems.size,
                                 focusedWidth = if (isPersonRow) spec.posterWidth else spec.cardWidth,
                                 focusedHeight = if (isPersonRow) spec.posterHeight else spec.cardHeight,
+                                unfocusedWidth = spec.posterWidth,
                                 horizontalSpacing = cols.horizontalGap,
                                 topPadding = 6.dp,
                                 bottomPadding = 0.dp,
@@ -704,6 +759,7 @@ private fun SearchTvSingleGrid(
                                     focusState.row = rowIdx
                                     focusState.col = colIdx
                                 },
+                                handle = rowHandle,
                                 modifier = Modifier.fillMaxWidth().height(rowHeight),
                             ) { rowScope ->
                                 itemsIndexed(

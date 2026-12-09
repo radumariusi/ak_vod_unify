@@ -29,7 +29,11 @@ class LibrarySnapshotStore @Inject constructor(@ApplicationContext context: Cont
     suspend fun load(): LibraryUiState? {
         if (loaded) return memory
         val fromDisk = withContext(Dispatchers.IO) {
-            runCatching { if (file.exists()) json.decodeFromString(LibraryUiState.serializer(), file.readText()) else null }.getOrNull()
+            runCatching {
+                if (!file.exists()) return@runCatching null
+                json.decodeFromString(LibraryUiState.serializer(), file.readText())
+                    .takeUnless { it.rows.isEmpty() && it.total > 0 }
+            }.getOrNull()
         }
         loaded = true
         if (memory == null) memory = fromDisk
