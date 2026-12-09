@@ -14,8 +14,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import ro.ak.vodunify.core.catalog.CatalogItem
+import ro.ak.vodunify.core.catalog.DiscoverKind
 import ro.ak.vodunify.core.catalog.Genre
-import ro.ak.vodunify.core.catalog.TitleKind
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -29,17 +29,20 @@ data class DiscoverFeedSnapshot(
 
 @Serializable
 data class DiscoverSnapshot(
+    val all: DiscoverFeedSnapshot? = null,
     val movies: DiscoverFeedSnapshot? = null,
     val shows: DiscoverFeedSnapshot? = null,
 ) {
-    fun feed(kind: TitleKind): DiscoverFeedSnapshot? = when (kind) {
-        TitleKind.MOVIE -> movies
-        TitleKind.TV -> shows
+    fun feed(kind: DiscoverKind): DiscoverFeedSnapshot? = when (kind) {
+        DiscoverKind.ALL -> all
+        DiscoverKind.MOVIE -> movies
+        DiscoverKind.TV -> shows
     }
 
-    fun withFeed(kind: TitleKind, feed: DiscoverFeedSnapshot): DiscoverSnapshot = when (kind) {
-        TitleKind.MOVIE -> copy(movies = feed)
-        TitleKind.TV -> copy(shows = feed)
+    fun withFeed(kind: DiscoverKind, feed: DiscoverFeedSnapshot): DiscoverSnapshot = when (kind) {
+        DiscoverKind.ALL -> copy(all = feed)
+        DiscoverKind.MOVIE -> copy(movies = feed)
+        DiscoverKind.TV -> copy(shows = feed)
     }
 }
 
@@ -67,12 +70,12 @@ class DiscoverSnapshotStore @Inject constructor(@ApplicationContext context: Con
         return memory
     }
 
-    fun saveFeed(kind: TitleKind, items: List<CatalogItem>, totalPages: Int) = save { snapshot ->
+    fun saveFeed(kind: DiscoverKind, items: List<CatalogItem>, totalPages: Int) = save { snapshot ->
         val existing = snapshot.feed(kind) ?: DiscoverFeedSnapshot()
         snapshot.withFeed(kind, existing.copy(items = items, totalPages = totalPages))
     }
 
-    fun saveGenres(kind: TitleKind, genres: List<Genre>) = save { snapshot ->
+    fun saveGenres(kind: DiscoverKind, genres: List<Genre>) = save { snapshot ->
         val existing = snapshot.feed(kind) ?: DiscoverFeedSnapshot()
         snapshot.withFeed(kind, existing.copy(genres = genres))
     }
