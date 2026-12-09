@@ -233,11 +233,11 @@ private fun DiscoverTvScreen(
             }
             else -> BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val showAttribution = maxHeight >= 280.dp
-                val attributionReserve = if (showAttribution) 18.dp else 0.dp
+                val attributionReserve = if (showAttribution) 16.dp else 0.dp
                 val gridAreaHeight = (maxHeight - attributionReserve).coerceAtLeast(160.dp)
                 val contentWidth = (maxWidth - spec.screenPadding * 2).coerceAtLeast(160.dp)
                 val cols = remember(contentWidth, spec.posterWidth) { tvGridColumns(contentWidth, spec.posterWidth) }
-                val rowHeight = (gridAreaHeight / 2).coerceAtLeast(184.dp)
+                val rowHeight = (gridAreaHeight / 2).coerceAtLeast(180.dp)
                 val rows = remember(state.items, cols.cols) { state.items.chunked(cols.cols) }
                 val gridHeight = rowHeight * 2
                 val returning = returningFocus()
@@ -395,6 +395,7 @@ private fun Filters(
     periods: List<DiscoverPeriod>,
     viewModel: DiscoverViewModel,
 ) {
+    val compact = layoutSpec().isTv
     val genreOptions = remember(genres) { listOf<Genre?>(null) + genres }
     val serviceOptions = remember(services) { listOf<DiscoverService?>(null) + services }
     val ratings = remember { listOf<Int?>(null, 5, 6, 7, 8) }
@@ -406,6 +407,7 @@ private fun Filters(
             optionLabel = { it.label },
             onSelect = viewModel::setKind,
             dialogTitle = "Ce descoperi",
+            compact = compact,
         )
         Dropdown(
             label = null,
@@ -414,6 +416,7 @@ private fun Filters(
             optionLabel = { it.label },
             onSelect = { s -> viewModel.setFilters { it.copy(sort = s) } },
             dialogTitle = "Ordinea",
+            compact = compact,
         )
         Dropdown(
             label = null,
@@ -422,6 +425,7 @@ private fun Filters(
             optionLabel = { "Gen: " + (it?.name ?: "Oricare") },
             onSelect = { g -> viewModel.setFilters { it.copy(genreId = g?.id) } },
             dialogTitle = "Genul",
+            compact = compact,
         )
         Dropdown(
             label = null,
@@ -430,6 +434,7 @@ private fun Filters(
             optionLabel = { "Fără: " + (it?.name ?: "Nimic") },
             onSelect = { g -> viewModel.setFilters { it.copy(excludeGenreId = g?.id) } },
             dialogTitle = "Exclude genul",
+            compact = compact,
         )
         Dropdown(
             label = null,
@@ -438,7 +443,10 @@ private fun Filters(
             optionLabel = { "Perioada: ${it.label}" },
             onSelect = { p -> viewModel.setFilters { it.copy(period = p) } },
             dialogTitle = "Lansat în",
+            compact = compact,
         )
+    }
+    val secondaryFilters: @Composable () -> Unit = {
         Dropdown(
             label = null,
             value = serviceOptions.firstOrNull { it == f.service },
@@ -447,9 +455,8 @@ private fun Filters(
             optionDetail = { s -> s?.let { if (it.owned) "Serviciul tău" else "Neinstalat" } },
             onSelect = { s -> viewModel.setFilters { it.copy(service = s) } },
             dialogTitle = "Disponibil pe (în biblioteca ta)",
+            compact = compact,
         )
-    }
-    val secondaryFilters: @Composable () -> Unit = {
         Dropdown(
             label = null,
             value = f.minRating,
@@ -457,6 +464,7 @@ private fun Filters(
             optionLabel = { "Nota: " + (it?.let { r -> "≥ $r" } ?: "Oricare") },
             onSelect = { r -> viewModel.setFilters { it.copy(minRating = r) } },
             dialogTitle = "Nota minimă TMDb",
+            compact = compact,
         )
         Dropdown(
             label = null,
@@ -465,6 +473,7 @@ private fun Filters(
             optionLabel = { "Voturi: " + (it?.let { v -> "≥ $v" } ?: "Oricare") },
             onSelect = { v -> viewModel.setFilters { it.copy(minVotes = v) } },
             dialogTitle = "Număr minim de voturi",
+            compact = compact,
         )
         Dropdown(
             label = null,
@@ -473,6 +482,7 @@ private fun Filters(
             optionLabel = { "Durată: ${it.label}" },
             onSelect = { rt -> viewModel.setFilters { it.copy(runtime = rt) } },
             dialogTitle = "Durată (film / episod)",
+            compact = compact,
         )
         Dropdown(
             label = null,
@@ -481,6 +491,7 @@ private fun Filters(
             optionLabel = { "Țara: ${it.second}" },
             onSelect = { c -> viewModel.setFilters { it.copy(country = c.first) } },
             dialogTitle = "Țara de origine",
+            compact = compact,
         )
         Dropdown(
             label = null,
@@ -489,15 +500,29 @@ private fun Filters(
             optionLabel = { "Limba: ${it.second}" },
             onSelect = { l -> viewModel.setFilters { it.copy(language = l.first) } },
             dialogTitle = "Limba originală",
+            compact = compact,
         )
         if (f != DiscoverFilters(kind = f.kind)) {
-            OutlinedButton(onClick = viewModel::reset) { Text("Șterge") }
+            if (compact) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides Dp.Unspecified,
+                ) {
+                    OutlinedButton(
+                        onClick = viewModel::reset,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text("Șterge", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            } else {
+                OutlinedButton(onClick = viewModel::reset) { Text("Șterge") }
+            }
         }
     }
-    if (layoutSpec().isTv) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { primaryFilters() }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { secondaryFilters() }
+    if (compact) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { primaryFilters() }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { secondaryFilters() }
         }
     } else {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {

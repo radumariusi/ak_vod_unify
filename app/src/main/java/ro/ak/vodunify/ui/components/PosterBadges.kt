@@ -283,6 +283,11 @@ internal fun clearAppIconCache() {
     AppIcons.clear()
 }
 
+internal fun iconPackageCandidates(packageName: String): List<String> =
+    TargetApp.byPackage(packageName)?.packages
+        ?.let { siblings -> listOf(packageName) + siblings.filter { it != packageName } }
+        ?: listOf(packageName)
+
 /**
  * Iconițele aplicațiilor, citite din sistem în fundal la dimensiune potrivită (64 px) și partajate între postere.
  */
@@ -301,7 +306,8 @@ private object AppIcons {
     suspend fun load(context: Context, packageName: String): InstalledIcon = lock.withLock {
         peek(packageName) ?: withContext(Dispatchers.IO) {
             val pm = context.packageManager
-            val app = runCatching { pm.getApplicationInfo(packageName, 0) }.getOrNull()
+            val app = iconPackageCandidates(packageName)
+                .firstNotNullOfOrNull { pkg -> runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() }
             val drawable = app?.let { info ->
                 val defaultDrawable = runCatching { pm.getApplicationIcon(info) }.getOrNull()
                 if (defaultDrawable == null || (defaultDrawable.intrinsicWidth in 1 until 64 && info.icon != 0)) {

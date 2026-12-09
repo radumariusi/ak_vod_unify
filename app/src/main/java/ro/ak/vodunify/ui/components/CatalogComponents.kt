@@ -85,19 +85,6 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, compact: Boolean =
     val spec = layoutSpec()
     val inHomeRow = LocalHomeRows.current != null
     when {
-        spec.isTv && inHomeRow -> Box(
-            modifier.fillMaxWidth().height(40.dp).padding(horizontal = spec.screenPadding),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Text(
-                text,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
         compact -> Box(
             modifier.fillMaxWidth().height(23.dp).padding(horizontal = spec.screenPadding),
             contentAlignment = Alignment.CenterStart,
@@ -105,6 +92,19 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, compact: Boolean =
             Text(
                 text,
                 style = MaterialTheme.typography.titleMedium.merge(LogoText),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        spec.isTv && inHomeRow -> Box(
+            modifier.fillMaxWidth().height(40.dp).padding(horizontal = spec.screenPadding),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                text,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
@@ -469,7 +469,7 @@ fun PersonRow(
                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                 ) {
                     itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }, contentType = { _, _ -> "person" }) { _, person ->
-                        PersonCard(person, rowKey = rowKey)
+                        PersonCard(person, rowKey = rowKey, compactText = spec.isTv)
                     }
                 }
             }

@@ -84,4 +84,16 @@ class BadgeAndImageCacheTest {
         val withPkg = withoutPkg.copy(appPackage = "com.netflix.ninja")
         assertEquals(BadgeSpec.PlaybackSource("com.netflix.ninja"), wideBadge(withPkg))
     }
+
+    @Test
+    fun iconPackageCandidatesIncludeSiblingPackagesWithRequestedFirst() {
+        assertEquals(
+            listOf("com.debridstream", "com.debridstream.tv", "com.debridstream.app"),
+            iconPackageCandidates("com.debridstream"),
+        )
+        assertEquals(
+            listOf("com.unknown.player"),
+            iconPackageCandidates("com.unknown.player"),
+        )
+    }
 }

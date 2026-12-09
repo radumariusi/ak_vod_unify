@@ -293,7 +293,7 @@ private fun LibraryTvHeader(
     viewModel: LibraryViewModel,
 ) {
     val spec = layoutSpec()
-    Column(Modifier.fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 4.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 2.dp)) {
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -327,8 +327,13 @@ private fun LibraryTvHeader(
             }
             Spacer(Modifier.weight(1f))
             if (state.total > 0) {
+                val countLabel = if (state.layout != LibraryLayout.ROWS && state.items.isNotEmpty() && state.total > state.items.size) {
+                    "${state.items.size} din ${state.total} titluri"
+                } else {
+                    "${state.total} titluri"
+                }
                 Text(
-                    if (state.total > state.items.size) "${state.items.size} din ${state.total} titluri" else "${state.total} titluri",
+                    countLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -549,7 +554,7 @@ private fun LibraryRows(
             }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val rowHeight = if (spec.isTv) (maxHeight / 2).coerceAtLeast(214.dp) else tvHomeRowHeight(spec)
+            val rowHeight = if (spec.isTv) (maxHeight / 2).coerceAtLeast(204.dp) else tvHomeRowHeight(spec)
             val rows = remember(rowHeight, list, scope, spec.isTv) {
                 HomeRows(rowHeight, list, scope, visibleRows = if (spec.isTv) 2 else 1)
             }
@@ -608,7 +613,7 @@ private fun LibraryRows(
                                                 LazyRow(
                                                     state = rowState,
                                                     contentPadding = if (spec.isTv) {
-                                                        PaddingValues(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding, bottom = 11.dp)
+                                                        PaddingValues(start = spec.screenPadding, top = 8.dp, end = spec.screenPadding, bottom = 8.dp)
                                                     } else {
                                                         PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp)
                                                     },

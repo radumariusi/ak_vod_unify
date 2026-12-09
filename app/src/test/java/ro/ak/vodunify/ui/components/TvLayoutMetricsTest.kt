@@ -34,4 +34,22 @@ class TvLayoutMetricsTest {
         assertEquals(7, grid.cols)
         assertEquals(16.dp, grid.horizontalGap)
     }
+
+    @Test
+    fun compactPersonAndLibraryRowsFitWithinTwoRowTvViewport() {
+        val tv = layoutSpecFor(isTv = true, widthDp = 960)
+        val detailsLowerSectionHeight = (488.dp / 2)
+        // PersonRow: 23.dp header + 9.dp top pad + 168.dp poster + 6.dp spacer + 13.dp name + 12.dp role + 2.dp bottom
+        val compactPersonRowHeight = 23.dp + 9.dp + tv.posterHeight + 6.dp + 13.dp + 12.dp + 2.dp
+        assert(compactPersonRowHeight <= detailsLowerSectionHeight) {
+            "Expected $compactPersonRowHeight <= $detailsLowerSectionHeight"
+        }
+
+        // LibraryRows: 23.dp header + 8.dp top pad + 168.dp poster + 8.dp bottom
+        val compactLibraryRowHeight = 23.dp + 8.dp + tv.posterHeight + 8.dp
+        val libraryRowFloor = 204.dp
+        assert(compactLibraryRowHeight <= 223.dp && libraryRowFloor <= compactLibraryRowHeight) {
+            "Expected library row height ($compactLibraryRowHeight) to fit 223.dp budget cleanly"
+        }
+    }
 }
