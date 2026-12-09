@@ -5,12 +5,14 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.Genre
 import ro.ak.vodunify.core.catalog.SearchFilters
@@ -22,18 +24,29 @@ import ro.ak.vodunify.ui.components.CatalogError
 import ro.ak.vodunify.ui.components.toCatalogError
 import javax.inject.Inject
 
+data class SearchRowState(
+    val items: List<SearchResult> = emptyList(),
+    val page: Int = 1,
+    val totalPages: Int = 1,
+    val loading: Boolean = false,
+    val canLoadMore: Boolean = false,
+    val error: CatalogError? = null,
+)
+
 data class SearchUiState(
     val query: String = "",
     val filters: SearchFilters = SearchFilters(),
+    val minRating: Int? = null,
     val genres: List<Genre> = emptyList(),
-    val results: List<SearchResult> = emptyList(),
-    val page: Int = 0,
-    val totalPages: Int = 0,
+    val movies: SearchRowState = SearchRowState(),
+    val shows: SearchRowState = SearchRowState(),
+    val people: SearchRowState = SearchRowState(),
     val loading: Boolean = false,
     val error: CatalogError? = null,
 ) {
-    val canLoadMore: Boolean get() = !loading && page in 1 until totalPages
-    val isIdle: Boolean get() = query.isBlank() && filters.isEmpty
+    val canLoadMore: Boolean get() = movies.canLoadMore || shows.canLoadMore || people.canLoadMore
+    val isIdle: Boolean get() = query.isBlank() && filters.genreId == null && filters.year == null && minRating == null
+    val results: List<SearchResult> get() = movies.items + shows.items + people.items
 }
 
 @HiltViewModel
@@ -47,6 +60,9 @@ class SearchViewModel @Inject constructor(
 
     private var settings = CatalogSettings()
     private var searchJob: Job? = null
+    private var moviesJob: Job? = null
+    private var showsJob: Job? = null
+    private var peopleJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -70,53 +86,279 @@ class SearchViewModel @Inject constructor(
         runSearch(debounce = true)
     }
 
-    fun onTypeChange(type: SearchType) = updateFilters { it.copy(type = type) }
-    fun onGenreChange(genreId: Int?) = updateFilters { it.copy(genreId = genreId) }
-    fun onYearChange(year: Int?) = updateFilters { it.copy(year = year) }
-
-    private fun updateFilters(change: (SearchFilters) -> SearchFilters) {
-        _state.update { it.copy(filters = change(it.filters)) }
+    fun onGenreChange(genreId: Int?) {
+        _state.update { it.copy(filters = it.filters.copy(genreId = genreId)) }
         runSearch(debounce = false)
+    }
+
+    fun onYearChange(year: Int?) {
+        _state.update { it.copy(filters = it.filters.copy(year = year)) }
+        runSearch(debounce = false)
+    }
+
+    fun onRatingChange(rating: Int?) {
+        _state.update { it.copy(minRating = rating) }
+        runSearch(debounce = false)
+    }
+
+    fun onTypeChange(type: SearchType) {
+        _state.update { it.copy(filters = it.filters.copy(type = type)) }
+        runSearch(debounce = false)
+    }
+
+    fun reset() {
+        searchJob?.cancel()
+        moviesJob?.cancel()
+        showsJob?.cancel()
+        peopleJob?.cancel()
+        _state.update {
+            it.copy(
+                query = "",
+                filters = SearchFilters(),
+                minRating = null,
+                movies = SearchRowState(),
+                shows = SearchRowState(),
+                people = SearchRowState(),
+                loading = false,
+                error = null,
+            )
+        }
     }
 
     fun submit() = runSearch(debounce = false)
 
+    fun loadMoreMovies() {
+        val s = _state.value
+        if (s.movies.loading || !s.movies.canLoadMore) return
+        val nextPage = s.movies.page + 1
+        _state.update { it.copy(movies = it.movies.copy(loading = true, canLoadMore = false)) }
+        moviesJob?.cancel()
+        moviesJob = viewModelScope.launch {
+            try {
+                val result = catalog.searchMovies(
+                    query = s.query,
+                    genreId = s.filters.genreId,
+                    year = s.filters.year,
+                    minRating = s.minRating,
+                    settings = settings,
+                    page = nextPage,
+                )
+                _state.update { cur ->
+                    val combined = (cur.movies.items + result.results).distinctBy { resultKey(it) }
+                    cur.copy(
+                        movies = cur.movies.copy(
+                            items = combined,
+                            page = result.page,
+                            totalPages = result.totalPages,
+                            loading = false,
+                            canLoadMore = result.page < result.totalPages,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { cur ->
+                    cur.copy(movies = cur.movies.copy(loading = false, canLoadMore = true, error = e.toCatalogError()))
+                }
+            }
+        }
+    }
+
+    fun loadMoreShows() {
+        val s = _state.value
+        if (s.shows.loading || !s.shows.canLoadMore) return
+        val nextPage = s.shows.page + 1
+        _state.update { it.copy(shows = it.shows.copy(loading = true, canLoadMore = false)) }
+        showsJob?.cancel()
+        showsJob = viewModelScope.launch {
+            try {
+                val result = catalog.searchShows(
+                    query = s.query,
+                    genreId = s.filters.genreId,
+                    year = s.filters.year,
+                    minRating = s.minRating,
+                    settings = settings,
+                    page = nextPage,
+                )
+                _state.update { cur ->
+                    val combined = (cur.shows.items + result.results).distinctBy { resultKey(it) }
+                    cur.copy(
+                        shows = cur.shows.copy(
+                            items = combined,
+                            page = result.page,
+                            totalPages = result.totalPages,
+                            loading = false,
+                            canLoadMore = result.page < result.totalPages,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { cur ->
+                    cur.copy(shows = cur.shows.copy(loading = false, canLoadMore = true, error = e.toCatalogError()))
+                }
+            }
+        }
+    }
+
+    fun loadMorePeople() {
+        val s = _state.value
+        if (s.people.loading || !s.people.canLoadMore) return
+        val nextPage = s.people.page + 1
+        _state.update { it.copy(people = it.people.copy(loading = true, canLoadMore = false)) }
+        peopleJob?.cancel()
+        peopleJob = viewModelScope.launch {
+            try {
+                val result = catalog.searchPeople(
+                    query = s.query,
+                    settings = settings,
+                    page = nextPage,
+                )
+                _state.update { cur ->
+                    val combined = (cur.people.items + result.results).distinctBy { resultKey(it) }
+                    cur.copy(
+                        people = cur.people.copy(
+                            items = combined,
+                            page = result.page,
+                            totalPages = result.totalPages,
+                            loading = false,
+                            canLoadMore = result.page < result.totalPages,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { cur ->
+                    cur.copy(people = cur.people.copy(loading = false, canLoadMore = true, error = e.toCatalogError()))
+                }
+            }
+        }
+    }
+
+    fun loadMore(category: String) {
+        when (category.lowercase()) {
+            "movies", "filme" -> loadMoreMovies()
+            "shows", "seriale" -> loadMoreShows()
+            "people", "persoane" -> loadMorePeople()
+        }
+    }
+
     fun loadMore() {
         val s = _state.value
-        if (!s.canLoadMore) return
-        searchJob?.cancel()
-        searchJob = viewModelScope.launch { fetch(s.query, s.filters, s.page + 1, append = true) }
+        when {
+            s.movies.canLoadMore -> loadMoreMovies()
+            s.shows.canLoadMore -> loadMoreShows()
+            s.people.canLoadMore -> loadMorePeople()
+        }
     }
 
     private fun runSearch(debounce: Boolean) {
         searchJob?.cancel()
+        moviesJob?.cancel()
+        showsJob?.cancel()
+        peopleJob?.cancel()
+
         val s = _state.value
         if (s.isIdle) {
-            _state.update { it.copy(results = emptyList(), page = 0, totalPages = 0, loading = false, error = null) }
+            _state.update {
+                it.copy(
+                    movies = SearchRowState(),
+                    shows = SearchRowState(),
+                    people = SearchRowState(),
+                    loading = false,
+                    error = null,
+                )
+            }
             return
         }
+
         searchJob = viewModelScope.launch {
             if (debounce) delay(450)
-            fetch(s.query, s.filters, 1, append = false)
+            _state.update {
+                it.copy(
+                    loading = true,
+                    error = null,
+                    movies = it.movies.copy(loading = true),
+                    shows = it.shows.copy(loading = true),
+                    people = it.people.copy(loading = true),
+                )
+            }
+
+            supervisorScope {
+                val q = s.query
+                val gid = s.filters.genreId
+                val yr = s.filters.year
+                val mr = s.minRating
+
+                val movieDef = async {
+                    runCatching { catalog.searchMovies(q, gid, yr, mr, settings, page = 1) }
+                }
+                val showDef = async {
+                    runCatching { catalog.searchShows(q, gid, yr, mr, settings, page = 1) }
+                }
+                val personDef = async {
+                    if (q.isNotBlank()) {
+                        runCatching { catalog.searchPeople(q, settings, page = 1) }
+                    } else {
+                        Result.success(ro.ak.vodunify.core.catalog.SearchPage(emptyList(), 1, 1))
+                    }
+                }
+
+                val movieRes = movieDef.await()
+                val showRes = showDef.await()
+                val personRes = personDef.await()
+
+                val mPage = movieRes.getOrNull()
+                val sPage = showRes.getOrNull()
+                val pPage = personRes.getOrNull()
+
+                val firstError = listOf(movieRes, showRes, personRes).mapNotNull { it.exceptionOrNull() }.firstOrNull()
+
+                _state.update { cur ->
+                    cur.copy(
+                        movies = mPage?.let { p ->
+                            SearchRowState(
+                                items = p.results,
+                                page = p.page,
+                                totalPages = p.totalPages,
+                                loading = false,
+                                canLoadMore = p.page < p.totalPages && p.results.isNotEmpty(),
+                            )
+                        } ?: cur.movies.copy(loading = false, error = movieRes.exceptionOrNull()?.toCatalogError()),
+                        shows = sPage?.let { p ->
+                            SearchRowState(
+                                items = p.results,
+                                page = p.page,
+                                totalPages = p.totalPages,
+                                loading = false,
+                                canLoadMore = p.page < p.totalPages && p.results.isNotEmpty(),
+                            )
+                        } ?: cur.shows.copy(loading = false, error = showRes.exceptionOrNull()?.toCatalogError()),
+                        people = pPage?.let { p ->
+                            SearchRowState(
+                                items = p.results,
+                                page = p.page,
+                                totalPages = p.totalPages,
+                                loading = false,
+                                canLoadMore = p.page < p.totalPages && p.results.isNotEmpty(),
+                            )
+                        } ?: cur.people.copy(loading = false, error = personRes.exceptionOrNull()?.toCatalogError()),
+                        loading = false,
+                        error = if (mPage == null && sPage == null && pPage == null) firstError?.toCatalogError() else null,
+                    )
+                }
+            }
         }
     }
 
-    private suspend fun fetch(query: String, filters: SearchFilters, page: Int, append: Boolean) {
-        _state.update { it.copy(loading = true, error = null) }
-        try {
-            val result = catalog.search(query, filters, settings, page)
-            _state.update {
-                it.copy(
-                    results = if (append) (it.results + result.results).distinct() else result.results,
-                    page = result.page,
-                    totalPages = result.totalPages,
-                    loading = false,
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            _state.update { it.copy(loading = false, error = e.toCatalogError()) }
-        }
+    private fun resultKey(r: SearchResult) = when (r) {
+        is SearchResult.Title -> r.item.mediaKey
+        is SearchResult.Person -> "person:${r.person.id}"
     }
 }

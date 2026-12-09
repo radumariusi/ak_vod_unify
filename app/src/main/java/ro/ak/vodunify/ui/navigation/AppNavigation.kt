@@ -517,5 +517,5 @@ private val MAIN_TAB_ROUTES = setOf(
 
 private val TopBarScrim = Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent))
 
-private const val MIN_SPLASH_MS = 5_000L
-private const val MAX_SPLASH_MS = 7_000L
+internal const val MIN_SPLASH_MS = 1_500L
+internal const val MAX_SPLASH_MS = 15_000L

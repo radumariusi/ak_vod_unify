@@ -3,7 +3,11 @@ package ro.ak.vodunify.ui.details
 import ro.ak.vodunify.ui.components.PosterRatings
 import ro.ak.vodunify.ui.components.PillRow
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -59,6 +63,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -833,15 +838,20 @@ private fun EpisodeRow(episode: Episode, watched: Boolean, isNext: Boolean, modi
 
 // ---------- Studiouri / rețele ----------
 
-private val StudioLogoBg = Color(0xFFE6E8EC)
+private val StudioLogoBg = Color(0xFFC2C8D2)
+private val StudioLogoFocusedBg = Color(0xFFF6F8FC)
+private val StudioLogoFocusInset = Color(0xFF0E1117)
+private val StudioFallbackFocusedBg = Color(0xFF1E2330)
+private val StudioCaptionBg = Color(0xDD0E1117)
 
 @Composable
 private fun StudioRow(studios: List<StudioRef>) {
     if (studios.isEmpty()) return
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
-    val cardW = if (spec.isTv) spec.posterHeight else 126.dp
-    val cardH = if (spec.isTv) spec.posterWidth else 84.dp
+    // Format compact 16:9 aliniat cu raportul cardurilor landscape din aplicație.
+    val cardW = if (spec.isTv) 144.dp else 128.dp
+    val cardH = if (spec.isTv) 81.dp else 72.dp
     val rowKey = "studios"
     val state = rememberRestoringRowState(rowKey, studios) { "${it.kind}:${it.id}" }
     val returning = returningFocus()
@@ -896,10 +906,38 @@ private fun StudioCard(
     onClick: () -> Unit,
 ) {
     var loadFailed by remember(studio.logoUrl) { mutableStateOf(false) }
+    var isFocused by remember { mutableStateOf(false) }
     val showLogo = studio.logoUrl != null && !loadFailed
+    val cardShape = RoundedCornerShape(10.dp)
+    val targetBg = when {
+        showLogo && isFocused -> StudioLogoFocusedBg
+        showLogo -> StudioLogoBg
+        isFocused -> StudioFallbackFocusedBg
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val animatedBg by animateColorAsState(
+        targetValue = targetBg,
+        animationSpec = tween(durationMillis = 150),
+        label = "studioCardBg",
+    )
+    val logoScale by animateFloatAsState(
+        targetValue = if (isFocused) 1.12f else 1f,
+        animationSpec = tween(durationMillis = 150),
+        label = "studioLogoScale",
+    )
+    val logoAlpha by animateFloatAsState(
+        targetValue = if (isFocused) 1f else 0.76f,
+        animationSpec = tween(durationMillis = 150),
+        label = "studioLogoAlpha",
+    )
     FocusCard(
         onClick = onClick,
-        modifier = modifier.size(cardW, cardH),
+        modifier = modifier
+            .size(cardW, cardH)
+            .onFocusChanged { state ->
+                isFocused = state.isFocused || state.hasFocus
+            },
+        shape = cardShape,
         restoreKey = "$rowKey|${studio.kind}:${studio.id}",
         focusScale = if (isTv) 1f else CARD_FOCUS_SCALE,
         showFocusBorder = showFocusBorder,
@@ -908,7 +946,15 @@ private fun StudioCard(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(if (showLogo) StudioLogoBg else MaterialTheme.colorScheme.surfaceVariant)
+                .clip(cardShape)
+                .background(animatedBg)
+                .then(
+                    if (isFocused && showLogo) {
+                        Modifier.border(2.5.dp, StudioLogoFocusInset, cardShape)
+                    } else {
+                        Modifier
+                    },
+                )
                 .clearAndSetSemantics { contentDescription = studio.name },
             contentAlignment = Alignment.Center,
         ) {
@@ -916,22 +962,53 @@ private fun StudioCard(
                 NetworkImage(
                     url = studio.logoUrl,
                     contentDescription = null,
-                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = 10.dp,
+                            end = 10.dp,
+                            top = 8.dp,
+                            bottom = if (isFocused) 20.dp else 8.dp,
+                        )
+                        .graphicsLayer {
+                            scaleX = logoScale
+                            scaleY = logoScale
+                            alpha = logoAlpha
+                        },
                     contentScale = ContentScale.Fit,
                     placeholderColor = Color.Transparent,
-                    targetSize = (cardW - 24.dp) to (cardH - 24.dp),
+                    targetSize = (cardW - 20.dp) to (cardH - 16.dp),
                     onError = { loadFailed = true },
                 )
+                if (isFocused) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(StudioCaptionBg)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = studio.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             } else {
-                StudioFallbackContent(studio.name, isTv = isTv)
+                StudioFallbackContent(studio.name, isTv = isTv, isFocused = isFocused)
             }
         }
     }
 }
 
 @Composable
-private fun StudioFallbackContent(name: String, isTv: Boolean) {
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+private fun StudioFallbackContent(name: String, isTv: Boolean, isFocused: Boolean = false) {
+    val muted = if (isFocused) Color.White.copy(alpha = 0.9f) else MaterialTheme.colorScheme.onSurfaceVariant
     val monogram = remember(name) { studioMonogram(name) }
     val showMonogram = monogram.isNotEmpty() && !monogram.equals(name.trim(), ignoreCase = true)
     Column(
@@ -944,7 +1021,7 @@ private fun StudioFallbackContent(name: String, isTv: Boolean) {
         if (showMonogram) {
             Box(
                 Modifier
-                    .background(muted.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+                    .background(if (isFocused) Color.White.copy(alpha = 0.18f) else muted.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
                     .padding(horizontal = 8.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -952,7 +1029,7 @@ private fun StudioFallbackContent(name: String, isTv: Boolean) {
                     text = monogram,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = muted,
+                    color = if (isFocused) Color.White else muted,
                     maxLines = 1,
                 )
             }
@@ -960,7 +1037,7 @@ private fun StudioFallbackContent(name: String, isTv: Boolean) {
         Text(
             text = name,
             style = MaterialTheme.typography.bodySmall,
-            color = muted,
+            color = if (isFocused) Color.White else muted,
             textAlign = TextAlign.Center,
             maxLines = if (isTv) 3 else 2,
             overflow = TextOverflow.Ellipsis,

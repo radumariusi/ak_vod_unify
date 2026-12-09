@@ -131,14 +131,17 @@ fun NetworkImage(
     modifier: Modifier = Modifier,
     fallbackText: String? = null,
     contentScale: ContentScale = ContentScale.Crop,
-    placeholderColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+    placeholderColor: Color = Color.Transparent,
     targetSize: Pair<Dp, Dp>? = null,
     allowRgb565: Boolean = true,
+    underlayUrl: String? = null,
     onError: (() -> Unit)? = null,
 ) {
     var failed by remember(url) { mutableStateOf(false) }
-    Box(modifier.background(placeholderColor), contentAlignment = Alignment.Center) {
-        if (url == null || failed) {
+    val isFailed = url == null || failed
+    val bg = if (isFailed && fallbackText != null) MaterialTheme.colorScheme.surfaceVariant else placeholderColor
+    Box(modifier.background(bg), contentAlignment = Alignment.Center) {
+        if (isFailed) {
             if (fallbackText != null) {
                 Text(
                     fallbackText,
@@ -151,12 +154,12 @@ fun NetworkImage(
                 )
             }
         } else {
-            val model: Any = if (targetSize != null) {
-                val context = LocalContext.current
-                val density = LocalDensity.current
-                val wPx = with(density) { targetSize.first.roundToPx() }.coerceAtLeast(1)
-                val hPx = with(density) { targetSize.second.roundToPx() }.coerceAtLeast(1)
-                remember(url, wPx, hPx, contentScale, allowRgb565, context) {
+            val context = LocalContext.current
+            val density = LocalDensity.current
+            val model: Any = remember(url, targetSize, contentScale, allowRgb565, context, density) {
+                if (targetSize != null) {
+                    val wPx = with(density) { targetSize.first.roundToPx() }.coerceAtLeast(1)
+                    val hPx = with(density) { targetSize.second.roundToPx() }.coerceAtLeast(1)
                     ImageRequest.Builder(context)
                         .data(url)
                         .size(wPx, hPx)
@@ -164,14 +167,33 @@ fun NetworkImage(
                         .scale(if (contentScale == ContentScale.Fit) Scale.FIT else Scale.FILL)
                         .apply { if (!allowRgb565) allowRgb565(false) }
                         .build()
+                } else {
+                    url
                 }
-            } else {
-                url
             }
+
+            var currentSuccess by remember(url) { mutableStateOf(false) }
+            var lastSuccessModel by remember { mutableStateOf<Any?>(underlayUrl) }
+            val activeUnderlay = if (!currentSuccess) (lastSuccessModel ?: underlayUrl) else null
+
+            // Menține imaginea anterioară (sau underlay) dedesubt până când noua imagine este descărcată și decodată.
+            if (activeUnderlay != null) {
+                AsyncImage(
+                    model = activeUnderlay,
+                    contentDescription = null,
+                    contentScale = contentScale,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
             AsyncImage(
                 model = model,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
+                onSuccess = {
+                    currentSuccess = true
+                    lastSuccessModel = model
+                },
                 onError = {
                     failed = true
                     onError?.invoke()
@@ -289,6 +311,8 @@ fun PosterCard(
     showTitleLogoOnFocus: Boolean = false,
     showFocusBorder: Boolean = true,
     focusRequester: FocusRequester = remember { FocusRequester() },
+    isTargetSlot: Boolean = false,
+    rowHasFocus: Boolean? = null,
 ) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
@@ -296,17 +320,19 @@ fun PosterCard(
     val longPress = LocalPosterLongPress.current
     val canExpand = spec.isTv && !fillCell
     var isFocused by remember { mutableStateOf(false) }
-    val expanded = canExpand && isFocused
+    val isLandscape = canExpand && (isFocused || isTargetSlot)
+    val effectiveRowHasFocus = rowHasFocus ?: isFocused
+    val activeFocus = isFocused && (!spec.isTv || effectiveRowHasFocus)
     val cardWidth by animateDpAsState(
-        targetValue = if (expanded) spec.cardWidth else spec.posterWidth,
+        targetValue = if (isLandscape) spec.cardWidth else spec.posterWidth,
         animationSpec = tween(150),
         label = "posterWidth",
     )
     val backdropImage = remember(item.backdropUrl, item.posterUrl) {
         item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl
     }
-    val imageUrl = if (expanded) backdropImage else item.posterUrl
-    val resolvedTargetSize = targetSize ?: if (expanded) {
+    val imageUrl = if (isLandscape) backdropImage else item.posterUrl
+    val resolvedTargetSize: Pair<Dp, Dp> = targetSize ?: if (isLandscape) {
         spec.cardWidth to spec.cardHeight
     } else {
         spec.posterWidth to spec.posterHeight
@@ -335,13 +361,14 @@ fun PosterCard(
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
                 targetSize = resolvedTargetSize,
+                underlayUrl = if (isLandscape) item.posterUrl else null,
             )
-            if (expanded && showTitleLogoOnFocus) {
+            if (activeFocus && showTitleLogoOnFocus) {
                 Box(Modifier.fillMaxSize().background(PosterFocusScrim))
             }
             PosterRatings(item.kind, item.id, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.id, Modifier.align(Alignment.TopEnd).padding(4.dp), episodeCount = item.episodeCount)
-            if (expanded && showTitleLogoOnFocus) {
+            if (activeFocus && showTitleLogoOnFocus) {
                 val logoLookup = LocalTitleLogo.current
                 val cachedLogo = remember(logoLookup, item.kind, item.id) {
                     logoLookup?.peek(item.kind, item.id)
@@ -371,11 +398,11 @@ fun PosterCard(
                 item.kind,
                 item.id,
                 Modifier
-                    .align(if (expanded && showTitleLogoOnFocus) Alignment.BottomEnd else Alignment.BottomStart)
+                    .align(if (activeFocus && showTitleLogoOnFocus) Alignment.BottomEnd else Alignment.BottomStart)
                     .padding(
                         start = 4.dp,
-                        end = if (expanded && showTitleLogoOnFocus) 8.dp else 4.dp,
-                        bottom = if (expanded && showTitleLogoOnFocus) 8.dp else 4.dp,
+                        end = if (activeFocus && showTitleLogoOnFocus) 8.dp else 4.dp,
+                        bottom = if (activeFocus && showTitleLogoOnFocus) 8.dp else 4.dp,
                     ),
             )
         }
@@ -451,6 +478,8 @@ fun TitleRow(
                     showFocusBorder = false,
                     focusRequester = row.requester(index),
                     modifier = row.itemModifier(index),
+                    isTargetSlot = row.isSlotActive(index),
+                    rowHasFocus = row.rowHasFocus,
                 )
             }
             if (loadingMore) {

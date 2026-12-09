@@ -129,4 +129,65 @@ class CatalogSearchTest {
         assertTrue(requests.any { it.contains("/search/tv") && it.contains("first_air_date_year=2024") })
         assertFalse(requests.any { it.contains("/search/person") })
     }
+
+    @Test
+    fun `searchMovies paginates independently with genre year and minRating filters`() = runTest {
+        val requests = Collections.synchronizedList(mutableListOf<String>())
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                requests += "${url.encodedPath}?${url.encodedQuery}"
+                val body = """
+                    {"page":2,"total_pages":5,"results":[
+                      {"id":101,"title":"Inception","release_date":"2010-07-16","vote_average":8.8,"genre_ids":[28,878]}
+                    ]}
+                """.trimIndent()
+                return MockResponse().setBody(body)
+            }
+        }
+
+        val page = newRepo().searchMovies("inc", genreId = 28, year = 2010, minRating = 8, settings = CatalogSettings(), page = 2)
+        assertTrue(requests.any { it.contains("/search/movie") && it.contains("page=2") })
+        assertEquals(2, page.page)
+        assertEquals(5, page.totalPages)
+        assertEquals(1, page.results.size)
+        val title = page.results.first() as SearchResult.Title
+        assertEquals("Inception", title.item.title)
+    }
+
+    @Test
+    fun `searchShows and searchPeople paginate independently on their dedicated endpoints`() = runTest {
+        val paths = Collections.synchronizedList(mutableListOf<String>())
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath ?: return MockResponse().setResponseCode(404)
+                paths += path
+                val body = when {
+                    path.endsWith("/search/tv") -> """
+                        {"page":3,"total_pages":7,"results":[
+                          {"id":201,"name":"Breaking Bad","first_air_date":"2008-01-20","vote_average":9.5}
+                        ]}
+                    """.trimIndent()
+                    path.endsWith("/search/person") -> """
+                        {"page":4,"total_pages":6,"results":[
+                          {"id":301,"name":"Bryan Cranston","known_for_department":"Acting"}
+                        ]}
+                    """.trimIndent()
+                    else -> """{"page":1,"total_pages":1,"results":[]}"""
+                }
+                return MockResponse().setBody(body)
+            }
+        }
+
+        val repo = newRepo()
+        val showPage = repo.searchShows("breaking", settings = CatalogSettings(), page = 3)
+        assertEquals(3, showPage.page)
+        assertEquals(7, showPage.totalPages)
+        assertEquals(1, showPage.results.size)
+
+        val peoplePage = repo.searchPeople("cranston", settings = CatalogSettings(), page = 4)
+        assertEquals(4, peoplePage.page)
+        assertEquals(6, peoplePage.totalPages)
+        assertEquals(1, peoplePage.results.size)
+    }
 }

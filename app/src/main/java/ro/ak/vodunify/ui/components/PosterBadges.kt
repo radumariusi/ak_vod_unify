@@ -136,12 +136,30 @@ internal fun hasOpaqueCorners(
     alphaBottomRight: Int,
 ): Boolean = alphaTopLeft >= 200 && alphaTopRight >= 200 && alphaBottomLeft >= 200 && alphaBottomRight >= 200
 
-private fun bakeBadgeBitmap(
+enum class BadgeShapeKind {
+    STANDARD,
+    DIAMOND,
+    CIRCLE,
+}
+
+internal fun badgeShapeForPackage(packageName: String?, appLabel: String? = null): BadgeShapeKind {
+    val combined = "${packageName.orEmpty()} ${appLabel.orEmpty()}".lowercase()
+    return when {
+        "stremio" in combined -> BadgeShapeKind.DIAMOND
+        "wuplay" in combined -> BadgeShapeKind.CIRCLE
+        else -> BadgeShapeKind.STANDARD
+    }
+}
+
+internal fun bakeBadgeBitmap(
     source: Bitmap,
     outSizePx: Int = BADGE_BITMAP_PX,
     cornerRadiusPx: Float = BADGE_CORNER_PX,
     cropInsetFraction: Float = 0f,
     rimColorArgb: Int = BADGE_RIM_ARGB,
+    packageName: String? = null,
+    appLabel: String? = null,
+    nativeShape: BadgeShapeKind = badgeShapeForPackage(packageName, appLabel),
 ): Bitmap {
     val out = Bitmap.createBitmap(outSizePx, outSizePx, Bitmap.Config.ARGB_8888)
     val canvas = AndroidCanvas(out)
@@ -165,36 +183,101 @@ private fun bakeBadgeBitmap(
         android.graphics.Color.alpha(source.getPixel(rx, byPx)),
     )
     val sizeF = outSizePx.toFloat()
-    if (opaqueSquare) {
-        val scale = maxOf(sizeF / crop.width, sizeF / crop.height)
-        val tx = (outSizePx - crop.width * scale) * 0.5f - crop.left * scale
-        val ty = (outSizePx - crop.height * scale) * 0.5f - crop.top * scale
-        val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-        val matrix = Matrix().apply {
-            setScale(scale, scale)
-            postTranslate(tx, ty)
+    when (nativeShape) {
+        BadgeShapeKind.DIAMOND -> {
+            // Decupaj nativ Stremio (romb), fără chenar pătrat sau margine
+            val scale = if (opaqueSquare) {
+                maxOf(sizeF / crop.width, sizeF / crop.height)
+            } else {
+                minOf(sizeF / source.width.coerceAtLeast(1), sizeF / source.height.coerceAtLeast(1))
+            }
+            val tx = if (opaqueSquare) {
+                (outSizePx - crop.width * scale) * 0.5f - crop.left * scale
+            } else {
+                (sizeF - source.width * scale) * 0.5f
+            }
+            val ty = if (opaqueSquare) {
+                (outSizePx - crop.height * scale) * 0.5f - crop.top * scale
+            } else {
+                (sizeF - source.height * scale) * 0.5f
+            }
+            val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            shader.setLocalMatrix(Matrix().apply {
+                setScale(scale, scale)
+                postTranslate(tx, ty)
+            })
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                this.shader = shader
+            }
+            val diamondPath = android.graphics.Path().apply {
+                moveTo(sizeF * 0.5f, 0f)
+                lineTo(sizeF, sizeF * 0.5f)
+                lineTo(sizeF * 0.5f, sizeF)
+                lineTo(0f, sizeF * 0.5f)
+                close()
+            }
+            canvas.drawPath(diamondPath, fillPaint)
         }
-        shader.setLocalMatrix(matrix)
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            this.shader = shader
+        BadgeShapeKind.CIRCLE -> {
+            // Decupaj nativ Wuplay (cerc), fără chenar pătrat sau margine
+            val scale = if (opaqueSquare) {
+                maxOf(sizeF / crop.width, sizeF / crop.height)
+            } else {
+                minOf(sizeF / source.width.coerceAtLeast(1), sizeF / source.height.coerceAtLeast(1))
+            }
+            val tx = if (opaqueSquare) {
+                (outSizePx - crop.width * scale) * 0.5f - crop.left * scale
+            } else {
+                (sizeF - source.width * scale) * 0.5f
+            }
+            val ty = if (opaqueSquare) {
+                (outSizePx - crop.height * scale) * 0.5f - crop.top * scale
+            } else {
+                (sizeF - source.height * scale) * 0.5f
+            }
+            val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            shader.setLocalMatrix(Matrix().apply {
+                setScale(scale, scale)
+                postTranslate(tx, ty)
+            })
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                this.shader = shader
+            }
+            canvas.drawCircle(sizeF * 0.5f, sizeF * 0.5f, sizeF * 0.5f, fillPaint)
         }
-        canvas.drawRoundRect(RectF(0f, 0f, sizeF, sizeF), cornerRadiusPx, cornerRadiusPx, fillPaint)
-        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
-            color = rimColorArgb
+        BadgeShapeKind.STANDARD -> {
+            if (opaqueSquare) {
+                val scale = maxOf(sizeF / crop.width, sizeF / crop.height)
+                val tx = (outSizePx - crop.width * scale) * 0.5f - crop.left * scale
+                val ty = (outSizePx - crop.height * scale) * 0.5f - crop.top * scale
+                val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                val matrix = Matrix().apply {
+                    setScale(scale, scale)
+                    postTranslate(tx, ty)
+                }
+                shader.setLocalMatrix(matrix)
+                val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    this.shader = shader
+                }
+                canvas.drawRoundRect(RectF(0f, 0f, sizeF, sizeF), cornerRadiusPx, cornerRadiusPx, fillPaint)
+                val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 2f
+                    color = rimColorArgb
+                }
+                val rimRadius = (cornerRadiusPx - 1f).coerceAtLeast(0f)
+                canvas.drawRoundRect(RectF(1f, 1f, sizeF - 1f, sizeF - 1f), rimRadius, rimRadius, rimPaint)
+            } else {
+                // Siglele cu formă proprie (romb, cerc etc.) se desenează direct, fără chenar pătrat sau margine.
+                val scale = minOf(sizeF / source.width.coerceAtLeast(1), sizeF / source.height.coerceAtLeast(1))
+                val dstW = source.width * scale
+                val dstH = source.height * scale
+                val left = (sizeF - dstW) * 0.5f
+                val top = (sizeF - dstH) * 0.5f
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(source, null, RectF(left, top, left + dstW, top + dstH), paint)
+            }
         }
-        val rimRadius = (cornerRadiusPx - 1f).coerceAtLeast(0f)
-        canvas.drawRoundRect(RectF(1f, 1f, sizeF - 1f, sizeF - 1f), rimRadius, rimRadius, rimPaint)
-    } else {
-        // Siglele cu formă proprie (romb, cerc etc.) se desenează direct, fără chenar pătrat sau margine.
-        val scale = minOf(sizeF / source.width.coerceAtLeast(1), sizeF / source.height.coerceAtLeast(1))
-        val dstW = source.width * scale
-        val dstH = source.height * scale
-        val left = (sizeF - dstW) * 0.5f
-        val top = (sizeF - dstH) * 0.5f
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        canvas.drawBitmap(source, null, RectF(left, top, left + dstW, top + dstH), paint)
     }
     return out
 }
@@ -319,6 +402,7 @@ private object AppIcons {
                     defaultDrawable
                 }
             }
+            val label = app?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }
             val bitmap = drawable?.let { d ->
                 runCatching {
                     val isAdaptive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && d is AdaptiveIconDrawable
@@ -327,12 +411,13 @@ private object AppIcons {
                     val baked = bakeBadgeBitmap(
                         source = raw,
                         cropInsetFraction = if (isAdaptive) ADAPTIVE_INSET_FRACTION else 0f,
+                        packageName = packageName,
+                        appLabel = label,
                     )
                     if (baked !== raw) raw.recycle()
                     baked.asImageBitmap()
                 }.getOrNull()
             }
-            val label = app?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() }
             InstalledIcon(bitmap, label).also { cache.put(packageName, it) }
         }
     }

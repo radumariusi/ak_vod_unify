@@ -358,6 +358,8 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
                     showFocusBorder = false,
                     focusRequester = row.requester(index),
                     modifier = row.itemModifier(index),
+                    isTargetSlot = row.isSlotActive(index),
+                    rowHasFocus = row.rowHasFocus,
                 )
             }
         }
@@ -371,22 +373,24 @@ private fun PersonalPoster(
     modifier: Modifier = Modifier,
     showFocusBorder: Boolean = true,
     focusRequester: FocusRequester = remember { FocusRequester() },
+    isTargetSlot: Boolean = false,
+    rowHasFocus: Boolean? = null,
 ) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
     val backdrop = LocalBackdrop.current
     var isFocused by remember { mutableStateOf(false) }
-    val expanded = spec.isTv && isFocused
+    val isLandscape = spec.isTv && (isFocused || isTargetSlot)
     val cardWidth by animateDpAsState(
-        targetValue = if (expanded) spec.cardWidth else spec.posterWidth,
+        targetValue = if (isLandscape) spec.cardWidth else spec.posterWidth,
         animationSpec = tween(150),
         label = "personalPosterWidth",
     )
     val backdropImage = remember(item.backdropUrl, item.posterUrl) {
         item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl
     }
-    val imageUrl = if (expanded) backdropImage else item.posterUrl
-    val targetSize = if (expanded) {
+    val imageUrl = if (isLandscape) backdropImage else item.posterUrl
+    val targetSize = if (isLandscape) {
         spec.cardWidth to spec.cardHeight
     } else {
         spec.posterWidth to spec.posterHeight
@@ -415,6 +419,7 @@ private fun PersonalPoster(
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
                 targetSize = targetSize,
+                underlayUrl = if (isLandscape) item.posterUrl else null,
             )
             PosterRatings(item.kind, item.tmdbId, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.tmdbId, Modifier.align(Alignment.TopEnd).padding(4.dp))

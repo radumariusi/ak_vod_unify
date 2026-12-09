@@ -205,4 +205,30 @@ class FixedFocusRowTest {
             0.001f,
         )
     }
+
+    @Test
+    fun fixedFocusRowScopeIsSlotActivePresizesTargetSlotEvenWhenRowIsInactive() {
+        var currentFocused = 2
+        var rowActive = false
+        val scope = FixedFocusRowScope(
+            requesterLookup = { androidx.compose.ui.focus.FocusRequester() },
+            onItemFocused = { currentFocused = it },
+            getFocusedIndex = { currentFocused },
+            getRowHasFocus = { rowActive },
+        )
+
+        // R3: Chiar și când rândul nu are focus (rowActive = false), slotul țintă (index == focusedIndex)
+        // este marcat activ pentru pre-lărgire landscape (298dp) pe durata deplasării verticale LazyColumn.
+        assertFalse(scope.rowHasFocus)
+        assertEquals(2, scope.focusedIndex)
+        assertTrue("Slotul 2 trebuie să fie activ pentru pre-mărire", scope.isSlotActive(2))
+        assertFalse("Slotul 0 nu trebuie să fie activ", scope.isSlotActive(0))
+        assertFalse("Slotul 1 nu trebuie să fie activ", scope.isSlotActive(1))
+        assertFalse("Slotul 3 nu trebuie să fie activ", scope.isSlotActive(3))
+
+        // Când rândul primește focus efectiv
+        rowActive = true
+        assertTrue(scope.rowHasFocus)
+        assertTrue(scope.isSlotActive(2))
+    }
 }

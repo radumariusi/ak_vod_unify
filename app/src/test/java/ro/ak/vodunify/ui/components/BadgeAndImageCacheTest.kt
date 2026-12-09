@@ -57,8 +57,8 @@ class BadgeAndImageCacheTest {
     }
 
     @Test
-    fun serviceLogosUseW92AcrossCatalogAndCalendar() {
-        assertEquals("https://image.tmdb.org/t/p/w92/netflix.png", TmdbImages.logo("/netflix.png"))
+    fun serviceLogosResolutionAcrossCatalogAndCalendar() {
+        assertEquals("https://image.tmdb.org/t/p/w500/netflix.png", TmdbImages.logo("/netflix.png"))
         assertEquals("https://image.tmdb.org/t/p/w92/netflix.png", CalendarImages.logo("/netflix.png"))
     }
 
@@ -95,5 +95,22 @@ class BadgeAndImageCacheTest {
             listOf("com.unknown.player"),
             iconPackageCandidates("com.unknown.player"),
         )
+    }
+
+    @Test
+    fun stremioAndWuplayNativeBadgeShapesMatchSpecR6() {
+        // R6: Stremio = diamond (romb), Wuplay = circle (cerc), restul = standard
+        assertEquals(BadgeShapeKind.DIAMOND, badgeShapeForPackage("com.stremio.one"))
+        assertEquals(BadgeShapeKind.DIAMOND, badgeShapeForPackage("com.stremio.tv"))
+        assertEquals(BadgeShapeKind.DIAMOND, badgeShapeForPackage("stremio"))
+
+        assertEquals(BadgeShapeKind.CIRCLE, badgeShapeForPackage("com.wuplay"))
+        assertEquals(BadgeShapeKind.CIRCLE, badgeShapeForPackage("app.wuplay"))
+        assertEquals(BadgeShapeKind.CIRCLE, badgeShapeForPackage("wuplay"))
+
+        assertEquals(BadgeShapeKind.STANDARD, badgeShapeForPackage("com.netflix.ninja"))
+        assertEquals(BadgeShapeKind.STANDARD, badgeShapeForPackage("com.amazon.amazonvideo.livingroom"))
+        assertEquals(BadgeShapeKind.STANDARD, badgeShapeForPackage("com.disney.disneyplus"))
+        assertEquals(BadgeShapeKind.STANDARD, badgeShapeForPackage(null))
     }
 }

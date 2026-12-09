@@ -10,7 +10,8 @@ object TmdbImages {
     fun still(path: String?) = url("w300", path)
     fun profile(path: String?) = url("w185", path)
     fun profileLarge(path: String?) = url("h632", path)
-    fun logo(path: String?) = url("w92", path)
+    /** Rezoluție HD w500 pentru claritate optimă pe Android TV și ecrane de înaltă densitate. */
+    fun logo(path: String?) = url("w500", path)
 
     /** Pe TV avatarul e mic (~184px): păstrăm w185; pe telefon folosim h632. */
     fun profileFor(url: String?, isTv: Boolean): String? =
