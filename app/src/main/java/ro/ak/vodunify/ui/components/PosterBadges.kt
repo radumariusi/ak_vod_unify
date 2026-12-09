@@ -129,6 +129,13 @@ internal fun adaptiveCropBounds(width: Int, height: Int, insetFraction: Float): 
     return BadgeCropRect(dx, dy, (width - dx).coerceAtLeast(dx + 1), (height - dy).coerceAtLeast(dy + 1))
 }
 
+internal fun hasOpaqueCorners(
+    alphaTopLeft: Int,
+    alphaTopRight: Int,
+    alphaBottomLeft: Int,
+    alphaBottomRight: Int,
+): Boolean = alphaTopLeft >= 200 && alphaTopRight >= 200 && alphaBottomLeft >= 200 && alphaBottomRight >= 200
+
 private fun bakeBadgeBitmap(
     source: Bitmap,
     outSizePx: Int = BADGE_BITMAP_PX,
@@ -143,27 +150,52 @@ private fun bakeBadgeBitmap(
     } else {
         BadgeCropRect(0, 0, source.width.coerceAtLeast(1), source.height.coerceAtLeast(1))
     }
-    val scale = maxOf(outSizePx.toFloat() / crop.width, outSizePx.toFloat() / crop.height)
-    val tx = (outSizePx - crop.width * scale) * 0.5f - crop.left * scale
-    val ty = (outSizePx - crop.height * scale) * 0.5f - crop.top * scale
-    val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-    val matrix = Matrix().apply {
-        setScale(scale, scale)
-        postTranslate(tx, ty)
-    }
-    shader.setLocalMatrix(matrix)
-    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-        this.shader = shader
-    }
+    val insetX = (crop.width * 0.08f).toInt().coerceAtMost((crop.width - 1).coerceAtLeast(0) / 2)
+    val insetY = (crop.height * 0.08f).toInt().coerceAtMost((crop.height - 1).coerceAtLeast(0) / 2)
+    val maxX = (source.width - 1).coerceAtLeast(0)
+    val maxY = (source.height - 1).coerceAtLeast(0)
+    val lx = (crop.left + insetX).coerceIn(0, maxX)
+    val rx = (crop.right - 1 - insetX).coerceIn(0, maxX)
+    val tyPx = (crop.top + insetY).coerceIn(0, maxY)
+    val byPx = (crop.bottom - 1 - insetY).coerceIn(0, maxY)
+    val opaqueSquare = hasOpaqueCorners(
+        android.graphics.Color.alpha(source.getPixel(lx, tyPx)),
+        android.graphics.Color.alpha(source.getPixel(rx, tyPx)),
+        android.graphics.Color.alpha(source.getPixel(lx, byPx)),
+        android.graphics.Color.alpha(source.getPixel(rx, byPx)),
+    )
     val sizeF = outSizePx.toFloat()
-    canvas.drawRoundRect(RectF(0f, 0f, sizeF, sizeF), cornerRadiusPx, cornerRadiusPx, fillPaint)
-    val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 2f
-        color = rimColorArgb
+    if (opaqueSquare) {
+        val scale = maxOf(sizeF / crop.width, sizeF / crop.height)
+        val tx = (outSizePx - crop.width * scale) * 0.5f - crop.left * scale
+        val ty = (outSizePx - crop.height * scale) * 0.5f - crop.top * scale
+        val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val matrix = Matrix().apply {
+            setScale(scale, scale)
+            postTranslate(tx, ty)
+        }
+        shader.setLocalMatrix(matrix)
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            this.shader = shader
+        }
+        canvas.drawRoundRect(RectF(0f, 0f, sizeF, sizeF), cornerRadiusPx, cornerRadiusPx, fillPaint)
+        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            color = rimColorArgb
+        }
+        val rimRadius = (cornerRadiusPx - 1f).coerceAtLeast(0f)
+        canvas.drawRoundRect(RectF(1f, 1f, sizeF - 1f, sizeF - 1f), rimRadius, rimRadius, rimPaint)
+    } else {
+        // Siglele cu formă proprie (romb, cerc etc.) se desenează direct, fără chenar pătrat sau margine.
+        val scale = minOf(sizeF / source.width.coerceAtLeast(1), sizeF / source.height.coerceAtLeast(1))
+        val dstW = source.width * scale
+        val dstH = source.height * scale
+        val left = (sizeF - dstW) * 0.5f
+        val top = (sizeF - dstH) * 0.5f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(source, null, RectF(left, top, left + dstW, top + dstH), paint)
     }
-    val rimRadius = (cornerRadiusPx - 1f).coerceAtLeast(0f)
-    canvas.drawRoundRect(RectF(1f, 1f, sizeF - 1f, sizeF - 1f), rimRadius, rimRadius, rimPaint)
     return out
 }
 
@@ -558,6 +590,10 @@ sealed interface BadgeSpec {
 
 @Composable
 fun TitleBadge(spec: BadgeSpec?, kind: TitleKind, id: Long?, modifier: Modifier = Modifier, label: String? = null) {
+    if (spec is BadgeSpec.PlaybackSource && spec.packageName.isNullOrBlank()) {
+        PlatformBadge(kind, id, modifier, stage = PosterStage.IN_PROGRESS, label = label)
+        return
+    }
     when (spec) {
         null -> PlatformBadge(kind, id, modifier, label = label)
         BadgeSpec.InProgress -> PlatformBadge(kind, id, modifier, stage = PosterStage.IN_PROGRESS, label = label)
@@ -568,9 +604,7 @@ fun TitleBadge(spec: BadgeSpec?, kind: TitleKind, id: Long?, modifier: Modifier 
                     val pkg = spec.packageName?.takeIf { it.isNotBlank() }
                     if (pkg != null) {
                         val app = TargetApp.byPackage(pkg)?.displayName ?: pkg.substringAfterLast('.')
-                        AppIconBadge(pkg, Modifier.semantics { contentDescription = app }, fallbackLabel = app, preferInstalledIcon = true)
-                    } else {
-                        PosterLabel("▶", Modifier.semantics { contentDescription = "Aplicația de redare necunoscută" })
+                        AppIconBadge(pkg, Modifier.semantics { contentDescription = app }, fallbackLabel = app, preferInstalledIcon = false)
                     }
                 }
                 is BadgeSpec.App -> AppIconBadge(spec.packageName, fallbackLabel = spec.label)

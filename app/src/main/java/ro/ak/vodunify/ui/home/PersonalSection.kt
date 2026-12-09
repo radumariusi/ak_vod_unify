@@ -323,7 +323,8 @@ private fun PersonalPoster(item: PersonalItem, rowKey: String) {
     }
 }
 
-internal fun wideBadge(item: PersonalItem): BadgeSpec = BadgeSpec.PlaybackSource(item.appPackage)
+internal fun wideBadge(item: PersonalItem): BadgeSpec =
+    item.appPackage?.takeIf { it.isNotBlank() }?.let { BadgeSpec.PlaybackSource(it) } ?: BadgeSpec.InProgress
 
 /**
  * Sigla posterelor din „În curând” / „Noutăți”: la filme, unde apare la data de jos (cinema România sau SUA,

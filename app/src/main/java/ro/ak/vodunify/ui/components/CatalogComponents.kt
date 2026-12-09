@@ -366,18 +366,35 @@ fun TitleRow(
 
 /** Actor / membru al echipei, ca în AK VOD Hub: fotografie cât un poster (112×168 dp pe TV), numele și rolul dedesubt. */
 @Composable
-fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: Boolean = false, rowKey: String = "person") {
+fun PersonCard(
+    person: PersonSummary,
+    modifier: Modifier = Modifier,
+    fillCell: Boolean = false,
+    rowKey: String = "person",
+    compactText: Boolean = false,
+) {
     val actions = LocalCatalogActions.current
     val spec = layoutSpec()
     val w = if (spec.isTv) spec.posterWidth else 84.dp
     val h = if (spec.isTv) spec.posterHeight else 84.dp * 1.5f
-    val nameStyle = remember(spec.isTv) {
-        if (spec.isTv) LogoText.copy(fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold)
-        else TextStyle.Default
+    val nameStyle = remember(spec.isTv, compactText) {
+        when {
+            spec.isTv && compactText -> LogoText.copy(fontSize = 11.5.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold)
+            spec.isTv -> LogoText.copy(fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold)
+            else -> TextStyle.Default
+        }
     }
-    val roleStyle = remember(spec.isTv) {
-        if (spec.isTv) LogoText.copy(fontSize = 11.sp, lineHeight = 13.sp)
-        else TextStyle.Default
+    val roleStyle = remember(spec.isTv, compactText) {
+        when {
+            spec.isTv && compactText -> LogoText.copy(fontSize = 10.5.sp, lineHeight = 12.sp)
+            spec.isTv -> LogoText.copy(fontSize = 11.sp, lineHeight = 13.sp)
+            else -> TextStyle.Default
+        }
+    }
+    val spacerH = when {
+        spec.isTv && compactText -> 6.dp
+        spec.isTv -> 9.dp
+        else -> 4.dp
     }
     Column(
         modifier = if (fillCell) modifier.fillMaxWidth() else modifier.wrapContentSize().width(w),
@@ -405,7 +422,7 @@ fun PersonCard(person: PersonSummary, modifier: Modifier = Modifier, fillCell: B
                 )
             }
         }
-        Spacer(Modifier.height(if (spec.isTv) 9.dp else 4.dp))
+        Spacer(Modifier.height(spacerH))
         Text(
             person.name,
             style = if (spec.isTv) nameStyle else MaterialTheme.typography.labelLarge,

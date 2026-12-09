@@ -2,16 +2,23 @@ package ro.ak.vodunify.ui.person
 
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -20,18 +27,34 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import ro.ak.vodunify.ui.components.FixedRowsScroll
+import ro.ak.vodunify.ui.components.SectionTitle
+import ro.ak.vodunify.ui.components.tvGridColumns
+import ro.ak.vodunify.ui.discover.animateToDiscoverWindow
+import ro.ak.vodunify.ui.discover.discoverRowWindow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,6 +116,22 @@ private fun PersonContent(person: PersonDetails) {
         groups.flatMapTo(HashSet()) { g -> g.items.map { it.mediaKey } }.size
     }
     val focus = remember { FocusRequester() }
+    val returning = returningFocus()
+    if (spec.isTv) {
+        PersonTvContent(
+            person = person,
+            groups = groups,
+            visibleGroups = visibleGroups,
+            activeGroupId = activeGroupId,
+            totalDistinct = totalDistinct,
+            expanded = expanded,
+            onToggleExpanded = { expanded = !expanded },
+            onSelectGroup = { selectedCategory = it },
+            headerFocus = focus,
+            returningCardKey = returning?.cardKey,
+        )
+        return
+    }
     val grid = rememberRestoringGridState { cardKey ->
         var idx = 1 // header
         for (group in visibleGroups) {
@@ -105,7 +144,6 @@ private fun PersonContent(person: PersonDetails) {
     }
     val activeHeader = remember(person.id) { mutableStateOf(false) }
     var headerFocusTick by remember(person.id) { mutableIntStateOf(0) }
-    val returning = returningFocus()
     if (spec.isTv) {
         val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
         LaunchedEffect(person.id) {
@@ -237,6 +275,243 @@ private fun PersonContent(person: PersonDetails) {
                 }
             }
             item(key = "attribution", span = { GridItemSpan(maxLineSpan) }, contentType = "attribution") { AttributionNote(includeJustWatch = false) }
+            }
+        }
+    }
+}
+
+private class TvPersonCreditRow(
+    val key: String,
+    val groupId: String,
+    val title: String?,
+    val items: List<ro.ak.vodunify.core.catalog.CatalogItem>,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PersonTvContent(
+    person: PersonDetails,
+    groups: List<PersonCreditGroup>,
+    visibleGroups: List<PersonCreditGroup>,
+    activeGroupId: String?,
+    totalDistinct: Int,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onSelectGroup: (String?) -> Unit,
+    headerFocus: FocusRequester,
+    returningCardKey: String?,
+) {
+    val spec = layoutSpec()
+    val listState = rememberLazyListState()
+    val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val requesters = remember { HashMap<Pair<Int, Int>, FocusRequester>() }
+    val focusPos = remember { intArrayOf(-1, 0) }
+    val targetRowState = remember { arrayOfNulls<Int>(1) }
+    val scrollJobState = remember { arrayOfNulls<Job>(1) }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val contentWidth = (maxWidth - spec.screenPadding * 2).coerceAtLeast(160.dp)
+        val cols = remember(contentWidth, spec.posterWidth) { tvGridColumns(contentWidth, spec.posterWidth) }
+        val rowHeight = (maxHeight / 2).coerceAtLeast(214.dp)
+        val rows = remember(visibleGroups, cols.cols) {
+            buildList {
+                visibleGroups.forEach { group ->
+                    group.items.chunked(cols.cols).forEachIndexed { idx, chunk ->
+                        add(
+                            TvPersonCreditRow(
+                                key = "${group.id}_$idx",
+                                groupId = group.id,
+                                title = if (idx == 0 && visibleGroups.size > 1) "${group.label} (${group.items.size})" else null,
+                                items = chunk,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        val returningRow = remember(returningCardKey, rows) {
+            val key = returningCardKey ?: return@remember null
+            rows.indexOfFirst { r -> r.items.any { "person_${r.groupId}|${it.mediaKey}" == key } }.takeIf { it >= 0 }
+        }
+        LaunchedEffect(person.id, returningRow, rows.size) {
+            val r = returningRow
+            if (r != null) {
+                val win = discoverRowWindow((listState.firstVisibleItemIndex - 1).coerceAtLeast(0), r, visibleRows = 2, totalRows = rows.size)
+                val targetItem = 1 + win
+                if (listState.firstVisibleItemIndex != targetItem || listState.firstVisibleItemScrollOffset != 0) {
+                    listState.scrollToItem(targetItem)
+                }
+            } else {
+                runCatching { headerFocus.requestFocus() }
+            }
+        }
+
+        FixedRowsScroll(true) {
+            TrackScrollState({ listState.isScrollInProgress }) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(rowHeight * 2)
+                        .clipToBounds()
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            val step = when (event.key) {
+                                Key.DirectionUp -> -1
+                                Key.DirectionDown -> 1
+                                else -> return@onPreviewKeyEvent false
+                            }
+                            val baseRow = targetRowState[0] ?: focusPos[0]
+                            if (baseRow < 0) return@onPreviewKeyEvent false
+                            val nextRow = baseRow + step
+                            if (nextRow < 0) {
+                                focusPos[0] = -1
+                                targetRowState[0] = null
+                                scrollJobState[0]?.cancel()
+                                scrollJobState[0] = scope.launch {
+                                    if (animate) listState.animateScrollToItem(0) else listState.scrollToItem(0)
+                                    withFrameNanos { }
+                                    runCatching { headerFocus.requestFocus() }
+                                }
+                                return@onPreviewKeyEvent true
+                            }
+                            val rowItems = rows.getOrNull(nextRow)?.items ?: return@onPreviewKeyEvent true
+                            val nextCol = focusPos[1].coerceAtMost(rowItems.lastIndex)
+                            val targetCoord = nextRow to nextCol
+                            val curLower = (listState.firstVisibleItemIndex - 1).coerceAtLeast(0)
+                            val win = discoverRowWindow(curLower, nextRow, visibleRows = 2, totalRows = rows.size)
+                            val targetItem = 1 + win
+                            scrollJobState[0]?.cancel()
+                            if (targetItem == listState.firstVisibleItemIndex && listState.firstVisibleItemScrollOffset == 0) {
+                                targetRowState[0] = null
+                                runCatching { requesters[targetCoord]?.requestFocus() }
+                            } else {
+                                targetRowState[0] = nextRow
+                                runCatching { requesters[targetCoord]?.requestFocus() }
+                                scrollJobState[0] = scope.launch {
+                                    try {
+                                        animateToDiscoverWindow(listState, targetItem, animate)
+                                        repeat(6) {
+                                            withFrameNanos { }
+                                            runCatching { requesters[targetCoord]?.requestFocus() }
+                                            if (focusPos[0] == nextRow && focusPos[1] == nextCol) return@launch
+                                        }
+                                    } finally {
+                                        if (targetRowState[0] == nextRow) targetRowState[0] = null
+                                    }
+                                }
+                            }
+                            true
+                        },
+                ) {
+                    item(key = "header", contentType = "header") {
+                        val avatarUrl = remember(person.profileUrl) { TmdbImages.profileFor(person.profileUrl, isTv = true) }
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = spec.screenPadding, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                                NetworkImage(
+                                    avatarUrl,
+                                    person.name,
+                                    Modifier.size(spec.posterWidth, spec.posterHeight).clip(RoundedCornerShape(10.dp)),
+                                    fallbackText = initials(person.name),
+                                    targetSize = spec.posterWidth to spec.posterHeight,
+                                )
+                                Column(Modifier.widthIn(max = 820.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(person.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                    personLines(person).forEach {
+                                        Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (person.biography.isNotBlank()) {
+                                        FocusCard(
+                                            onClick = onToggleExpanded,
+                                            focusScale = 1.01f,
+                                            modifier = Modifier.focusRequester(headerFocus),
+                                        ) {
+                                            Column(Modifier.padding(10.dp)) {
+                                                Text(
+                                                    person.biography,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    if (expanded) "Mai puțin" else "Citește tot",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.secondary,
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        FocusCard(onClick = {}, focusScale = 1.01f, modifier = Modifier.focusRequester(headerFocus)) {
+                                            Text(
+                                                "Filmografie",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (groups.size > 1) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                    FilterChip(
+                                        selected = activeGroupId == null,
+                                        onClick = { onSelectGroup(null) },
+                                        label = { Text("Toate ($totalDistinct)") },
+                                    )
+                                    groups.forEach { group ->
+                                        FilterChip(
+                                            selected = activeGroupId == group.id,
+                                            onClick = { onSelectGroup(group.id) },
+                                            label = { Text("${group.label} (${group.items.size})") },
+                                        )
+                                    }
+                                }
+                            } else if (groups.size == 1) {
+                                SectionTitle("${groups[0].label} (${groups[0].items.size})", compact = true)
+                            }
+                            AttributionNote(includeJustWatch = false)
+                        }
+                    }
+                    itemsIndexed(rows, key = { _, r -> r.key }, contentType = { _, _ -> "person_grid_row" }) { rowIdx, row ->
+                        Column(Modifier.fillMaxWidth().height(rowHeight)) {
+                            if (row.title != null) SectionTitle(row.title, compact = true) else if (visibleGroups.size > 1) Spacer(Modifier.height(23.dp))
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding),
+                                horizontalArrangement = Arrangement.spacedBy(cols.horizontalGap),
+                            ) {
+                                row.items.forEachIndexed { colIdx, item ->
+                                    val coord = rowIdx to colIdx
+                                    val req = remember(coord) { FocusRequester() }
+                                    DisposableEffect(requesters, coord, req) {
+                                        requesters[coord] = req
+                                        onDispose { requesters.remove(coord, req) }
+                                    }
+                                    PosterCard(
+                                        item,
+                                        rowKey = "person_${row.groupId}",
+                                        modifier = Modifier
+                                            .focusRequester(req)
+                                            .onFocusChanged { fs ->
+                                                if (fs.hasFocus) {
+                                                    if (focusPos[0] < 0) {
+                                                        scope.launch { animateToDiscoverWindow(listState, 1, animate) }
+                                                    }
+                                                    focusPos[0] = rowIdx
+                                                    focusPos[1] = colIdx
+                                                }
+                                            },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

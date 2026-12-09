@@ -5,6 +5,20 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import ro.ak.vodunify.ui.components.tvGridColumns
+import ro.ak.vodunify.ui.discover.animateToDiscoverWindow
+import ro.ak.vodunify.ui.discover.discoverRowWindow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -103,7 +117,11 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     val actions = LocalCatalogActions.current
 
     if (state.layout == LibraryLayout.ROWS) {
-        LibraryRows(state, status, showSync, syncRunning, viewModel)
+        LibraryRows(state, status, showSync, syncRunning, driveConnected, viewModel)
+        return
+    }
+    if (spec.isTv) {
+        LibraryTvGrid(state, status, showSync, syncRunning, driveConnected, viewModel)
         return
     }
     val groupedItems = state.filter.tab == LibraryTab.ALL || state.filter.tab == LibraryTab.WATCHLIST
@@ -257,6 +275,237 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     }
 }
 
+private class TvLibraryGridRow(
+    val key: String,
+    val title: String?,
+    val items: List<LibraryItem>,
+    val emptyWatchlist: Boolean = false,
+)
+
+@Composable
+private fun LibraryTvHeader(
+    state: LibraryUiState,
+    status: SyncStatus,
+    showSync: Boolean,
+    syncRunning: Boolean,
+    driveConnected: Boolean,
+    showFilters: Boolean,
+    viewModel: LibraryViewModel,
+) {
+    val spec = layoutSpec()
+    Column(Modifier.fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 4.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (showSync && (state.connected || driveConnected)) {
+                OutlinedButton(onClick = viewModel::syncNow, enabled = !syncRunning) { Text("Sincronizează") }
+                if (syncRunning) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            }
+            if (showFilters) {
+                Dropdown(
+                    label = null,
+                    value = state.filter.tab,
+                    options = LibraryTab.visible,
+                    optionLabel = { "Arată: ${it.label}" },
+                    onSelect = viewModel::selectTab,
+                    dialogTitle = "Ce arăți",
+                )
+                if (state.sources.size > 1 || state.filter.source != null) {
+                    val options = listOf<String?>(null) + state.sources.map { it.id }
+                    val labels = state.sources.associate { it.id to it.label }
+                    Dropdown(
+                        label = null,
+                        value = state.filter.source,
+                        options = options,
+                        optionLabel = { id -> "Sursa: " + (if (id == null) "Toate" else labels[id] ?: id) + " (${state.counts[id] ?: 0})" },
+                        onSelect = viewModel::selectSource,
+                        dialogTitle = "Sursa",
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (state.total > 0) {
+                Text(
+                    if (state.total > state.items.size) "${state.items.size} din ${state.total} titluri" else "${state.total} titluri",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+        (status as? SyncStatus.Failed)?.let {
+            Text(it.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun LibraryTvGrid(
+    state: LibraryUiState,
+    status: SyncStatus,
+    showSync: Boolean,
+    syncRunning: Boolean,
+    driveConnected: Boolean,
+    viewModel: LibraryViewModel,
+) {
+    val spec = layoutSpec()
+    val actions = LocalCatalogActions.current
+    val groupedItems = state.filter.tab == LibraryTab.ALL || state.filter.tab == LibraryTab.WATCHLIST
+    val listState = rememberLazyListState()
+    val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val requesters = remember { HashMap<Pair<Int, Int>, FocusRequester>() }
+    val focusPos = remember { intArrayOf(-1, 0) }
+    val targetRowState = remember { arrayOfNulls<Int>(1) }
+    val scrollJobState = remember { arrayOfNulls<Job>(1) }
+    TabBackToStart { listState.scrollToItem(0) }
+
+    Column(Modifier.fillMaxSize()) {
+        LibraryTvHeader(state, status, showSync, syncRunning, driveConnected, showFilters = true, viewModel)
+        when {
+            state.loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            !state.connected -> Column(Modifier.weight(1f).padding(horizontal = spec.screenPadding, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Conectează Trakt sau SIMKL ca să-ți vezi aici istoricul, progresul și lista „De văzut”, din toate sursele la un loc.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(onClick = actions.openSettings) { Text("Deschide Setări") }
+            }
+            state.items.isEmpty() && !groupedItems -> Box(Modifier.weight(1f).padding(horizontal = spec.screenPadding, vertical = 12.dp)) {
+                Text(if (status is SyncStatus.Running) "Se sincronizează…" else "Nimic aici pentru filtrul ales.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            else -> BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val contentWidth = (maxWidth - spec.screenPadding * 2).coerceAtLeast(160.dp)
+                val cols = remember(contentWidth, spec.posterWidth) { tvGridColumns(contentWidth, spec.posterWidth) }
+                val rowHeight = (maxHeight / 2).coerceAtLeast(214.dp)
+                val gridRows = remember(state.items, groupedItems, cols.cols) {
+                    buildList {
+                        fun appendSection(prefix: String, title: String?, list: List<LibraryItem>, emptyFallback: Boolean = false) {
+                            if (list.isEmpty()) {
+                                if (emptyFallback) add(TvLibraryGridRow("${prefix}_empty", title, emptyList(), emptyWatchlist = true))
+                                return
+                            }
+                            list.chunked(cols.cols).forEachIndexed { idx, chunk ->
+                                add(TvLibraryGridRow("${prefix}_$idx", if (idx == 0) title else null, chunk))
+                            }
+                        }
+                        if (groupedItems) {
+                            val started = state.items.filter { it.posterStage == PosterStage.IN_PROGRESS }
+                            val savedMovies = state.items.filter { it.posterStage == PosterStage.UNWATCHED && it.kind == TitleKind.MOVIE }
+                            val savedShows = state.items.filter { it.posterStage == PosterStage.UNWATCHED && it.kind == TitleKind.TV }
+                            val watched = state.items.filter { it.posterStage == PosterStage.WATCHED }
+                            appendSection("started", "În curs", started)
+                            appendSection("saved_m", "Vreau să văd Filme", savedMovies, emptyFallback = true)
+                            appendSection("saved_s", "Vreau să văd Seriale", savedShows, emptyFallback = true)
+                            appendSection("watched", "Văzute", watched)
+                        } else {
+                            appendSection("flat", null, state.items)
+                        }
+                    }
+                }
+                val returning = returningFocus()
+                val returningRow = remember(returning, gridRows) {
+                    val key = returning?.cardKey ?: return@remember null
+                    gridRows.indexOfFirst { row -> row.items.any { "library|${it.key}" == key } }.takeIf { it >= 0 }
+                }
+                LaunchedEffect(returning, returningRow, gridRows.size) {
+                    val r = returningRow ?: return@LaunchedEffect
+                    val win = discoverRowWindow(listState.firstVisibleItemIndex, r, visibleRows = 2, totalRows = gridRows.size)
+                    if (listState.firstVisibleItemIndex != win || listState.firstVisibleItemScrollOffset != 0) {
+                        listState.scrollToItem(win)
+                    }
+                }
+                InfiniteRowEffect(state = listState, hasMore = state.hasMore, loading = state.loading, onLoadMore = viewModel::loadMoreGrid, threshold = 2)
+                FixedRowsScroll(true) {
+                    TrackScrollState({ listState.isScrollInProgress }) {
+                        LazyColumn(
+                            state = listState,
+                            userScrollEnabled = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(rowHeight * 2)
+                                .clipToBounds()
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    val step = when (event.key) {
+                                        Key.DirectionUp -> -1
+                                        Key.DirectionDown -> 1
+                                        else -> return@onPreviewKeyEvent false
+                                    }
+                                    val baseRow = targetRowState[0] ?: focusPos[0]
+                                    if (baseRow < 0) return@onPreviewKeyEvent false
+                                    var nextRow = baseRow + step
+                                    while (nextRow in gridRows.indices && gridRows[nextRow].items.isEmpty()) nextRow += step
+                                    if (nextRow < 0) return@onPreviewKeyEvent false
+                                    val rowItems = gridRows.getOrNull(nextRow)?.items ?: return@onPreviewKeyEvent true
+                                    val nextCol = focusPos[1].coerceAtMost(rowItems.lastIndex)
+                                    val targetCoord = nextRow to nextCol
+                                    val win = discoverRowWindow(listState.firstVisibleItemIndex, nextRow, visibleRows = 2, totalRows = gridRows.size)
+                                    scrollJobState[0]?.cancel()
+                                    if (win == listState.firstVisibleItemIndex && listState.firstVisibleItemScrollOffset == 0) {
+                                        targetRowState[0] = null
+                                        runCatching { requesters[targetCoord]?.requestFocus() }
+                                    } else {
+                                        targetRowState[0] = nextRow
+                                        runCatching { requesters[targetCoord]?.requestFocus() }
+                                        scrollJobState[0] = scope.launch {
+                                            try {
+                                                animateToDiscoverWindow(listState, win, animate)
+                                                repeat(6) {
+                                                    withFrameNanos { }
+                                                    runCatching { requesters[targetCoord]?.requestFocus() }
+                                                    if (focusPos[0] == nextRow && focusPos[1] == nextCol) return@launch
+                                                }
+                                            } finally {
+                                                if (targetRowState[0] == nextRow) targetRowState[0] = null
+                                            }
+                                        }
+                                    }
+                                    true
+                                },
+                        ) {
+                            itemsIndexed(gridRows, key = { _, r -> r.key }, contentType = { _, r -> if (r.emptyWatchlist) "empty" else "grid_row" }) { rowIdx, row ->
+                                Column(Modifier.fillMaxWidth().height(rowHeight)) {
+                                    if (row.title != null) SectionTitle(row.title, compact = true) else if (groupedItems) Spacer(Modifier.height(23.dp))
+                                    if (row.emptyWatchlist) {
+                                        EmptyWatchlist(Modifier.padding(horizontal = spec.screenPadding, vertical = 8.dp))
+                                    } else {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding),
+                                            horizontalArrangement = Arrangement.spacedBy(cols.horizontalGap),
+                                        ) {
+                                            row.items.forEachIndexed { colIdx, item ->
+                                                val coord = rowIdx to colIdx
+                                                val req = remember(coord) { FocusRequester() }
+                                                DisposableEffect(requesters, coord, req) {
+                                                    requesters[coord] = req
+                                                    onDispose { requesters.remove(coord, req) }
+                                                }
+                                                Box(
+                                                    Modifier
+                                                        .size(spec.posterWidth, spec.posterHeight)
+                                                        .focusRequester(req)
+                                                        .onFocusChanged { fs ->
+                                                            if (fs.hasFocus) {
+                                                                focusPos[0] = rowIdx
+                                                                focusPos[1] = colIdx
+                                                            }
+                                                        },
+                                                ) {
+                                                    LibraryCard(item, rowKey = "library", fillCell = true)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Lista mea pe rânduri orizontale, câte unul pe categorie și tip (ca în Acasă), fără filtre. */
 @Composable
 private fun LibraryRows(
@@ -264,6 +513,7 @@ private fun LibraryRows(
     status: SyncStatus,
     header: Boolean,
     syncRunning: Boolean,
+    driveConnected: Boolean,
     viewModel: LibraryViewModel,
 ) {
     val spec = layoutSpec()
@@ -282,7 +532,11 @@ private fun LibraryRows(
     }
     Column(Modifier.fillMaxSize()) {
         // Fără titlul „Lista mea” deasupra primului rând (e deja fila curentă din meniu).
-        if (header) {
+        if (spec.isTv) {
+            if (header || state.total > 0) {
+                LibraryTvHeader(state, status, showSync = header, syncRunning = syncRunning, driveConnected = driveConnected, showFilters = false, viewModel = viewModel)
+            }
+        } else if (header) {
             Row(
                 Modifier.padding(horizontal = spec.screenPadding, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -295,17 +549,16 @@ private fun LibraryRows(
             }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val tvSlotHeight = (maxHeight / 2).coerceAtLeast(180.dp)
-            val rowHeight = if (spec.isTv) tvSlotHeight else tvHomeRowHeight(spec)
-            val tvPosterH = if (spec.isTv) minOf(spec.posterHeight, (tvSlotHeight - 64.dp).coerceAtLeast(110.dp)) else spec.posterHeight
-            val tvPosterW = tvPosterH * (2f / 3f)
-            val rows = remember(rowHeight, list, scope) { HomeRows(rowHeight, list, scope) }
+            val rowHeight = if (spec.isTv) (maxHeight / 2).coerceAtLeast(214.dp) else tvHomeRowHeight(spec)
+            val rows = remember(rowHeight, list, scope, spec.isTv) {
+                HomeRows(rowHeight, list, scope, visibleRows = if (spec.isTv) 2 else 1)
+            }
             val listMod = if (spec.isTv) {
                 Modifier.fillMaxWidth().height(rowHeight * 2).clipToBounds()
             } else {
                 Modifier.fillMaxSize()
             }
-            val bottom = if (spec.isTv) rowHeight else 24.dp
+            val bottom = if (spec.isTv) 0.dp else 24.dp
             FixedRowsScroll(spec.isTv) {
                 CompositionLocalProvider(LocalHomeRows provides rows.takeIf { spec.isTv }) {
                     LazyColumn(
@@ -337,12 +590,12 @@ private fun LibraryRows(
                             ) { index, row ->
                                 if (row.items.isEmpty()) {
                                     Column(if (spec.isTv) Modifier.height(rowHeight) else Modifier) {
-                                        SectionTitle(row.title)
+                                        SectionTitle(row.title, compact = spec.isTv)
                                         EmptyWatchlist(Modifier.padding(horizontal = spec.screenPadding, vertical = 8.dp))
                                     }
                                 } else HomeRowFocus(row.key, index) {
                                     Column(if (spec.isTv) Modifier.height(rowHeight) else Modifier) {
-                                        SectionTitle(row.title)
+                                        SectionTitle(row.title, compact = spec.isTv)
                                         DefaultScroll {
                                             val rowState = rememberRestoringRowState(row.key, row.items) { it.key }
                                             InfiniteRowEffect(
@@ -354,17 +607,15 @@ private fun LibraryRows(
                                             TrackScrollState({ rowState.isScrollInProgress }) {
                                                 LazyRow(
                                                     state = rowState,
-                                                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
+                                                    contentPadding = if (spec.isTv) {
+                                                        PaddingValues(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding, bottom = 11.dp)
+                                                    } else {
+                                                        PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp)
+                                                    },
                                                     horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
                                                 ) {
                                                     items(row.items, key = { it.key }, contentType = { "library_card" }) { item ->
-                                                        if (spec.isTv) {
-                                                            Box(Modifier.size(tvPosterW, tvPosterH)) {
-                                                                LibraryCard(item, rowKey = row.key, fillCell = true)
-                                                            }
-                                                        } else {
-                                                            LibraryCard(item, rowKey = row.key)
-                                                        }
+                                                        LibraryCard(item, rowKey = row.key)
                                                     }
                                                 }
                                             }
