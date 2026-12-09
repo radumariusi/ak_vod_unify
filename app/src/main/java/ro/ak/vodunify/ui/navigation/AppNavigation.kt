@@ -17,6 +17,7 @@ import ro.ak.vodunify.ui.components.LocalPosterBadge
 import ro.ak.vodunify.ui.components.LocalPosterEpisodeTotal
 import ro.ak.vodunify.ui.components.LocalImdbRating
 import ro.ak.vodunify.ui.components.LocalServiceLogos
+import ro.ak.vodunify.ui.components.LocalTitleLogo
 import ro.ak.vodunify.ui.components.ServiceLogoLookup
 import ro.ak.vodunify.ui.components.TitleLookup
 import ro.ak.vodunify.ui.components.KeyLookup
@@ -234,6 +235,9 @@ fun AppNavigation() {
             byService = KeyLookup(peek = badgesModel::peekServiceLogo, load = { badgesModel.serviceLogo(it) }),
         )
     }
+    val titleLogo = remember(badgesModel) {
+        TitleLookup(peek = badgesModel::peekTitleLogo, load = { kind, id -> badgesModel.titleLogo(kind, id) })
+    }
 
     CompositionLocalProvider(
         LocalPosterBadge provides posterBadge,
@@ -241,6 +245,7 @@ fun AppNavigation() {
         LocalPosterEpisodeTotal provides episodeTotal,
         LocalImdbRating provides imdbRating,
         LocalServiceLogos provides serviceLogos,
+        LocalTitleLogo provides titleLogo,
         LocalCatalogActions provides actions,
         LocalBackdrop provides backdrop,
         LocalFocusRestore provides restore,

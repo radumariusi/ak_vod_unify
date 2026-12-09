@@ -1,9 +1,18 @@
 package ro.ak.vodunify.ui.calendar
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import ro.ak.vodunify.ui.components.FixedFocusRow
+import ro.ak.vodunify.ui.components.LocalFocusRestore
+import ro.ak.vodunify.ui.components.LocalHomeRowKey
+import ro.ak.vodunify.ui.components.LocalInFixedFocusRow
 import ro.ak.vodunify.ui.components.PosterLabel
 import ro.ak.vodunify.ui.components.PosterBottomRow
 import ro.ak.vodunify.ui.components.PosterRatingChips
@@ -11,7 +20,7 @@ import ro.ak.vodunify.ui.components.ViewingStatusBadge
 import ro.ak.vodunify.ui.components.FocusBorderWidth
 import ro.ak.vodunify.ui.components.NetworkImage
 import ro.ak.vodunify.ui.components.PrefetchRowImages
-import ro.ak.vodunify.ui.components.restoreCardFocus
+import ro.ak.vodunify.ui.components.focusEntryId
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.theme.FocusBorder
 import ro.ak.vodunify.ui.components.AppIconBadge
@@ -36,8 +45,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +84,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -118,22 +126,57 @@ fun PressableCard(
     modifier: Modifier = Modifier,
     focusScale: Float = CARD_FOCUS_SCALE,
     restoreKey: String? = null,
+    showFocusBorder: Boolean = true,
+    focusRequester: FocusRequester = remember { FocusRequester() },
     content: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focusedState = remember { mutableStateOf(false) }
     val scaleState = remember { FocusScaleState() }
     val scope = rememberCoroutineScope()
+    val restore = LocalFocusRestore.current
+    val entry = focusEntryId()
+    val homeRow = LocalHomeRowKey.current
     val isTv = layoutSpec().isTv
-    val click by rememberUpdatedState(onClick)
-    val longClick by rememberUpdatedState(onLongClick)
+    val drawBorder = showFocusBorder && !LocalInFixedFocusRow.current
+    val position by remember(restore, entry, restoreKey, homeRow) {
+        derivedStateOf {
+            restore.pending?.takeIf { it.entry == entry && it.cardKey == restoreKey && it.homeRow == homeRow }
+        }
+    }
+    if (isTv && position != null) {
+        LaunchedEffect(position) {
+            val target = position ?: return@LaunchedEffect
+            repeat(4) {
+                withFrameNanos { }
+                if (focusedState.value) {
+                    restore.consume(target)
+                    return@LaunchedEffect
+                }
+                runCatching { focusRequester.requestFocus() }
+            }
+        }
+    }
+    val rememberFocus = {
+        if (restoreKey != null && entry != null && isTv) restore.remember(entry, restoreKey, homeRow)
+    }
+    val currentClick by rememberUpdatedState(onClick)
+    val currentLongClick by rememberUpdatedState(onLongClick)
+    val click: () -> Unit = {
+        rememberFocus()
+        currentClick()
+    }
+    val longClick: () -> Unit = {
+        rememberFocus()
+        currentLongClick()
+    }
     var longFired by remember { mutableStateOf(false) }
     val corner = 10.dp
     Box(
         modifier = modifier
             .focusCardLayer(scaleState, focusScale, PressableCardShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .restoreCardFocus(restoreKey)
+            .focusRequester(focusRequester)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 onClick { click(); true }
@@ -167,11 +210,17 @@ fun PressableCard(
                     focusedState.value = isFocused
                     scaleState.update(isFocused, focusScale, scope, instant = isTv)
                 }
+                if (isFocused) {
+                    position?.let(restore::consume)
+                    if (restore.pending?.entry != entry) rememberFocus()
+                }
             }
             .focusable(interactionSource = interaction),
         propagateMinConstraints = true,
     ) {
-        Box(
+        val borderModifier = if (!drawBorder) {
+            Modifier
+        } else {
             Modifier.drawWithContent {
                 drawContent()
                 if (focusedState.value) {
@@ -186,7 +235,10 @@ fun PressableCard(
                         style = Stroke(width = stroke),
                     )
                 }
-            },
+            }
+        }
+        Box(
+            borderModifier,
             propagateMinConstraints = true,
         ) {
             content()
@@ -207,20 +259,30 @@ internal fun Poster(
     item: CalendarItem,
     modifier: Modifier,
     dimmed: Boolean = false,
+    expanded: Boolean = false,
     description: String? = null,
 ) {
     val spec = layoutSpec()
+    val backdropImage = remember(item.backdropUrl, item.posterUrl) {
+        item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl
+    }
+    val imageUrl = if (expanded) backdropImage else item.posterUrl
+    val targetSize = if (expanded) {
+        spec.cardWidth to spec.cardHeight
+    } else {
+        spec.posterWidth to spec.posterHeight
+    }
     Box(
         modifier.then(
             if (description != null) Modifier.clearAndSetSemantics { contentDescription = description } else Modifier,
         ),
     ) {
         NetworkImage(
-            item.posterUrl,
+            imageUrl,
             null,
             Modifier.fillMaxSize(),
             fallbackText = item.title,
-            targetSize = spec.posterWidth to spec.posterHeight,
+            targetSize = targetSize,
         )
         if (dimmed) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background.copy(alpha = 0.45f)))
@@ -274,8 +336,18 @@ internal fun CalendarPosterCard(
     onFocus: (CalendarItem) -> Unit,
     onOpen: (CalendarItem) -> Unit,
     onLongClick: (CalendarItem) -> Unit,
+    modifier: Modifier = Modifier,
+    showFocusBorder: Boolean = true,
+    focusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     val spec = layoutSpec()
+    var isFocused by remember { mutableStateOf(false) }
+    val expanded = spec.isTv && isFocused
+    val cardWidth by animateDpAsState(
+        targetValue = if (expanded) spec.cardWidth else spec.posterWidth,
+        animationSpec = tween(150),
+        label = "calendarPosterWidth",
+    )
     PressableCard(
         onClick = {
             onFocus(item)
@@ -285,15 +357,22 @@ internal fun CalendarPosterCard(
             onFocus(item)
             onLongClick(item)
         },
+        focusScale = if (spec.isTv) 1f else CARD_FOCUS_SCALE,
         restoreKey = restoreKey,
-        modifier = Modifier
-            .size(spec.posterWidth, spec.posterHeight)
-            .onFocusChanged { if (it.isFocused) onFocus(item) },
+        showFocusBorder = showFocusBorder,
+        focusRequester = focusRequester,
+        modifier = modifier
+            .size(if (spec.isTv) cardWidth else spec.posterWidth, spec.posterHeight)
+            .onFocusChanged {
+                isFocused = it.hasFocus
+                if (it.isFocused) onFocus(item)
+            },
     ) {
         Poster(
             item,
             Modifier.fillMaxSize(),
             dimmed = !item.passed,
+            expanded = expanded,
             description = "${item.title}, ${item.subtitle}, ${item.time}, ${item.where}",
         )
     }
@@ -310,19 +389,38 @@ internal fun CalendarPosterRow(
     state: LazyListState = rememberRestoringRowState(rowKey, entries) { it.key },
 ) {
     val spec = layoutSpec()
+    val returning = returningFocus()
+    val homeRow = LocalHomeRowKey.current
+    val returningIndex = remember(returning, homeRow, rowKey, entries) {
+        val target = returning?.takeIf { it.homeRow == homeRow }?.cardKey
+            ?.takeIf { it.startsWith("$rowKey|") }
+            ?.removePrefix("$rowKey|")
+            ?: return@remember null
+        entries.indexOfFirst { it.key == target }.takeIf { it >= 0 }
+    }
     PrefetchRowImages(state, entries.size, spec.posterWidth, spec.posterHeight) { entries.getOrNull(it)?.posterUrl }
-    DefaultScroll {
-        TrackScrollState({ state.isScrollInProgress }) {
-            LazyRow(
-                state = state,
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
-            ) {
-                items(entries, key = { it.key }, contentType = { "calendar_poster" }) { item ->
-                    CalendarPosterCard(item, "$rowKey|${item.key}", onFocus, actions.open, onLongClick)
-                }
-            }
+    FixedFocusRow(
+        state = state,
+        itemCount = entries.size,
+        focusedWidth = spec.cardWidth,
+        focusedHeight = spec.cardHeight,
+        horizontalSpacing = rowSpacing(),
+        topPadding = 12.dp,
+        bottomPadding = 12.dp,
+        isReturningTarget = returningIndex != null,
+        returningIndex = returningIndex,
+    ) { row ->
+        itemsIndexed(entries, key = { _, it -> it.key }, contentType = { _, _ -> "calendar_poster" }) { index, item ->
+            CalendarPosterCard(
+                item = item,
+                restoreKey = "$rowKey|${item.key}",
+                onFocus = onFocus,
+                onOpen = actions.open,
+                onLongClick = onLongClick,
+                showFocusBorder = false,
+                focusRequester = row.requester(index),
+                modifier = row.itemModifier(index),
+            )
         }
     }
 }

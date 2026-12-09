@@ -16,15 +16,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
@@ -39,7 +36,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,7 +54,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -78,9 +73,9 @@ import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.Button
-import ro.ak.vodunify.ui.components.DefaultScroll
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.ErrorPanel
+import ro.ak.vodunify.ui.components.FixedFocusRow
 import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.GridFocusScroll
 import ro.ak.vodunify.ui.components.HomeRowFocus
@@ -93,7 +88,9 @@ import ro.ak.vodunify.ui.components.LocalHomeRows
 import ro.ak.vodunify.ui.components.OutlinedButton
 import ro.ak.vodunify.ui.components.PersonCard
 import ro.ak.vodunify.ui.components.PosterCard
+import ro.ak.vodunify.ui.components.PrefetchRowImages
 import ro.ak.vodunify.ui.components.SectionTitle
+import ro.ak.vodunify.ui.components.TitleRow
 import ro.ak.vodunify.ui.components.TrackScrollState
 import ro.ak.vodunify.ui.components.gridVerticalSpacing
 import ro.ak.vodunify.ui.components.layoutSpec
@@ -475,9 +472,9 @@ private fun SearchTvMultiGroupRows(
     val returningIdx = remember(returning, groups) {
         val key = returning?.cardKey ?: return@remember null
         groups.indexOfFirst { (label, list) ->
-            val rk = "search_group_$label"
+            val titleKey = "$label (${list.size})"
             list.any { r ->
-                (r is SearchResult.Title && "$rk|${r.item.mediaKey}" == key) ||
+                (r is SearchResult.Title && "$titleKey|${r.item.mediaKey}" == key) ||
                     (r is SearchResult.Person && "search|${r.person.id}|${r.knownFor}" == key)
             }
         }.takeIf { it >= 0 }
@@ -492,7 +489,7 @@ private fun SearchTvMultiGroupRows(
     BoxWithConstraints(modifier) {
         val baseRowHeight = (maxHeight / 2).coerceAtLeast(198.dp)
         val hasPerson = remember(groups) { groups.any { (_, list) -> list.firstOrNull() is SearchResult.Person } }
-        val personRowHeight = if (hasPerson) 224.dp.coerceAtLeast(baseRowHeight) else baseRowHeight
+        val personRowHeight = if (hasPerson) 230.dp.coerceAtLeast(baseRowHeight) else baseRowHeight
         val titleRowHeight = if (hasPerson) (maxHeight - personRowHeight).coerceIn(194.dp, baseRowHeight) else baseRowHeight
         val rows = remember(baseRowHeight, listState, scope) { HomeRows(baseRowHeight, listState, scope, visibleRows = 2) }
         FixedRowsScroll(true) {
@@ -513,37 +510,65 @@ private fun SearchTvMultiGroupRows(
                             contentType = { _, _ -> "search_row" },
                         ) { index, (label, list) ->
                             val rowKey = "search_group_$label"
+                            val sectionTitle = "$label (${list.size})"
                             val isPersonRow = list.firstOrNull() is SearchResult.Person
                             val rowH = if (isPersonRow) personRowHeight else titleRowHeight
                             HomeRowFocus(rowKey, index) {
-                                Column(Modifier.height(rowH)) {
-                                    SectionTitle("$label (${list.size})", compact = true)
-                                    DefaultScroll {
-                                        val rowState = rememberRestoringRowState(rowKey, list) { resultKey(it) }
+                                if (isPersonRow) {
+                                    val people = remember(list) { list.filterIsInstance<SearchResult.Person>() }
+                                    val rowState = rememberRestoringRowState("search", people) { "${it.person.id}|${it.knownFor}" }
+                                    val returningPersonIndex = remember(returning, people) {
+                                        val target = returning?.takeIf { it.homeRow == rowKey }?.cardKey
+                                            ?.takeIf { it.startsWith("search|") }
+                                            ?.removePrefix("search|")
+                                            ?: return@remember null
+                                        people.indexOfFirst { "${it.person.id}|${it.knownFor}" == target }.takeIf { it >= 0 }
+                                    }
+                                    Column(Modifier.height(rowH)) {
+                                        SectionTitle(sectionTitle, compact = true)
                                         InfiniteRowEffect(rowState, hasMore = canLoadMore, loading = loading, onLoadMore = onLoadMore)
-                                        TrackScrollState({ rowState.isScrollInProgress }) {
-                                            LazyRow(
-                                                state = rowState,
-                                                contentPadding = PaddingValues(start = spec.screenPadding, top = 6.dp, end = spec.screenPadding, bottom = 6.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-                                            ) {
-                                                items(
-                                                    list,
-                                                    key = { resultKey(it) },
-                                                    contentType = { if (it is SearchResult.Title) "poster" else "person" },
-                                                ) { result ->
-                                                    when (result) {
-                                                        is SearchResult.Title -> PosterCard(result.item, rowKey = rowKey)
-                                                        is SearchResult.Person -> PersonCard(
-                                                            result.person.copy(role = result.knownFor),
-                                                            rowKey = "search",
-                                                            compactText = true,
-                                                        )
-                                                    }
-                                                }
+                                        PrefetchRowImages(rowState, people.size, spec.posterWidth, spec.posterHeight) {
+                                            people.getOrNull(it)?.person?.profileUrl
+                                        }
+                                        FixedFocusRow(
+                                            state = rowState,
+                                            itemCount = people.size,
+                                            focusedWidth = spec.posterWidth,
+                                            focusedHeight = spec.posterHeight,
+                                            horizontalSpacing = rowSpacing(),
+                                            topPadding = 6.dp,
+                                            bottomPadding = 2.dp,
+                                            isReturningTarget = returningPersonIndex != null,
+                                            returningIndex = returningPersonIndex,
+                                        ) { rowScope ->
+                                            itemsIndexed(
+                                                people,
+                                                key = { _, r -> resultKey(r) },
+                                                contentType = { _, _ -> "person" },
+                                            ) { colIdx, result ->
+                                                PersonCard(
+                                                    result.person.copy(role = result.knownFor),
+                                                    rowKey = "search",
+                                                    compactText = true,
+                                                    showFocusBorder = false,
+                                                    focusRequester = rowScope.requester(colIdx),
+                                                    modifier = rowScope.itemModifier(colIdx),
+                                                )
                                             }
                                         }
                                     }
+                                } else {
+                                    val titleItems = remember(list) { list.filterIsInstance<SearchResult.Title>().map { it.item } }
+                                    TitleRow(
+                                        title = sectionTitle,
+                                        items = titleItems,
+                                        modifier = Modifier.height(rowH),
+                                        hasMore = canLoadMore,
+                                        loadingMore = loading,
+                                        onLoadMore = onLoadMore,
+                                        compactTitle = true,
+                                        showTitleLogoOnFocus = true,
+                                    )
                                 }
                             }
                         }
@@ -581,13 +606,20 @@ private fun SearchTvSingleGrid(
         val rows = remember(results, cols.cols) { results.chunked(cols.cols) }
         val gridHeight = rowHeight * 2
         val returning = returningFocus()
-        val returningRow = remember(returning, results, cols.cols) {
+        val returningCoord = remember(returning, results, cols.cols) {
             val key = returning?.cardKey ?: return@remember null
             val idx = results.indexOfFirst { r ->
                 (r is SearchResult.Title && "search|${r.item.mediaKey}" == key) ||
                     (r is SearchResult.Person && "search|${r.person.id}|${r.knownFor}" == key)
             }
-            if (idx >= 0) idx / cols.cols else null
+            if (idx >= 0) (idx / cols.cols) to (idx % cols.cols) else null
+        }
+        val returningRow = returningCoord?.first
+        val returningCol = returningCoord?.second
+        LaunchedEffect(rows) {
+            requesters.keys.removeAll { (r, c) ->
+                r >= rows.size || c >= (rows.getOrNull(r)?.size ?: 0)
+            }
         }
         LaunchedEffect(returning, returningRow, rows.size) {
             val r = returningRow ?: return@LaunchedEffect
@@ -605,7 +637,7 @@ private fun SearchTvSingleGrid(
                     LazyColumn(
                         state = listState,
                         userScrollEnabled = false,
-                        contentPadding = PaddingValues(horizontal = spec.screenPadding),
+                        contentPadding = PaddingValues(0.dp),
                         verticalArrangement = Arrangement.spacedBy(0.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -654,38 +686,48 @@ private fun SearchTvSingleGrid(
                             key = { rowIdx, rowItems -> "$rowIdx:${resultKey(rowItems.first())}" },
                             contentType = { _, _ -> "search_grid_row" },
                         ) { rowIdx, rowItems ->
-                            Row(
-                                Modifier.fillMaxWidth().height(rowHeight).padding(top = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(cols.horizontalGap),
-                            ) {
-                                rowItems.forEachIndexed { colIdx, result ->
-                                    val coord = rowIdx to colIdx
-                                    val req = remember(coord) { FocusRequester() }
-                                    DisposableEffect(requesters, coord, req) {
-                                        requesters[coord] = req
-                                        onDispose { requesters.remove(coord, req) }
-                                    }
-                                    val navMod = Modifier
-                                        .focusRequester(req)
-                                        .onFocusChanged { fs ->
-                                            if (fs.hasFocus) {
-                                                focusState.row = rowIdx
-                                                focusState.col = colIdx
-                                            }
-                                        }
+                            val rowListState = rememberLazyListState()
+                            val isPersonRow = rowItems.firstOrNull() is SearchResult.Person
+                            FixedFocusRow(
+                                state = rowListState,
+                                itemCount = rowItems.size,
+                                focusedWidth = if (isPersonRow) spec.posterWidth else spec.cardWidth,
+                                focusedHeight = if (isPersonRow) spec.posterHeight else spec.cardHeight,
+                                horizontalSpacing = cols.horizontalGap,
+                                topPadding = 6.dp,
+                                bottomPadding = 0.dp,
+                                resetOnBlur = true,
+                                isReturningTarget = returningRow == rowIdx,
+                                returningIndex = if (returningRow == rowIdx) returningCol else null,
+                                requesterAt = { colIdx -> requesters.getOrPut(rowIdx to colIdx) { FocusRequester() } },
+                                onFocusedIndexChanged = { colIdx ->
+                                    focusState.row = rowIdx
+                                    focusState.col = colIdx
+                                },
+                                modifier = Modifier.fillMaxWidth().height(rowHeight),
+                            ) { rowScope ->
+                                itemsIndexed(
+                                    rowItems,
+                                    key = { _, r -> resultKey(r) },
+                                    contentType = { _, r -> if (r is SearchResult.Title) "poster" else "person" },
+                                ) { colIdx, result ->
                                     when (result) {
-                                        is SearchResult.Title -> Box(Modifier.size(spec.posterWidth, spec.posterHeight)) {
-                                            PosterCard(result.item, rowKey = "search", fillCell = true, modifier = navMod)
-                                        }
-                                        is SearchResult.Person -> Box(Modifier.width(spec.posterWidth)) {
-                                            PersonCard(
-                                                result.person.copy(role = result.knownFor),
-                                                rowKey = "search",
-                                                fillCell = true,
-                                                compactText = true,
-                                                modifier = navMod,
-                                            )
-                                        }
+                                        is SearchResult.Title -> PosterCard(
+                                            item = result.item,
+                                            rowKey = "search",
+                                            showTitleLogoOnFocus = true,
+                                            showFocusBorder = false,
+                                            focusRequester = rowScope.requester(colIdx),
+                                            modifier = rowScope.itemModifier(colIdx),
+                                        )
+                                        is SearchResult.Person -> PersonCard(
+                                            person = result.person.copy(role = result.knownFor),
+                                            rowKey = "search",
+                                            compactText = true,
+                                            showFocusBorder = false,
+                                            focusRequester = rowScope.requester(colIdx),
+                                            modifier = rowScope.itemModifier(colIdx),
+                                        )
                                     }
                                 }
                             }

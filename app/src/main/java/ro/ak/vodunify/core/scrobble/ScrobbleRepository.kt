@@ -80,6 +80,28 @@ class ScrobbleRepository @Inject constructor(
     private val _enabled = MutableStateFlow(prefs.getBoolean(KEY_ENABLED, true))
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
+    private val _watchedPercent = MutableStateFlow(prefs.getInt(KEY_WATCHED_PCT, (ScrobbleRules.WATCHED_AT * 100).toInt()))
+
+    /** De la ce procent un film / episod e trecut automat ca văzut. */
+    val watchedPercent: StateFlow<Int> = _watchedPercent.asStateFlow()
+
+    /** Pachetul AK Scrobbler care se potrivește cu acest build (debug ↔ debug). */
+    val scrobblerPackage: String = if (BuildConfig.DEBUG) "ro.ak.vodscrobbler.debug" else "ro.ak.vodscrobbler"
+
+    /** Vizionările deja recunoscute (după play_id): evenimentele lor fără titlu merg tot acolo. */
+    private val byPlay = object : LinkedHashMap<String, ScrobbleMatch>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ScrobbleMatch>?) = size > 200
+    }
+
+    private val correctionSerializer = MapSerializer(String.serializer(), Correction.serializer())
+
+    @Volatile private var unresolvedCache: List<ScrobbleEvent>? = null
+    private val unresolvedLock = Any()
+
+    private val appHistoryLock = Any()
+    private val appHistorySerializer = MapSerializer(String.serializer(), String.serializer())
+    private var appHistory: LinkedHashMap<String, String>? = null
+
     init {
         ioScope.launch { ensureLoaded() }
     }
@@ -95,9 +117,6 @@ class ScrobbleRepository @Inject constructor(
             loaded = true
         }
     }
-
-    /** Pachetul AK Scrobbler care se potrivește cu acest build (debug ↔ debug). */
-    val scrobblerPackage: String = if (BuildConfig.DEBUG) "ro.ak.vodscrobbler.debug" else "ro.ak.vodscrobbler"
 
     fun isScrobblerInstalled(): Boolean = try {
         context.packageManager.getPackageInfo(scrobblerPackage, 0)
@@ -117,20 +136,10 @@ class ScrobbleRepository @Inject constructor(
         _log.value = emptyList()
     }
 
-    private val _watchedPercent = MutableStateFlow(prefs.getInt(KEY_WATCHED_PCT, (ScrobbleRules.WATCHED_AT * 100).toInt()))
-
-    /** De la ce procent un film / episod e trecut automat ca văzut. */
-    val watchedPercent: StateFlow<Int> = _watchedPercent.asStateFlow()
-
     fun setWatchedPercent(value: Int) {
         val v = value.coerceIn(50, 99)
         prefs.edit().putInt(KEY_WATCHED_PCT, v).apply()
         _watchedPercent.value = v
-    }
-
-    /** Vizionările deja recunoscute (după play_id): evenimentele lor fără titlu merg tot acolo. */
-    private val byPlay = object : LinkedHashMap<String, ScrobbleMatch>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ScrobbleMatch>?) = size > 200
     }
 
     /** Importă cronologic un lot tras din coada locală a AK Scrobbler; întoarce ID-urile salvate durabil. */
@@ -299,8 +308,6 @@ class ScrobbleRepository @Inject constructor(
         )
     }
 
-    private val correctionSerializer = MapSerializer(String.serializer(), Correction.serializer())
-
     private fun correctionKey(pkg: String, raw: String) = "$pkg|${TitleParser.normalize(raw)}"
 
     private fun readCorrections(): Map<String, Correction> = runCatching {
@@ -398,9 +405,6 @@ class ScrobbleRepository @Inject constructor(
         trackingDao.resumeById("$LOCAL_SOURCE|${media.itemKey}")?.positionMs
 
     // ---------- Vizionări neidentificate încă ----------
-
-    @Volatile private var unresolvedCache: List<ScrobbleEvent>? = null
-    private val unresolvedLock = Any()
 
     private fun readUnresolved(): List<ScrobbleEvent> {
         unresolvedCache?.let { return it }
@@ -659,10 +663,6 @@ class ScrobbleRepository @Inject constructor(
         _log.value = list
         prefs.edit().putString(SCROBBLE_LOG, json.encodeToString(logSerializer, list)).apply()
     }
-
-    private val appHistoryLock = Any()
-    private val appHistorySerializer = MapSerializer(String.serializer(), String.serializer())
-    private var appHistory: LinkedHashMap<String, String>? = null
 
     private fun rememberApp(media: MediaRef, pkg: String) {
         if (pkg.isBlank()) return

@@ -71,6 +71,8 @@ fun FocusCard(
     restoreKey: String? = null,
     onFocused: (() -> Unit)? = null,
     focusScale: Float = CARD_FOCUS_SCALE,
+    showFocusBorder: Boolean = true,
+    focusRequester: FocusRequester = remember { FocusRequester() },
     /** Apăsare lungă (ex. meniul rapid al titlului); null = doar apăsare. */
     onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
@@ -83,7 +85,7 @@ fun FocusCard(
     val entry = focusEntryId()
     val homeRow = LocalHomeRowKey.current
     val isTv = layoutSpec().isTv
-    val requester = remember { FocusRequester() }
+    val drawBorder = showFocusBorder && !LocalInFixedFocusRow.current
     val position by remember(restore, entry, restoreKey, homeRow) {
         derivedStateOf {
             restore.pending?.takeIf { it.entry == entry && it.cardKey == restoreKey && it.homeRow == homeRow }
@@ -98,7 +100,7 @@ fun FocusCard(
                     restore.consume(target)
                     return@LaunchedEffect
                 }
-                runCatching { requester.requestFocus() }
+                runCatching { focusRequester.requestFocus() }
             }
         }
     }
@@ -112,7 +114,7 @@ fun FocusCard(
     val cardModifier = modifier
         .focusCardLayer(scaleState, focusScale, shape)
         .background(MaterialTheme.colorScheme.surfaceVariant)
-        .focusRequester(requester)
+        .focusRequester(focusRequester)
         .onFocusChanged { state ->
             val isFocused = state.isFocused
             if (focusedState.value != isFocused) {
@@ -125,30 +127,34 @@ fun FocusCard(
                 onFocused?.invoke()
             }
         }
-    val borderModifier = Modifier.drawWithCache {
-        val stroke = FocusBorderWidth.toPx()
-        val half = stroke / 2f
-        val corner = if (shape is CornerBasedShape) (shape.topStart.toPx(size, this) - half).coerceAtLeast(0f) else 0f
-        val cornerRadius = CornerRadius(corner, corner)
-        val strokeStyle = Stroke(width = stroke)
-        val outline = if (shape is CornerBasedShape) null else shape.createOutline(size, layoutDirection, this)
-        onDrawWithContent {
-            drawContent()
-            if (focusedState.value) {
-                if (outline == null) {
-                    drawRoundRect(
-                        color = FocusBorder,
-                        topLeft = Offset(half, half),
-                        size = Size(size.width - stroke, size.height - stroke),
-                        cornerRadius = cornerRadius,
-                        style = strokeStyle,
-                    )
-                } else {
-                    drawOutline(
-                        outline = outline,
-                        color = FocusBorder,
-                        style = strokeStyle,
-                    )
+    val borderModifier = if (!drawBorder) {
+        Modifier
+    } else {
+        Modifier.drawWithCache {
+            val stroke = FocusBorderWidth.toPx()
+            val half = stroke / 2f
+            val corner = if (shape is CornerBasedShape) (shape.topStart.toPx(size, this) - half).coerceAtLeast(0f) else 0f
+            val cornerRadius = CornerRadius(corner, corner)
+            val strokeStyle = Stroke(width = stroke)
+            val outline = if (shape is CornerBasedShape) null else shape.createOutline(size, layoutDirection, this)
+            onDrawWithContent {
+                drawContent()
+                if (focusedState.value) {
+                    if (outline == null) {
+                        drawRoundRect(
+                            color = FocusBorder,
+                            topLeft = Offset(half, half),
+                            size = Size(size.width - stroke, size.height - stroke),
+                            cornerRadius = cornerRadius,
+                            style = strokeStyle,
+                        )
+                    } else {
+                        drawOutline(
+                            outline = outline,
+                            color = FocusBorder,
+                            style = strokeStyle,
+                        )
+                    }
                 }
             }
         }

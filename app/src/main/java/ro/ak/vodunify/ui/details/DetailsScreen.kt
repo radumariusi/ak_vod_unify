@@ -25,9 +25,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,9 +61,12 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -82,13 +86,15 @@ import ro.ak.vodunify.core.playback.WatchOptions
 import ro.ak.vodunify.core.tracking.TitleTrackState
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.Button
-import ro.ak.vodunify.ui.components.DefaultScroll
+import ro.ak.vodunify.ui.components.CARD_FOCUS_SCALE
 import ro.ak.vodunify.ui.components.DetailsSectionScroll
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.ErrorPanel
+import ro.ak.vodunify.ui.components.FixedFocusRow
 import ro.ak.vodunify.ui.components.FocusCard
 import ro.ak.vodunify.ui.components.LoadState
 import ro.ak.vodunify.ui.components.LoadingPanel
+import ro.ak.vodunify.ui.components.LocalHomeRowKey
 import ro.ak.vodunify.ui.components.NetworkImage
 import ro.ak.vodunify.ui.components.OutlinedButton
 import ro.ak.vodunify.ui.components.PersonRow
@@ -103,6 +109,8 @@ import ro.ak.vodunify.ui.components.TitleHero
 import ro.ak.vodunify.ui.components.TitleRow
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.openUrl
+import ro.ak.vodunify.ui.components.rememberRestoringRowState
+import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
 import ro.ak.vodunify.ui.watch.WatchChooserHost
@@ -227,8 +235,10 @@ private fun Overview(
     val listState = rememberLazyListState()
     val isTvShow = details.item.kind == TitleKind.TV && details.seasons.isNotEmpty()
     val currentWatch by rememberUpdatedState(watch)
+    val returning = returningFocus()
     if (spec.isTv) {
         LaunchedEffect(details.item.mediaKey, focusEpisodes) {
+            if (!focusEpisodes && returning != null) return@LaunchedEffect
             if (!focusEpisodes) {
                 withTimeoutOrNull(250L) { snapshotFlow { currentWatch != null }.first { it } }
             }
@@ -361,6 +371,7 @@ private fun Overview(
                                 loadingMore = recs.loading,
                                 onLoadMore = viewModel::loadMoreRecommendations,
                                 compactTitle = spec.isTv,
+                                showTitleLogoOnFocus = true,
                             )
                         }
                     }
@@ -813,55 +824,143 @@ private fun EpisodeRow(episode: Episode, watched: Boolean, isNext: Boolean, modi
 // ---------- Studiouri / rețele ----------
 
 private val StudioLogoBg = Color(0xFFE6E8EC)
-private val StudioLogoText = Color(0xFF151D2A)
 
 @Composable
 private fun StudioRow(studios: List<StudioRef>) {
     if (studios.isEmpty()) return
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
+    val cardW = if (spec.isTv) spec.posterHeight else 126.dp
+    val cardH = if (spec.isTv) spec.posterWidth else 84.dp
+    val rowKey = "studios"
+    val state = rememberRestoringRowState(rowKey, studios) { "${it.kind}:${it.id}" }
+    val returning = returningFocus()
+    val homeRow = LocalHomeRowKey.current
+    val returningIndex = remember(returning, homeRow, studios) {
+        val target = returning?.takeIf { it.homeRow == homeRow }?.cardKey
+            ?.takeIf { it.startsWith("$rowKey|") }
+            ?.removePrefix("$rowKey|")
+            ?: return@remember null
+        studios.indexOfFirst { "${it.kind}:${it.id}" == target }.takeIf { it >= 0 }
+    }
     Column {
         SectionTitle("Studiouri și rețele", compact = spec.isTv)
-        DefaultScroll {
-            LazyRow(
-                contentPadding = if (spec.isTv) PaddingValues(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding, bottom = 12.dp)
-                    else PaddingValues(horizontal = spec.screenPadding, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-            ) {
-            items(studios, key = { "${it.kind}:${it.id}" }, contentType = { "studio" }) { studio ->
-                val cardW = if (spec.isTv) spec.posterHeight else 160.dp
-                val cardH = if (spec.isTv) spec.posterWidth else 44.dp
-                FocusCard(onClick = { actions.openStudio(studio.kind, studio.id) }, modifier = Modifier.width(cardW)) {
-                    Column(
-                        Modifier.padding(if (spec.isTv) 12.dp else 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 8.dp else 6.dp),
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(cardH)
-                                .background(StudioLogoBg, MaterialTheme.shapes.extraSmall),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (studio.logoUrl != null) {
-                                NetworkImage(
-                                    studio.logoUrl,
-                                    studio.name,
-                                    Modifier.fillMaxSize().padding(if (spec.isTv) 10.dp else 6.dp),
-                                    contentScale = ContentScale.Fit,
-                                    placeholderColor = Color.Transparent,
-                                    targetSize = if (spec.isTv) (144.dp to 88.dp) else (148.dp to 32.dp),
-                                )
-                            } else {
-                                Text(studio.name, color = StudioLogoText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        Text(studio.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
+        FixedFocusRow(
+            state = state,
+            itemCount = studios.size,
+            focusedWidth = cardW,
+            focusedHeight = cardH,
+            horizontalSpacing = rowSpacing(),
+            topPadding = 9.dp,
+            bottomPadding = 12.dp,
+            isReturningTarget = returningIndex != null,
+            returningIndex = returningIndex,
+        ) { row ->
+            itemsIndexed(studios, key = { _, it -> "${it.kind}:${it.id}" }, contentType = { _, _ -> "studio" }) { index, studio ->
+                StudioCard(
+                    studio = studio,
+                    cardW = cardW,
+                    cardH = cardH,
+                    isTv = spec.isTv,
+                    rowKey = rowKey,
+                    showFocusBorder = false,
+                    focusRequester = row.requester(index),
+                    modifier = row.itemModifier(index),
+                    onClick = { actions.openStudio(studio.kind, studio.id) },
+                )
             }
         }
     }
 }
+
+@Composable
+private fun StudioCard(
+    studio: StudioRef,
+    cardW: Dp,
+    cardH: Dp,
+    isTv: Boolean,
+    rowKey: String,
+    showFocusBorder: Boolean,
+    focusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    var loadFailed by remember(studio.logoUrl) { mutableStateOf(false) }
+    val showLogo = studio.logoUrl != null && !loadFailed
+    FocusCard(
+        onClick = onClick,
+        modifier = modifier.size(cardW, cardH),
+        restoreKey = "$rowKey|${studio.kind}:${studio.id}",
+        focusScale = if (isTv) 1f else CARD_FOCUS_SCALE,
+        showFocusBorder = showFocusBorder,
+        focusRequester = focusRequester,
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(if (showLogo) StudioLogoBg else MaterialTheme.colorScheme.surfaceVariant)
+                .clearAndSetSemantics { contentDescription = studio.name },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (showLogo) {
+                NetworkImage(
+                    url = studio.logoUrl,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                    contentScale = ContentScale.Fit,
+                    placeholderColor = Color.Transparent,
+                    targetSize = (cardW - 24.dp) to (cardH - 24.dp),
+                    onError = { loadFailed = true },
+                )
+            } else {
+                StudioFallbackContent(studio.name, isTv = isTv)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioFallbackContent(name: String, isTv: Boolean) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val monogram = remember(name) { studioMonogram(name) }
+    val showMonogram = monogram.isNotEmpty() && !monogram.equals(name.trim(), ignoreCase = true)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = if (isTv) 12.dp else 8.dp, vertical = if (isTv) 10.dp else 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 4.dp, Alignment.CenterVertically),
+    ) {
+        if (showMonogram) {
+            Box(
+                Modifier
+                    .background(muted.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = monogram,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = muted,
+                    maxLines = 1,
+                )
+            }
+        }
+        Text(
+            text = name,
+            style = MaterialTheme.typography.bodySmall,
+            color = muted,
+            textAlign = TextAlign.Center,
+            maxLines = if (isTv) 3 else 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun studioMonogram(name: String): String =
+    name.trim()
+        .split(Regex("\\s+"))
+        .filter { it.isNotBlank() }
+        .take(2)
+        .joinToString("") { it.take(1).uppercase() }

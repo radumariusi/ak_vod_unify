@@ -1,21 +1,19 @@
 package ro.ak.vodunify.ui.home
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import ro.ak.vodunify.ui.components.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -24,23 +22,27 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import ro.ak.vodunify.ui.components.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ro.ak.vodunify.core.tracking.SyncStatus
 import ro.ak.vodunify.core.connector.ExternalTrackers
-import ro.ak.vodunify.ui.components.DefaultScroll
-import ro.ak.vodunify.ui.components.TrackScrollState
+import ro.ak.vodunify.ui.components.CARD_FOCUS_SCALE
+import ro.ak.vodunify.ui.components.FixedFocusRow
+import ro.ak.vodunify.ui.components.LocalHomeRowKey
 import ro.ak.vodunify.ui.components.peekRow
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
+import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.FocusCard
 import ro.ak.vodunify.ui.components.FocusedTitle
-import ro.ak.vodunify.ui.components.PosterLabel
-import ro.ak.vodunify.ui.components.RatingChip
 import ro.ak.vodunify.ui.components.BadgeSpec
 import ro.ak.vodunify.ui.components.TitleBadge
 import ro.ak.vodunify.core.calendar.android.CALENDAR_TO_SERVICE
@@ -179,21 +181,40 @@ private fun ConnectPrompt() {
 private fun WideRow(title: String, items: List<PersonalItem>) {
     if (items.isEmpty()) return
     val spec = layoutSpec()
+    val returning = returningFocus()
+    val homeRow = LocalHomeRowKey.current
+    val returningIndex = remember(returning, homeRow, title, items) {
+        val target = returning?.takeIf { it.homeRow == homeRow }?.cardKey
+            ?.takeIf { it.startsWith("$title|") }
+            ?.removePrefix("$title|")
+            ?: return@remember null
+        items.indexOfFirst { it.key == target }.takeIf { it >= 0 }
+    }
     Column(Modifier.peekRow()) {
         SectionTitle(title)
-        DefaultScroll {
-            val state = rememberRestoringRowState(title, items) { it.key }
-            PrefetchRowImages(state, items.size, spec.cardWidth, spec.cardHeight) {
-                items.getOrNull(it)?.let { item -> item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl }
-            }
-            TrackScrollState({ state.isScrollInProgress }) {
-                LazyRow(
-                    state = state,
-                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-                ) {
-                    items(items, key = { it.key }, contentType = { "wide" }) { WideCard(it, rowKey = title) }
-                }
+        val state = rememberRestoringRowState(title, items) { it.key }
+        PrefetchRowImages(state, items.size, spec.cardWidth, spec.cardHeight) {
+            items.getOrNull(it)?.let { item -> item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl }
+        }
+        FixedFocusRow(
+            state = state,
+            itemCount = items.size,
+            focusedWidth = spec.cardWidth,
+            focusedHeight = spec.cardHeight,
+            horizontalSpacing = rowSpacing(),
+            topPadding = 12.dp,
+            bottomPadding = 12.dp,
+            isReturningTarget = returningIndex != null,
+            returningIndex = returningIndex,
+        ) { row ->
+            itemsIndexed(items, key = { _, it -> it.key }, contentType = { _, _ -> "wide" }) { index, item ->
+                WideCard(
+                    item = item,
+                    rowKey = title,
+                    showFocusBorder = false,
+                    focusRequester = row.requester(index),
+                    modifier = row.itemModifier(index),
+                )
             }
         }
     }
@@ -206,15 +227,24 @@ private val WideCardScrim = Brush.verticalGradient(0.55f to Color.Transparent, 1
  * și episodul / procentul dedesubt. „?” = poziție necunoscută (nu 0%).
  */
 @Composable
-private fun WideCard(item: PersonalItem, rowKey: String) {
+private fun WideCard(
+    item: PersonalItem,
+    rowKey: String,
+    modifier: Modifier = Modifier,
+    showFocusBorder: Boolean = true,
+    focusRequester: FocusRequester = remember { FocusRequester() },
+) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
     val backdrop = LocalBackdrop.current
     FocusCard(
         onClick = { item.tmdbId?.let { actions.openTitle(item.kind, it) } },
-        modifier = Modifier.size(spec.cardWidth, spec.cardHeight),
+        modifier = modifier.size(spec.cardWidth, spec.cardHeight),
         restoreKey = "$rowKey|${item.key}",
         onFocused = { focusedTitle(item, wideBadge(item))?.let { backdrop?.focus(it) } },
+        focusScale = if (spec.isTv) 1f else CARD_FOCUS_SCALE,
+        showFocusBorder = showFocusBorder,
+        focusRequester = focusRequester,
         // OK ținut apăsat: meniul titlului (Lista mea, văzut, scoate din Continuă vizionarea…).
         onLongClick = { item.asCatalogItem()?.let(actions.titleMenu) },
     ) {
@@ -271,45 +301,96 @@ private fun WideCard(item: PersonalItem, rowKey: String) {
 private fun PosterRow(title: String, items: List<PersonalItem>) {
     if (items.isEmpty()) return
     val spec = layoutSpec()
+    val returning = returningFocus()
+    val homeRow = LocalHomeRowKey.current
+    val returningIndex = remember(returning, homeRow, title, items) {
+        val target = returning?.takeIf { it.homeRow == homeRow }?.cardKey
+            ?.takeIf { it.startsWith("$title|") }
+            ?.removePrefix("$title|")
+            ?: return@remember null
+        items.indexOfFirst { it.key == target }.takeIf { it >= 0 }
+    }
     Column(Modifier.peekRow()) {
         SectionTitle(title)
-        DefaultScroll {
-            val state = rememberRestoringRowState(title, items) { it.key }
-            PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) {
-                items.getOrNull(it)?.posterUrl
-            }
-            TrackScrollState({ state.isScrollInProgress }) {
-                LazyRow(
-                    state = state,
-                    contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-                ) {
-                    items(items, key = { it.key }, contentType = { "personal_poster" }) { PersonalPoster(it, rowKey = title) }
-                }
+        val state = rememberRestoringRowState(title, items) { it.key }
+        PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) {
+            items.getOrNull(it)?.posterUrl
+        }
+        FixedFocusRow(
+            state = state,
+            itemCount = items.size,
+            focusedWidth = spec.cardWidth,
+            focusedHeight = spec.cardHeight,
+            horizontalSpacing = rowSpacing(),
+            topPadding = 12.dp,
+            bottomPadding = 12.dp,
+            isReturningTarget = returningIndex != null,
+            returningIndex = returningIndex,
+        ) { row ->
+            itemsIndexed(items, key = { _, it -> it.key }, contentType = { _, _ -> "personal_poster" }) { index, item ->
+                PersonalPoster(
+                    item = item,
+                    rowKey = title,
+                    showFocusBorder = false,
+                    focusRequester = row.requester(index),
+                    modifier = row.itemModifier(index),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun PersonalPoster(item: PersonalItem, rowKey: String) {
+private fun PersonalPoster(
+    item: PersonalItem,
+    rowKey: String,
+    modifier: Modifier = Modifier,
+    showFocusBorder: Boolean = true,
+    focusRequester: FocusRequester = remember { FocusRequester() },
+) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
     val backdrop = LocalBackdrop.current
+    var isFocused by remember { mutableStateOf(false) }
+    val expanded = spec.isTv && isFocused
+    val cardWidth by animateDpAsState(
+        targetValue = if (expanded) spec.cardWidth else spec.posterWidth,
+        animationSpec = tween(150),
+        label = "personalPosterWidth",
+    )
+    val backdropImage = remember(item.backdropUrl, item.posterUrl) {
+        item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl
+    }
+    val imageUrl = if (expanded) backdropImage else item.posterUrl
+    val targetSize = if (expanded) {
+        spec.cardWidth to spec.cardHeight
+    } else {
+        spec.posterWidth to spec.posterHeight
+    }
+    val cardModifier = if (spec.isTv) {
+        modifier
+            .onFocusChanged { isFocused = it.hasFocus }
+            .size(cardWidth, spec.posterHeight)
+    } else {
+        modifier.size(spec.posterWidth, spec.posterHeight)
+    }
     FocusCard(
         onClick = { item.tmdbId?.let { actions.openTitle(item.kind, it) } },
-        modifier = Modifier.size(spec.posterWidth, spec.posterHeight),
+        modifier = cardModifier,
         restoreKey = "$rowKey|${item.key}",
         onFocused = { focusedTitle(item, releaseBadge(item))?.let { backdrop?.focus(it) } },
+        focusScale = if (spec.isTv) 1f else CARD_FOCUS_SCALE,
+        showFocusBorder = showFocusBorder,
+        focusRequester = focusRequester,
         onLongClick = { item.asCatalogItem()?.let(actions.titleMenu) },
     ) {
         Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = listOfNotNull(item.title, item.subtitle).joinToString(", ") }) {
             NetworkImage(
-                item.posterUrl,
+                imageUrl,
                 null,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
-                targetSize = spec.posterWidth to spec.posterHeight,
+                targetSize = targetSize,
             )
             PosterRatings(item.kind, item.tmdbId, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.tmdbId, Modifier.align(Alignment.TopEnd).padding(4.dp))

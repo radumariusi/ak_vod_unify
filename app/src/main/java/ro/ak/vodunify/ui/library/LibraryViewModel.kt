@@ -92,6 +92,11 @@ class LibraryViewModel @Inject constructor(
     private val filter = MutableStateFlow(LibraryFilter())
     private val rowLimits = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val gridLimit = MutableStateFlow(GRID_ITEMS)
+    private val manualRefreshTick = MutableStateFlow(0L)
+    private val _localSyncBusy = MutableStateFlow(false)
+    val localSyncBusy: StateFlow<Boolean> = _localSyncBusy.asStateFlow()
+    private val _syncMessage = MutableStateFlow<String?>(null)
+    val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
     private val names = tracking.trackers.associate { it.id to it.displayName } +
         ro.ak.vodunify.core.imports.ImportSources.labels +
         (ro.ak.vodunify.core.publish.LOCAL_SOURCE to LOCAL_LABEL)
@@ -100,12 +105,16 @@ class LibraryViewModel @Inject constructor(
     @Volatile private var computed = false
 
     private val snapshotsToSave = MutableSharedFlow<LibraryUiState>(replay = 1)
-    private val settingsAndRefresh = combine(prefs.settings, flow {
-        while (true) {
-            emit(System.currentTimeMillis())
-            delay(30 * 60_000L)
-        }
-    }) { settings, _ -> settings }
+    private val settingsAndRefresh = combine(
+        prefs.settings,
+        flow {
+            while (true) {
+                emit(System.currentTimeMillis())
+                delay(30 * 60_000L)
+            }
+        },
+        manualRefreshTick,
+    ) { settings, _, _ -> settings }
 
     private val fresh = combine(
         tracking.reconciled,
@@ -145,7 +154,15 @@ class LibraryViewModel @Inject constructor(
                     entry.tmdbId?.takeUnless { HiddenTitles.isHidden(raw.hidden, key, entry.lastAt) }
                         ?.let { ArtKey(TitleKind.TV, it, raw.settings.apiLanguage) }
                 }
-                (shown + series).distinct().filterNot { artCache[it]?.isFresh() == true }
+                val ratingBackfill = if (raw.filter.sort == LibrarySort.RATING) {
+                    raw.entries.take(500).mapNotNull { e ->
+                        e.ref.tmdbId?.takeUnless { HiddenTitles.isHidden(raw.hidden, e.titleKey, e.lastActivityAt) }
+                            ?.let { ArtKey(if (e.ref.type == "MOVIE") TitleKind.MOVIE else TitleKind.TV, it, raw.settings.apiLanguage) }
+                    }
+                } else {
+                    emptyList()
+                }
+                (shown + series + ratingBackfill).distinct().filterNot { artCache[it]?.isFresh() == true }
             }
             val holdingDiskSnapshot = !computed && snapshots.memory != null && missing.isNotEmpty()
             if (!holdingDiskSnapshot) {
@@ -183,8 +200,15 @@ class LibraryViewModel @Inject constructor(
             entries = LibraryLogic.mergeSeries(raw.entries, raw.series, totals)
                 .filterNot { HiddenTitles.isHidden(raw.hidden, it.titleKey, it.lastActivityAt) },
         )
+        fun entryKind(e: LibraryEntry) = if (e.ref.type == "MOVIE") TitleKind.MOVIE else TitleKind.TV
+        val titleOf: (LibraryEntry) -> String = { e ->
+            art(entryKind(e), e.ref.tmdbId, input.settings)?.title ?: e.ref.title.ifBlank { "Titlu necunoscut" }
+        }
+        val ratingOf: (LibraryEntry) -> Double? = { e ->
+            art(entryKind(e), e.ref.tmdbId, input.settings)?.rating
+        }
         fun toItems(list: List<LibraryEntry>, tab: LibraryTab): List<LibraryItem> = list.map { e ->
-            val kind = if (e.ref.type == "MOVIE") TitleKind.MOVIE else TitleKind.TV
+            val kind = entryKind(e)
             val art = art(kind, e.ref.tmdbId, input.settings)
             val series = input.series[e.titleKey]?.takeIf { kind == TitleKind.TV && e.resume == null }
             val total = totals[e.titleKey]
@@ -202,9 +226,15 @@ class LibraryViewModel @Inject constructor(
                 sources = e.sources.sorted().map { names[it] ?: it },
                 posterStage = stage,
                 rating = art?.rating,
+                backdropUrl = art?.backdropUrl,
             )
         }
-        val filtered = LibraryLogic.filter(input.entries, input.filter)
+        val filtered = LibraryLogic.sort(
+            LibraryLogic.filter(input.entries, input.filter),
+            input.filter.sort,
+            titleOf,
+            ratingOf,
+        )
         val rows = if (input.layout == LibraryLayout.ROWS) {
             // Câte un rând pe categorie și tip, ca în Acasă, cu încărcare progresivă pe măsură ce derulezi.
             LibraryTab.visible.filter { it != LibraryTab.ALL }.flatMap { tab ->
@@ -212,9 +242,10 @@ class LibraryViewModel @Inject constructor(
                 listOf(TitleKind.MOVIE to "Filme", TitleKind.TV to "Seriale").mapNotNull { (kind, label) ->
                     val part = inTab.filter { (it.ref.type == "MOVIE") == (kind == TitleKind.MOVIE) }
                     if (part.isEmpty() && tab != LibraryTab.WATCHLIST) null else {
+                        val sorted = LibraryLogic.sort(part, input.filter.sort, titleOf, ratingOf)
                         val title = if (tab == LibraryTab.WATCHLIST) "${tab.label} $label" else "${tab.label} · $label"
                         val limit = input.rowLimits[title] ?: ROW_ITEMS
-                        LibraryRow("$title (${part.size})", toItems(part.take(limit), tab), hasMore = part.size > limit)
+                        LibraryRow("$title (${sorted.size})", toItems(sorted.take(limit), tab), hasMore = sorted.size > limit)
                     }
                 }
             }
@@ -233,7 +264,7 @@ class LibraryViewModel @Inject constructor(
             ) +
                 tracking.trackers.filter { it.id in present }.map { SourceOption(it.id, it.displayName) } +
                 ro.ak.vodunify.core.imports.ImportSources.labels.filterKeys { it in present }.map { (id, label) -> SourceOption(id, label) },
-            counts = LibraryLogic.countsBySource(input.entries, input.filter.tab),
+            counts = LibraryLogic.countsBySource(input.entries, input.filter.tab, input.filter.kind),
             items = items,
             total = if (input.layout == LibraryLayout.ROWS) input.entries.size else filtered.size,
             layout = input.layout,
@@ -262,6 +293,11 @@ class LibraryViewModel @Inject constructor(
         val gridLimit: Int,
     )
 
+    fun toggleLayout() {
+        val next = if (UiPrefs.libraryLayout.value == LibraryLayout.ROWS) LibraryLayout.GRID else LibraryLayout.ROWS
+        UiPrefs.setLibraryLayout(next)
+    }
+
     fun selectTab(tab: LibraryTab) {
         gridLimit.value = GRID_ITEMS
         filter.value = filter.value.copy(tab = tab)
@@ -270,6 +306,22 @@ class LibraryViewModel @Inject constructor(
     fun selectSource(source: String?) {
         gridLimit.value = GRID_ITEMS
         filter.value = filter.value.copy(source = source)
+    }
+
+    fun selectSort(sort: LibrarySort) {
+        gridLimit.value = GRID_ITEMS
+        filter.value = filter.value.copy(sort = sort)
+    }
+
+    fun selectKind(kind: LibraryKindFilter) {
+        gridLimit.value = GRID_ITEMS
+        filter.value = filter.value.copy(kind = kind)
+    }
+
+    fun resetFilters() {
+        gridLimit.value = GRID_ITEMS
+        rowLimits.value = emptyMap()
+        filter.value = LibraryFilter()
     }
 
     fun loadMoreRow(rowKey: String) {
@@ -286,9 +338,31 @@ class LibraryViewModel @Inject constructor(
     val currentFilter: StateFlow<LibraryFilter> = filter.asStateFlow()
 
     fun syncNow() {
+        if (_localSyncBusy.value || driveSync.busy.value || tracking.status.value is SyncStatus.Running) return
         viewModelScope.launch {
-            if (ExternalTrackers.ENABLED) tracking.sync()
-            else if (driveConnected.value) runCatching { driveSync.syncNow() }
+            _syncMessage.value = null
+            when {
+                ExternalTrackers.ENABLED -> tracking.sync()
+                driveConnected.value -> {
+                    runCatching { driveSync.syncNow() }
+                        .onSuccess { _syncMessage.value = driveSync.status.value ?: "Sincronizat cu Google Drive" }
+                        .onFailure { err -> _syncMessage.value = err.message ?: "Eroare la sincronizarea cu Drive" }
+                }
+                else -> {
+                    _localSyncBusy.value = true
+                    try {
+                        tracking.reconcileNow()
+                        manualRefreshTick.update { it + 1L }
+                        _syncMessage.value = if (catalog.isConfigured) {
+                            "Actualizat local · Drive neconectat"
+                        } else {
+                            "Actualizat local · Drive și catalogul TMDb neconectate"
+                        }
+                    } finally {
+                        _localSyncBusy.value = false
+                    }
+                }
+            }
         }
     }
 
@@ -312,7 +386,7 @@ class LibraryViewModel @Inject constructor(
         all.forEach { item ->
             val id = item.tmdbId ?: return@forEach
             val key = ArtKey(item.kind, id, lang)
-            if (artCache[key] == null && item.posterUrl != null) {
+            if (artCache[key] == null && (item.posterUrl != null || item.backdropUrl != null)) {
                 artCache.put(
                     key,
                     CachedArt(
@@ -323,7 +397,7 @@ class LibraryViewModel @Inject constructor(
                             year = null,
                             overview = "",
                             posterUrl = item.posterUrl,
-                            backdropUrl = null,
+                            backdropUrl = item.backdropUrl,
                             rating = item.rating,
                         ),
                         loadedAt = 0L,

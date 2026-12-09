@@ -11,12 +11,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -29,7 +27,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -38,14 +35,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -66,6 +60,7 @@ import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.ErrorPanel
+import ro.ak.vodunify.ui.components.FixedFocusRow
 import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.GridFocusScroll
 import ro.ak.vodunify.ui.components.InfiniteGridEffect
@@ -241,10 +236,17 @@ private fun DiscoverTvScreen(
                 val rows = remember(state.items, cols.cols) { state.items.chunked(cols.cols) }
                 val gridHeight = rowHeight * 2
                 val returning = returningFocus()
-                val returningRow = remember(returning, state.items, cols.cols) {
+                val returningCoord = remember(returning, state.items, cols.cols) {
                     val key = returning?.cardKey ?: return@remember null
                     val idx = state.items.indexOfFirst { "discover|${it.mediaKey}" == key }
-                    if (idx >= 0) idx / cols.cols else null
+                    if (idx >= 0) (idx / cols.cols) to (idx % cols.cols) else null
+                }
+                val returningRow = returningCoord?.first
+                val returningCol = returningCoord?.second
+                LaunchedEffect(rows) {
+                    requesters.keys.removeAll { (r, c) ->
+                        r >= rows.size || c >= (rows.getOrNull(r)?.size ?: 0)
+                    }
                 }
                 LaunchedEffect(returning, returningRow, rows.size) {
                     val r = returningRow ?: return@LaunchedEffect
@@ -268,7 +270,7 @@ private fun DiscoverTvScreen(
                             LazyColumn(
                                 state = listState,
                                 userScrollEnabled = false,
-                                contentPadding = PaddingValues(horizontal = spec.screenPadding),
+                                contentPadding = PaddingValues(0.dp),
                                 verticalArrangement = Arrangement.spacedBy(0.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -317,32 +319,38 @@ private fun DiscoverTvScreen(
                                     key = { rowIdx, rowItems -> "$rowIdx:${rowItems.first().mediaKey}" },
                                     contentType = { _, _ -> "discover_row" },
                                 ) { rowIdx, rowItems ->
-                                    Row(
-                                        Modifier.fillMaxWidth().height(rowHeight).padding(top = 9.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(cols.horizontalGap),
-                                    ) {
-                                        rowItems.forEachIndexed { colIdx, item ->
-                                            val coord = rowIdx to colIdx
-                                            val req = remember(coord) { FocusRequester() }
-                                            DisposableEffect(requesters, coord, req) {
-                                                requesters[coord] = req
-                                                onDispose { requesters.remove(coord, req) }
-                                            }
-                                            Box(Modifier.size(spec.posterWidth, spec.posterHeight)) {
-                                                PosterCard(
-                                                    item = item,
-                                                    rowKey = "discover",
-                                                    fillCell = true,
-                                                    modifier = Modifier
-                                                        .focusRequester(req)
-                                                        .onFocusChanged { fs ->
-                                                            if (fs.isFocused) {
-                                                                focusState.row = rowIdx
-                                                                focusState.col = colIdx
-                                                            }
-                                                        },
-                                                )
-                                            }
+                                    val rowListState = rememberLazyListState()
+                                    FixedFocusRow(
+                                        state = rowListState,
+                                        itemCount = rowItems.size,
+                                        focusedWidth = spec.cardWidth,
+                                        focusedHeight = spec.cardHeight,
+                                        horizontalSpacing = cols.horizontalGap,
+                                        topPadding = 9.dp,
+                                        bottomPadding = 0.dp,
+                                        resetOnBlur = true,
+                                        isReturningTarget = returningRow == rowIdx,
+                                        returningIndex = if (returningRow == rowIdx) returningCol else null,
+                                        requesterAt = { colIdx -> requesters.getOrPut(rowIdx to colIdx) { FocusRequester() } },
+                                        onFocusedIndexChanged = { colIdx ->
+                                            focusState.row = rowIdx
+                                            focusState.col = colIdx
+                                        },
+                                        modifier = Modifier.fillMaxWidth().height(rowHeight),
+                                    ) { rowScope ->
+                                        itemsIndexed(
+                                            rowItems,
+                                            key = { _, item -> item.mediaKey },
+                                            contentType = { _, _ -> "poster" },
+                                        ) { colIdx, item ->
+                                            PosterCard(
+                                                item = item,
+                                                rowKey = "discover",
+                                                showTitleLogoOnFocus = true,
+                                                showFocusBorder = false,
+                                                focusRequester = rowScope.requester(colIdx),
+                                                modifier = rowScope.itemModifier(colIdx),
+                                            )
                                         }
                                     }
                                 }
@@ -503,19 +511,8 @@ private fun Filters(
             compact = compact,
         )
         if (f != DiscoverFilters(kind = f.kind)) {
-            if (compact) {
-                androidx.compose.runtime.CompositionLocalProvider(
-                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides Dp.Unspecified,
-                ) {
-                    OutlinedButton(
-                        onClick = viewModel::reset,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
-                    ) {
-                        Text("Șterge", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-            } else {
-                OutlinedButton(onClick = viewModel::reset) { Text("Șterge") }
+            OutlinedButton(onClick = viewModel::reset, compact = compact) {
+                Text("Șterge")
             }
         }
     }

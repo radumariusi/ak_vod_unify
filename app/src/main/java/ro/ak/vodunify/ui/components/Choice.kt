@@ -198,7 +198,7 @@ fun <T> Dropdown(
     val focused by interaction.collectIsFocusedAsState()
     val c = MaterialTheme.colorScheme
     val contentPad = if (compact) {
-        PaddingValues(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp)
+        CompactDropdownPadding
     } else {
         PaddingValues(start = 18.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
     }
@@ -237,7 +237,7 @@ fun <T> Dropdown(
                 Icon(
                     Icons.Filled.ArrowDropDown,
                     contentDescription = null,
-                    modifier = if (compact) Modifier.size(18.dp) else Modifier,
+                    modifier = if (compact) Modifier.size(CompactIconSize) else Modifier,
                 )
             }
         }

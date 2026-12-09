@@ -1,27 +1,36 @@
 package ro.ak.vodunify.ui.library
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ro.ak.vodunify.ui.components.CARD_FOCUS_SCALE
+import ro.ak.vodunify.ui.components.FixedFocusRow
+import ro.ak.vodunify.ui.components.LocalHomeRowKey
+import ro.ak.vodunify.ui.components.LocalTitleLogo
+import ro.ak.vodunify.ui.components.TitleLogo
 import ro.ak.vodunify.ui.components.tvGridColumns
 import ro.ak.vodunify.ui.discover.animateToDiscoverWindow
 import ro.ak.vodunify.ui.discover.discoverRowWindow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.semantics
 import ro.ak.vodunify.ui.components.PlatformBadge
 import ro.ak.vodunify.ui.components.PosterRatings
 import ro.ak.vodunify.ui.components.PosterViewingStatus
@@ -38,15 +47,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import ro.ak.vodunify.core.prefs.LibraryLayout
-import ro.ak.vodunify.ui.components.DefaultScroll
 import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.HomeRowFocus
@@ -69,8 +75,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import ro.ak.vodunify.ui.components.Button
 import androidx.compose.material3.CircularProgressIndicator
-import ro.ak.vodunify.ui.components.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import ro.ak.vodunify.ui.components.OutlinedButton
 import androidx.compose.material3.Text
@@ -110,18 +114,18 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     val spec = layoutSpec()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val status by viewModel.syncStatus.collectAsStateWithLifecycle()
-    val driveConnected by viewModel.driveConnected.collectAsStateWithLifecycle()
     val driveBusy by viewModel.driveSyncBusy.collectAsStateWithLifecycle()
-    val showSync = ro.ak.vodunify.core.connector.ExternalTrackers.ENABLED || driveConnected
-    val syncRunning = status is SyncStatus.Running || driveBusy
+    val localBusy by viewModel.localSyncBusy.collectAsStateWithLifecycle()
+    val syncMessage by viewModel.syncMessage.collectAsStateWithLifecycle()
+    val syncRunning = status is SyncStatus.Running || driveBusy || localBusy
     val actions = LocalCatalogActions.current
 
     if (state.layout == LibraryLayout.ROWS) {
-        LibraryRows(state, status, showSync, syncRunning, driveConnected, viewModel)
+        LibraryRows(state, status, syncRunning, syncMessage, viewModel)
         return
     }
     if (spec.isTv) {
-        LibraryTvGrid(state, status, showSync, syncRunning, driveConnected, viewModel)
+        LibraryTvGrid(state, status, syncRunning, syncMessage, viewModel)
         return
     }
     val groupedItems = state.filter.tab == LibraryTab.ALL || state.filter.tab == LibraryTab.WATCHLIST
@@ -181,38 +185,17 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
             item(span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Fără titlul „Lista mea” (e deja fila curentă din meniu).
-                    if (showSync) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (syncRunning) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            if (state.connected || driveConnected) {
-                                OutlinedButton(onClick = viewModel::syncNow, enabled = !syncRunning) { Text("Sincronizează") }
-                            }
-                        }
-                    }
+                    LibraryHeaderActions(
+                        state = state,
+                        syncRunning = syncRunning,
+                        showFilters = true,
+                        compact = false,
+                        viewModel = viewModel,
+                    )
                     (status as? SyncStatus.Failed)?.let {
                         Text(it.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Dropdown(
-                            label = null,
-                            value = state.filter.tab,
-                            options = LibraryTab.visible,
-                            optionLabel = { "Arată: ${it.label}" },
-                            onSelect = viewModel::selectTab,
-                            dialogTitle = "Ce arăți",
-                        )
-                        if (state.sources.size > 1 || state.filter.source != null) {
-                            val options = listOf<String?>(null) + state.sources.map { it.id }
-                            val labels = state.sources.associate { it.id to it.label }
-                            Dropdown(
-                                label = null,
-                                value = state.filter.source,
-                                options = options,
-                                optionLabel = { id -> "Sursa: " + (if (id == null) "Toate" else labels[id] ?: id) + " (${state.counts[id] ?: 0})" },
-                                onSelect = viewModel::selectSource,
-                                dialogTitle = "Sursa",
-                            )
-                        }
+                    } ?: syncMessage?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(
                         when {
@@ -282,13 +265,103 @@ private class TvLibraryGridRow(
     val emptyWatchlist: Boolean = false,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LibraryHeaderActions(
+    state: LibraryUiState,
+    syncRunning: Boolean,
+    showFilters: Boolean,
+    compact: Boolean,
+    viewModel: LibraryViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val gap = if (compact) 6.dp else 8.dp
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(gap),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp),
+    ) {
+        OutlinedButton(
+            onClick = viewModel::syncNow,
+            enabled = !syncRunning,
+            compact = compact,
+        ) { Text("Sincronizează") }
+        if (syncRunning) {
+            CircularProgressIndicator(
+                Modifier.size(if (compact) 18.dp else 20.dp).align(Alignment.CenterVertically),
+                strokeWidth = 2.dp,
+            )
+        }
+        OutlinedButton(
+            onClick = viewModel::toggleLayout,
+            compact = compact,
+        ) {
+            Text(if (state.layout == LibraryLayout.ROWS) "Aspect: Rânduri" else "Aspect: Grilă")
+        }
+        Dropdown(
+            label = null,
+            value = state.filter.sort,
+            options = LibrarySort.entries,
+            optionLabel = { "Ordine: ${it.label}" },
+            onSelect = viewModel::selectSort,
+            dialogTitle = "Ordonează după",
+            compact = compact,
+        )
+        if (showFilters) {
+            Dropdown(
+                label = null,
+                value = state.filter.kind,
+                options = LibraryKindFilter.entries,
+                optionLabel = { "Tip: ${it.label}" },
+                onSelect = viewModel::selectKind,
+                dialogTitle = "Tip titlu",
+                compact = compact,
+            )
+            Dropdown(
+                label = null,
+                value = state.filter.tab,
+                options = LibraryTab.visible,
+                optionLabel = { "Arată: ${it.label}" },
+                onSelect = viewModel::selectTab,
+                dialogTitle = "Ce arăți",
+                compact = compact,
+            )
+            if (state.sources.size > 1 || state.filter.source != null) {
+                val options = listOf<String?>(null) + state.sources.map { it.id }
+                val labels = state.sources.associate { it.id to it.label }
+                Dropdown(
+                    label = null,
+                    value = state.filter.source,
+                    options = options,
+                    optionLabel = { id -> "Sursa: " + (if (id == null) "Toate" else labels[id] ?: id) + " (${state.counts[id] ?: 0})" },
+                    onSelect = viewModel::selectSource,
+                    dialogTitle = "Sursa",
+                    compact = compact,
+                )
+            }
+        }
+        val hasActiveFilters = if (showFilters) {
+            state.filter != LibraryFilter()
+        } else {
+            state.filter.sort != LibrarySort.RECENT
+        }
+        if (hasActiveFilters) {
+            OutlinedButton(
+                onClick = {
+                    if (showFilters) viewModel.resetFilters() else viewModel.selectSort(LibrarySort.RECENT)
+                },
+                compact = compact,
+            ) { Text("Șterge") }
+        }
+    }
+}
+
 @Composable
 private fun LibraryTvHeader(
     state: LibraryUiState,
     status: SyncStatus,
-    showSync: Boolean,
     syncRunning: Boolean,
-    driveConnected: Boolean,
+    syncMessage: String?,
     showFilters: Boolean,
     viewModel: LibraryViewModel,
 ) {
@@ -297,35 +370,16 @@ private fun LibraryTvHeader(
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (showSync && (state.connected || driveConnected)) {
-                OutlinedButton(onClick = viewModel::syncNow, enabled = !syncRunning) { Text("Sincronizează") }
-                if (syncRunning) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            }
-            if (showFilters) {
-                Dropdown(
-                    label = null,
-                    value = state.filter.tab,
-                    options = LibraryTab.visible,
-                    optionLabel = { "Arată: ${it.label}" },
-                    onSelect = viewModel::selectTab,
-                    dialogTitle = "Ce arăți",
-                )
-                if (state.sources.size > 1 || state.filter.source != null) {
-                    val options = listOf<String?>(null) + state.sources.map { it.id }
-                    val labels = state.sources.associate { it.id to it.label }
-                    Dropdown(
-                        label = null,
-                        value = state.filter.source,
-                        options = options,
-                        optionLabel = { id -> "Sursa: " + (if (id == null) "Toate" else labels[id] ?: id) + " (${state.counts[id] ?: 0})" },
-                        onSelect = viewModel::selectSource,
-                        dialogTitle = "Sursa",
-                    )
-                }
-            }
-            Spacer(Modifier.weight(1f))
+            LibraryHeaderActions(
+                state = state,
+                syncRunning = syncRunning,
+                showFilters = showFilters,
+                compact = true,
+                viewModel = viewModel,
+                modifier = Modifier.weight(1f),
+            )
             if (state.total > 0) {
                 val countLabel = if (state.layout != LibraryLayout.ROWS && state.items.isNotEmpty() && state.total > state.items.size) {
                     "${state.items.size} din ${state.total} titluri"
@@ -342,6 +396,8 @@ private fun LibraryTvHeader(
         }
         (status as? SyncStatus.Failed)?.let {
             Text(it.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        } ?: syncMessage?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -350,9 +406,8 @@ private fun LibraryTvHeader(
 private fun LibraryTvGrid(
     state: LibraryUiState,
     status: SyncStatus,
-    showSync: Boolean,
     syncRunning: Boolean,
-    driveConnected: Boolean,
+    syncMessage: String?,
     viewModel: LibraryViewModel,
 ) {
     val spec = layoutSpec()
@@ -366,9 +421,14 @@ private fun LibraryTvGrid(
     val targetRowState = remember { arrayOfNulls<Int>(1) }
     val scrollJobState = remember { arrayOfNulls<Job>(1) }
     TabBackToStart { listState.scrollToItem(0) }
+    LaunchedEffect(state.filter) {
+        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+            listState.scrollToItem(0)
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
-        LibraryTvHeader(state, status, showSync, syncRunning, driveConnected, showFilters = true, viewModel)
+        LibraryTvHeader(state, status, syncRunning, syncMessage, showFilters = true, viewModel)
         when {
             state.loading -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             !state.connected -> Column(Modifier.weight(1f).padding(horizontal = spec.screenPadding, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -408,10 +468,15 @@ private fun LibraryTvGrid(
                     }
                 }
                 val returning = returningFocus()
-                val returningRow = remember(returning, gridRows) {
+                val returningCoord = remember(returning, gridRows) {
                     val key = returning?.cardKey ?: return@remember null
-                    gridRows.indexOfFirst { row -> row.items.any { "library|${it.key}" == key } }.takeIf { it >= 0 }
+                    for (rIdx in gridRows.indices) {
+                        val cIdx = gridRows[rIdx].items.indexOfFirst { "library|${it.key}" == key }
+                        if (cIdx >= 0) return@remember rIdx to cIdx
+                    }
+                    null
                 }
+                val returningRow = returningCoord?.first
                 LaunchedEffect(returning, returningRow, gridRows.size) {
                     val r = returningRow ?: return@LaunchedEffect
                     val win = discoverRowWindow(listState.firstVisibleItemIndex, r, visibleRows = 2, totalRows = gridRows.size)
@@ -437,10 +502,15 @@ private fun LibraryTvGrid(
                                         else -> return@onPreviewKeyEvent false
                                     }
                                     val baseRow = targetRowState[0] ?: focusPos[0]
-                                    if (baseRow < 0) return@onPreviewKeyEvent false
+                                    if (baseRow !in gridRows.indices) return@onPreviewKeyEvent false
                                     var nextRow = baseRow + step
                                     while (nextRow in gridRows.indices && gridRows[nextRow].items.isEmpty()) nextRow += step
-                                    if (nextRow < 0) return@onPreviewKeyEvent false
+                                    if (nextRow < 0) {
+                                        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset != 0) {
+                                            scope.launch { listState.scrollToItem(0) }
+                                        }
+                                        return@onPreviewKeyEvent false
+                                    }
                                     val rowItems = gridRows.getOrNull(nextRow)?.items ?: return@onPreviewKeyEvent true
                                     val nextCol = focusPos[1].coerceAtMost(rowItems.lastIndex)
                                     val targetCoord = nextRow to nextCol
@@ -469,35 +539,53 @@ private fun LibraryTvGrid(
                                 },
                         ) {
                             itemsIndexed(gridRows, key = { _, r -> r.key }, contentType = { _, r -> if (r.emptyWatchlist) "empty" else "grid_row" }) { rowIdx, row ->
-                                Column(Modifier.fillMaxWidth().height(rowHeight)) {
-                                    if (row.title != null) SectionTitle(row.title, compact = true) else if (groupedItems) Spacer(Modifier.height(23.dp))
-                                    if (row.emptyWatchlist) {
-                                        EmptyWatchlist(Modifier.padding(horizontal = spec.screenPadding, vertical = 8.dp))
-                                    } else {
-                                        Row(
-                                            Modifier.fillMaxWidth().padding(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding),
-                                            horizontalArrangement = Arrangement.spacedBy(cols.horizontalGap),
-                                        ) {
-                                            row.items.forEachIndexed { colIdx, item ->
+                                if (row.emptyWatchlist) {
+                                    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                                        if (row.title != null) SectionTitle(row.title, compact = true) else if (groupedItems) Spacer(Modifier.height(23.dp))
+                                        EmptyWatchlist(Modifier.padding(horizontal = spec.screenPadding, vertical = 6.dp))
+                                    }
+                                } else {
+                                    Column(Modifier.fillMaxWidth().height(rowHeight)) {
+                                        if (row.title != null) SectionTitle(row.title, compact = true) else if (groupedItems) Spacer(Modifier.height(23.dp))
+                                        val rowState = rememberLazyListState()
+                                        val isReturningRow = returningCoord?.first == rowIdx
+                                        val returningCol = returningCoord?.second?.takeIf { isReturningRow }
+                                        DisposableEffect(requesters, rowIdx, row.items.size) {
+                                            onDispose {
+                                                requesters.keys.removeAll { it.first == rowIdx && it.second >= row.items.size }
+                                            }
+                                        }
+                                        FixedFocusRow(
+                                            state = rowState,
+                                            itemCount = row.items.size,
+                                            focusedWidth = spec.cardWidth,
+                                            focusedHeight = spec.cardHeight,
+                                            horizontalSpacing = cols.horizontalGap,
+                                            topPadding = 9.dp,
+                                            bottomPadding = 0.dp,
+                                            resetOnBlur = true,
+                                            isReturningTarget = isReturningRow,
+                                            returningIndex = returningCol,
+                                            requesterAt = { colIdx -> requesters.getOrPut(rowIdx to colIdx) { FocusRequester() } },
+                                            onFocusedIndexChanged = { colIdx ->
+                                                focusPos[0] = rowIdx
+                                                focusPos[1] = colIdx
+                                            },
+                                        ) { focusRow ->
+                                            itemsIndexed(row.items, key = { _, it -> it.key }, contentType = { _, _ -> "library_card" }) { colIdx, item ->
                                                 val coord = rowIdx to colIdx
-                                                val req = remember(coord) { FocusRequester() }
+                                                val req = focusRow.requester(colIdx)
                                                 DisposableEffect(requesters, coord, req) {
                                                     requesters[coord] = req
                                                     onDispose { requesters.remove(coord, req) }
                                                 }
-                                                Box(
-                                                    Modifier
-                                                        .size(spec.posterWidth, spec.posterHeight)
-                                                        .focusRequester(req)
-                                                        .onFocusChanged { fs ->
-                                                            if (fs.hasFocus) {
-                                                                focusPos[0] = rowIdx
-                                                                focusPos[1] = colIdx
-                                                            }
-                                                        },
-                                                ) {
-                                                    LibraryCard(item, rowKey = "library", fillCell = true)
-                                                }
+                                                LibraryCard(
+                                                    item = item,
+                                                    rowKey = "library",
+                                                    showFocusBorder = false,
+                                                    focusRequester = req,
+                                                    modifier = focusRow.itemModifier(colIdx),
+                                                )
                                             }
                                         }
                                     }
@@ -511,14 +599,13 @@ private fun LibraryTvGrid(
     }
 }
 
-/** Lista mea pe rânduri orizontale, câte unul pe categorie și tip (ca în Acasă), fără filtre. */
+/** Lista mea pe rânduri orizontale, câte unul pe categorie și tip (ca în Acasă). */
 @Composable
 private fun LibraryRows(
     state: LibraryUiState,
     status: SyncStatus,
-    header: Boolean,
     syncRunning: Boolean,
-    driveConnected: Boolean,
+    syncMessage: String?,
     viewModel: LibraryViewModel,
 ) {
     val spec = layoutSpec()
@@ -538,18 +625,23 @@ private fun LibraryRows(
     Column(Modifier.fillMaxSize()) {
         // Fără titlul „Lista mea” deasupra primului rând (e deja fila curentă din meniu).
         if (spec.isTv) {
-            if (header || state.total > 0) {
-                LibraryTvHeader(state, status, showSync = header, syncRunning = syncRunning, driveConnected = driveConnected, showFilters = false, viewModel = viewModel)
-            }
-        } else if (header) {
-            Row(
-                Modifier.padding(horizontal = spec.screenPadding, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            LibraryTvHeader(state, status, syncRunning, syncMessage, showFilters = false, viewModel = viewModel)
+        } else {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (syncRunning) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                if (state.connected) {
-                    OutlinedButton(onClick = viewModel::syncNow, enabled = !syncRunning) { Text("Sincronizează") }
+                LibraryHeaderActions(
+                    state = state,
+                    syncRunning = syncRunning,
+                    showFilters = false,
+                    compact = false,
+                    viewModel = viewModel,
+                )
+                (status as? SyncStatus.Failed)?.let {
+                    Text(it.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                } ?: syncMessage?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -594,35 +686,48 @@ private fun LibraryRows(
                                 contentType = { _, row -> if (row.items.isEmpty()) "empty_row" else "library_row" },
                             ) { index, row ->
                                 if (row.items.isEmpty()) {
-                                    Column(if (spec.isTv) Modifier.height(rowHeight) else Modifier) {
+                                    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                                         SectionTitle(row.title, compact = spec.isTv)
-                                        EmptyWatchlist(Modifier.padding(horizontal = spec.screenPadding, vertical = 8.dp))
+                                        EmptyWatchlist(Modifier.padding(horizontal = spec.screenPadding, vertical = 6.dp))
                                     }
                                 } else HomeRowFocus(row.key, index) {
                                     Column(if (spec.isTv) Modifier.height(rowHeight) else Modifier) {
                                         SectionTitle(row.title, compact = spec.isTv)
-                                        DefaultScroll {
-                                            val rowState = rememberRestoringRowState(row.key, row.items) { it.key }
-                                            InfiniteRowEffect(
-                                                rowState,
-                                                hasMore = row.hasMore,
-                                                loading = false,
-                                                onLoadMore = { viewModel.loadMoreRow(row.key) },
-                                            )
-                                            TrackScrollState({ rowState.isScrollInProgress }) {
-                                                LazyRow(
-                                                    state = rowState,
-                                                    contentPadding = if (spec.isTv) {
-                                                        PaddingValues(start = spec.screenPadding, top = 8.dp, end = spec.screenPadding, bottom = 8.dp)
-                                                    } else {
-                                                        PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp)
-                                                    },
-                                                    horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-                                                ) {
-                                                    items(row.items, key = { it.key }, contentType = { "library_card" }) { item ->
-                                                        LibraryCard(item, rowKey = row.key)
-                                                    }
-                                                }
+                                        val rowState = rememberRestoringRowState(row.key, row.items) { it.key }
+                                        InfiniteRowEffect(
+                                            rowState,
+                                            hasMore = row.hasMore,
+                                            loading = false,
+                                            onLoadMore = { viewModel.loadMoreRow(row.key) },
+                                        )
+                                        val rowReturning = returningFocus()
+                                        val homeRow = LocalHomeRowKey.current
+                                        val returningIndex = remember(rowReturning, homeRow, row.key, row.items) {
+                                            val target = rowReturning?.takeIf { it.homeRow == homeRow }?.cardKey
+                                                ?.takeIf { it.startsWith("${row.key}|") }
+                                                ?.removePrefix("${row.key}|")
+                                                ?: return@remember null
+                                            row.items.indexOfFirst { it.key == target }.takeIf { it >= 0 }
+                                        }
+                                        FixedFocusRow(
+                                            state = rowState,
+                                            itemCount = row.items.size,
+                                            focusedWidth = spec.cardWidth,
+                                            focusedHeight = spec.cardHeight,
+                                            horizontalSpacing = rowSpacing(),
+                                            topPadding = if (spec.isTv) 8.dp else 12.dp,
+                                            bottomPadding = if (spec.isTv) 8.dp else 12.dp,
+                                            isReturningTarget = returningIndex != null,
+                                            returningIndex = returningIndex,
+                                        ) { focusRow ->
+                                            itemsIndexed(row.items, key = { _, it -> it.key }, contentType = { _, _ -> "library_card" }) { idx, item ->
+                                                LibraryCard(
+                                                    item = item,
+                                                    rowKey = row.key,
+                                                    showFocusBorder = false,
+                                                    focusRequester = focusRow.requester(idx),
+                                                    modifier = focusRow.itemModifier(idx),
+                                                )
                                             }
                                         }
                                     }
@@ -642,16 +747,51 @@ private fun EmptyWatchlist(modifier: Modifier = Modifier) {
         color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+private val LibraryCardFocusScrim = Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xCC000000))
+
 @Composable
-private fun LibraryCard(item: LibraryItem, rowKey: String = "library", fillCell: Boolean = false) {
+private fun LibraryCard(
+    item: LibraryItem,
+    rowKey: String = "library",
+    fillCell: Boolean = false,
+    showFocusBorder: Boolean = true,
+    focusRequester: FocusRequester = remember { FocusRequester() },
+    modifier: Modifier = Modifier,
+) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
+    val canExpand = spec.isTv && !fillCell
+    var isFocused by remember { mutableStateOf(false) }
+    val expanded = canExpand && isFocused
+    val cardWidth by animateDpAsState(
+        targetValue = if (expanded) spec.cardWidth else spec.posterWidth,
+        animationSpec = tween(150),
+        label = "libraryCardWidth",
+    )
+    val backdropImage = remember(item.backdropUrl, item.posterUrl) {
+        item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl
+    }
+    val imageUrl = if (expanded) backdropImage else item.posterUrl
+    val resolvedTargetSize = if (expanded) {
+        spec.cardWidth to spec.cardHeight
+    } else {
+        spec.posterWidth to spec.posterHeight
+    }
+    val cardModifier = when {
+        fillCell -> modifier.fillMaxWidth().aspectRatio(2f / 3)
+        spec.isTv -> modifier
+            .onFocusChanged { isFocused = it.hasFocus }
+            .size(cardWidth, spec.posterHeight)
+        else -> modifier.wrapContentSize().size(spec.posterWidth, spec.posterHeight)
+    }
     // Fără text sub poster (ca peste tot): episodul / progresul stă pe poster.
     FocusCard(
         onClick = { item.tmdbId?.let { actions.openTitle(item.kind, it) } },
-        modifier = if (fillCell) Modifier.fillMaxWidth().aspectRatio(2f / 3) else
-            Modifier.wrapContentSize().size(spec.posterWidth, spec.posterHeight),
+        modifier = cardModifier,
         restoreKey = "$rowKey|${item.key}",
+        focusScale = if (spec.isTv) 1f else CARD_FOCUS_SCALE,
+        showFocusBorder = showFocusBorder,
+        focusRequester = focusRequester,
         // OK ținut apăsat: meniul titlului (scoate din Lista mea, văzut / nevăzut, Continuă vizionarea).
         onLongClick = {
             item.tmdbId?.let { id ->
@@ -663,7 +803,7 @@ private fun LibraryCard(item: LibraryItem, rowKey: String = "library", fillCell:
                         year = null,
                         overview = "",
                         posterUrl = item.posterUrl,
-                        backdropUrl = null,
+                        backdropUrl = item.backdropUrl,
                         rating = item.rating,
                     ),
                 )
@@ -672,20 +812,55 @@ private fun LibraryCard(item: LibraryItem, rowKey: String = "library", fillCell:
     ) {
         Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = listOf(item.title, item.subtitle).filter { it.isNotBlank() }.joinToString(", ") }) {
             NetworkImage(
-                item.posterUrl,
+                imageUrl,
                 null,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
-                targetSize = spec.posterWidth to spec.posterHeight,
+                targetSize = resolvedTargetSize,
             )
+            if (expanded) {
+                Box(Modifier.fillMaxSize().background(LibraryCardFocusScrim))
+            }
             PosterRatings(item.kind, item.tmdbId, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.tmdbId, Modifier.align(Alignment.TopEnd).padding(4.dp), stage = item.posterStage)
-            // Jos, ca pe toate posterele: sigla aplicației și eticheta (episodul / progresul).
             val hasBar = item.showsProgress && item.progress != null
+            if (expanded) {
+                val logoLookup = LocalTitleLogo.current
+                val cachedLogo = remember(logoLookup, item.kind, item.tmdbId) {
+                    item.tmdbId?.let { logoLookup?.peek(item.kind, it) }
+                }
+                var fetchedLogo by remember(logoLookup, item.kind, item.tmdbId) { mutableStateOf<String?>(null) }
+                if (cachedLogo == null && fetchedLogo == null && logoLookup != null && item.tmdbId != null) {
+                    LaunchedEffect(logoLookup, item.kind, item.tmdbId) {
+                        delay(120)
+                        fetchedLogo = logoLookup.load(item.kind, item.tmdbId) ?: ""
+                    }
+                }
+                val logo = cachedLogo ?: fetchedLogo
+                TitleLogo(
+                    title = item.title,
+                    logoUrl = logo?.ifEmpty { null },
+                    height = 40.dp,
+                    maxWidth = 176.dp,
+                    textStyle = MaterialTheme.typography.titleMedium,
+                    pending = logoLookup != null && item.tmdbId != null && logo == null,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 10.dp, end = 10.dp, bottom = if (hasBar) 10.dp else 8.dp),
+                )
+            }
+            // Jos, ca pe toate posterele: sigla aplicației și eticheta (episodul / progresul).
             PlatformBadge(
                 item.kind,
                 item.tmdbId,
-                Modifier.align(Alignment.BottomStart).padding(start = 4.dp, end = 4.dp, bottom = if (hasBar) 8.dp else 4.dp),
+                Modifier
+                    .align(if (expanded) Alignment.BottomEnd else Alignment.BottomStart)
+                    .then(if (expanded) Modifier.widthIn(max = 104.dp) else Modifier)
+                    .padding(
+                        start = 4.dp,
+                        end = if (expanded) 8.dp else 4.dp,
+                        bottom = if (expanded) (if (hasBar) 10.dp else 8.dp) else (if (hasBar) 8.dp else 4.dp),
+                    ),
                 stage = item.posterStage,
                 label = item.subtitle,
             )

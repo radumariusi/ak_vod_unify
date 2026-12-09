@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
@@ -239,17 +240,18 @@ private fun CalendarToolbar(
     onFilters: (Boolean) -> Unit,
 ) {
     val spec = layoutSpec()
+    val compact = spec.isTv
     val selectors: @Composable () -> Unit = {
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             val centered = Modifier.align(Alignment.CenterVertically)
-            Dropdown(null, state.tab, CalendarTab.entries, { it.label }, viewModel::setTab, centered, dialogTitle = "Arată")
-            Dropdown(null, state.mode, CalendarMode.entries, { it.label }, viewModel::setMode, centered, dialogTitle = "Perioada")
-            val padding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-            OutlinedButton(onClick = { onFilters(true) }, modifier = centered, contentPadding = padding) { Text("Filtre") }
-            OutlinedButton(onClick = viewModel::reload, modifier = centered, contentPadding = padding) { Text("Reîncarcă") }
+            Dropdown(null, state.tab, CalendarTab.entries, { it.label }, viewModel::setTab, centered, dialogTitle = "Arată", compact = compact)
+            Dropdown(null, state.mode, CalendarMode.entries, { it.label }, viewModel::setMode, centered, dialogTitle = "Perioada", compact = compact)
+            val buttonPadding = if (compact) ButtonDefaults.ContentPadding else PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+            OutlinedButton(onClick = { onFilters(true) }, modifier = centered, contentPadding = buttonPadding, compact = compact) { Text("Filtre") }
+            OutlinedButton(onClick = viewModel::reload, modifier = centered, contentPadding = buttonPadding, compact = compact) { Text("Reîncarcă") }
         }
     }
     Column(
@@ -280,8 +282,9 @@ private fun CalendarToolbar(
 
 @Composable
 private fun CalendarDateControls(state: CalendarUiState, viewModel: CalendarViewModel, modifier: Modifier) {
+    val compact = layoutSpec().isTv
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = viewModel::previous) {
+        IconButton(onClick = viewModel::previous, compact = compact) {
             Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "Perioada anterioară")
         }
         Text(
@@ -296,12 +299,13 @@ private fun CalendarDateControls(state: CalendarUiState, viewModel: CalendarView
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
-        IconButton(onClick = viewModel::next) {
+        IconButton(onClick = viewModel::next, compact = compact) {
             Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "Perioada următoare")
         }
         OutlinedButton(
             onClick = viewModel::goToToday,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            contentPadding = if (compact) ButtonDefaults.ContentPadding else PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            compact = compact,
         ) { Text("Azi") }
     }
 }
