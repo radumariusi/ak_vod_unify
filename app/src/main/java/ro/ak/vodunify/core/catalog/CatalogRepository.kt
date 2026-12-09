@@ -680,28 +680,130 @@ class CatalogRepository @Inject constructor(
 
     // ---------- Căutare ----------
 
-    /** Genurile pentru filme sau pentru seriale (Descoperă). */
+    /** Genurile pentru filme, seriale sau ambele (Descoperă). */
+    suspend fun genresFor(kind: DiscoverKind, settings: CatalogSettings): List<Genre> = when (kind) {
+        DiscoverKind.MOVIE -> genresFor(TitleKind.MOVIE, settings)
+        DiscoverKind.TV -> genresFor(TitleKind.TV, settings)
+        DiscoverKind.ALL -> coroutineScope {
+            val m = async { genresFor(TitleKind.MOVIE, settings) }
+            val t = async { genresFor(TitleKind.TV, settings) }
+            (m.await() + t.await())
+                .distinctBy { it.name.lowercase() }
+                .sortedBy { it.name }
+        }
+    }
+
     suspend fun genresFor(kind: TitleKind, settings: CatalogSettings): List<Genre> =
         tmdb.get("genre/${kind.path}/list", mapOf("language" to settings.apiLanguage), TmdbGenreList.serializer(), TmdbClient.LONG_TTL)
             .genres.map { Genre(it.id, it.name.replaceFirstChar { c -> c.uppercase() }) }.sortedBy { it.name }
 
+    private suspend fun resolveGenreIdForKind(
+        genreId: Int?,
+        allGenres: Map<TitleKind, List<Genre>>,
+        targetKind: TitleKind,
+    ): Pair<Int?, Boolean> {
+        if (genreId == null) return null to true
+        val targetList = allGenres[targetKind].orEmpty()
+        if (targetList.any { it.id == genreId }) return genreId to true
+        val sourceName = allGenres.values.flatten().firstOrNull { it.id == genreId }?.name?.lowercase() ?: return genreId to false
+        val matched = targetList.firstOrNull { g ->
+            val n = g.name.lowercase()
+            n == sourceName || n.contains(sourceName) || sourceName.contains(n)
+        }
+        return if (matched != null) matched.id to true else null to false
+    }
+
     /** Descoperă: răspunsul din cache-ul local (inclusiv expirat), pentru afișare instantanee la schimbarea filtrelor. */
     suspend fun cachedDiscoverTitles(filters: DiscoverFilters, settings: CatalogSettings, page: Int): CachedValue<SearchPage>? {
-        val cached = tmdb.getCached(
-            "discover/${filters.kind.path}",
-            DiscoverQuery.params(filters, page, settings.apiLanguage),
-            TmdbPage.serializer(TmdbListItem.serializer()),
-        ) ?: return null
-        val r = cached.value
-        val items = TmdbMappers.items(r.results, settings.language, filters.kind)
-        return CachedValue(SearchPage(items.map { SearchResult.Title(it) }, r.page, minOf(r.totalPages, 500)), cached.fresh)
+        return when (filters.kind) {
+            DiscoverKind.MOVIE, DiscoverKind.TV -> {
+                val tk = if (filters.kind == DiscoverKind.TV) TitleKind.TV else TitleKind.MOVIE
+                val cached = tmdb.getCached(
+                    "discover/${tk.path}",
+                    DiscoverQuery.params(filters, page, settings.apiLanguage, targetKind = tk),
+                    TmdbPage.serializer(TmdbListItem.serializer()),
+                ) ?: return null
+                val r = cached.value
+                val items = TmdbMappers.items(r.results, settings.language, tk)
+                CachedValue(SearchPage(items.map { SearchResult.Title(it) }, r.page, minOf(r.totalPages, 500)), cached.fresh)
+            }
+            DiscoverKind.ALL -> {
+                if (filters.genreId != null || filters.excludeGenreId != null) return null
+                val mc = tmdb.getCached(
+                    "discover/movie",
+                    DiscoverQuery.params(filters, page, settings.apiLanguage, targetKind = TitleKind.MOVIE),
+                    TmdbPage.serializer(TmdbListItem.serializer()),
+                )
+                val tc = tmdb.getCached(
+                    "discover/tv",
+                    DiscoverQuery.params(filters, page, settings.apiLanguage, targetKind = TitleKind.TV),
+                    TmdbPage.serializer(TmdbListItem.serializer()),
+                )
+                if (mc == null || tc == null) return null
+                val movies = TmdbMappers.items(mc.value.results, settings.language, TitleKind.MOVIE)
+                val shows = TmdbMappers.items(tc.value.results, settings.language, TitleKind.TV)
+                val merged = DiscoverQuery.mergeAll(movies, shows, filters.sort)
+                val pages = maxOf(mc.value.totalPages, tc.value.totalPages).coerceAtMost(500)
+                CachedValue(
+                    SearchPage(merged.map { SearchResult.Title(it) }, page, pages),
+                    fresh = mc.fresh && tc.fresh,
+                )
+            }
+        }
     }
 
     /** Descoperă: /discover cu toate filtrele, o pagină. */
     suspend fun discoverTitles(filters: DiscoverFilters, settings: CatalogSettings, page: Int): SearchPage {
-        val r = list("discover/${filters.kind.path}", DiscoverQuery.params(filters, page, settings.apiLanguage))
-        val items = TmdbMappers.items(r.results, settings.language, filters.kind)
-        return SearchPage(items.map { SearchResult.Title(it) }, r.page, minOf(r.totalPages, 500))
+        return when (filters.kind) {
+            DiscoverKind.MOVIE, DiscoverKind.TV -> {
+                val tk = if (filters.kind == DiscoverKind.TV) TitleKind.TV else TitleKind.MOVIE
+                val r = list("discover/${tk.path}", DiscoverQuery.params(filters, page, settings.apiLanguage, targetKind = tk))
+                val items = TmdbMappers.items(r.results, settings.language, tk)
+                SearchPage(items.map { SearchResult.Title(it) }, r.page, minOf(r.totalPages, 500))
+            }
+            DiscoverKind.ALL -> coroutineScope {
+                val genreMap = if (filters.genreId != null || filters.excludeGenreId != null) {
+                    val m = async { runCatching { genresFor(TitleKind.MOVIE, settings) }.getOrDefault(emptyList()) }
+                    val t = async { runCatching { genresFor(TitleKind.TV, settings) }.getOrDefault(emptyList()) }
+                    mapOf(TitleKind.MOVIE to m.await(), TitleKind.TV to t.await())
+                } else {
+                    emptyMap()
+                }
+                val (mGenre, mMatch) = resolveGenreIdForKind(filters.genreId, genreMap, TitleKind.MOVIE)
+                val (tGenre, tMatch) = resolveGenreIdForKind(filters.genreId, genreMap, TitleKind.TV)
+                val (mExcl, _) = resolveGenreIdForKind(filters.excludeGenreId, genreMap, TitleKind.MOVIE)
+                val (tExcl, _) = resolveGenreIdForKind(filters.excludeGenreId, genreMap, TitleKind.TV)
+                val mDeferred = if (mMatch) async {
+                    list(
+                        "discover/movie",
+                        DiscoverQuery.params(
+                            filters, page, settings.apiLanguage,
+                            targetKind = TitleKind.MOVIE,
+                            genreIdOverride = mGenre,
+                            excludeGenreIdOverride = mExcl,
+                        ),
+                    )
+                } else null
+                val tDeferred = if (tMatch) async {
+                    list(
+                        "discover/tv",
+                        DiscoverQuery.params(
+                            filters, page, settings.apiLanguage,
+                            targetKind = TitleKind.TV,
+                            genreIdOverride = tGenre,
+                            excludeGenreIdOverride = tExcl,
+                        ),
+                    )
+                } else null
+                val mp = mDeferred?.await()
+                val tp = tDeferred?.await()
+                val movies = mp?.results?.let { TmdbMappers.items(it, settings.language, TitleKind.MOVIE) }.orEmpty()
+                val shows = tp?.results?.let { TmdbMappers.items(it, settings.language, TitleKind.TV) }.orEmpty()
+                val merged = DiscoverQuery.mergeAll(movies, shows, filters.sort)
+                val totalPages = maxOf(mp?.totalPages ?: 0, tp?.totalPages ?: 0).coerceIn(1, 500)
+                SearchPage(merged.map { SearchResult.Title(it) }, page, totalPages)
+            }
+        }
     }
 
     suspend fun genres(settings: CatalogSettings): List<Genre> = coroutineScope {

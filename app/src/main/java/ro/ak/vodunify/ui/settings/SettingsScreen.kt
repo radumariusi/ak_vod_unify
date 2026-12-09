@@ -6,8 +6,10 @@ import ro.ak.vodunify.ui.theme.GlassActive
 import ro.ak.vodunify.ui.theme.GlassIdle
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.OnOffDropdown
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -28,8 +30,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import ro.ak.vodunify.ui.navigation.TabBackToStart
-import ro.ak.vodunify.ui.components.restoreCardFocus
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,13 +38,25 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ro.ak.vodunify.ui.components.restoreCardFocus
+import ro.ak.vodunify.ui.navigation.TabBackToStart
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -136,9 +148,22 @@ fun SettingsScreen(
     }
 
     val current = selected ?: SettingsCategory.APP
+    val categoryRequesters = remember { SettingsCategory.visible.associateWith { FocusRequester() } }
+    var inRightPane by remember { mutableStateOf(false) }
+    BackHandler(enabled = spec.isTv && inRightPane) {
+        runCatching { categoryRequesters[current]?.requestFocus() }
+    }
+    @OptIn(ExperimentalComposeUiApi::class)
     Row(Modifier.fillMaxSize().padding(start = spec.screenPadding, top = 16.dp)) {
         Column(
-            Modifier.width(300.dp).fillMaxHeight().verticalScroll(categoryScroll),
+            Modifier
+                .width(300.dp)
+                .fillMaxHeight()
+                .verticalScroll(categoryScroll)
+                .focusProperties {
+                    enter = { categoryRequesters[current] ?: FocusRequester.Default }
+                }
+                .focusGroup(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             SettingsCategory.visible.forEach { cat ->
@@ -148,6 +173,14 @@ fun SettingsScreen(
                     cat,
                     selected = activeCat,
                     selectOnFocus = spec.isTv,
+                    modifier = Modifier
+                        .focusRequester(categoryRequesters.getValue(cat))
+                        .onPreviewKeyEvent { event ->
+                            if (spec.isTv && event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
+                                selectedName = cat.name
+                            }
+                            false
+                        },
                     onFocusSelect = { focusedName = cat.name },
                     onSelect = {
                         focusedName = cat.name
@@ -158,9 +191,26 @@ fun SettingsScreen(
         }
         Spacer(Modifier.width(24.dp))
         Column(
-            Modifier.weight(1f).fillMaxHeight().verticalScroll(contentScroll).padding(end = spec.screenPadding, bottom = 24.dp),
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .verticalScroll(contentScroll)
+                .padding(end = spec.screenPadding, bottom = 24.dp)
+                .onFocusChanged { inRightPane = it.hasFocus }
+                .focusProperties {
+                    exit = { direction ->
+                        if (spec.isTv && direction == FocusDirection.Left) {
+                            categoryRequesters[current] ?: FocusRequester.Default
+                        } else {
+                            FocusRequester.Default
+                        }
+                    }
+                }
+                .focusGroup(),
         ) {
-            CategoryContent(current, viewModel, accounts)
+            androidx.compose.runtime.key(current) {
+                CategoryContent(current, viewModel, accounts)
+            }
         }
     }
 }
@@ -170,6 +220,7 @@ private fun CategoryItem(
     cat: SettingsCategory,
     selected: Boolean,
     selectOnFocus: Boolean,
+    modifier: Modifier = Modifier,
     onFocusSelect: () -> Unit = {},
     onSelect: () -> Unit,
 ) {
@@ -183,7 +234,7 @@ private fun CategoryItem(
     }
     val fg = if (focused) c.onSecondary else c.onSurface
     Row(
-        Modifier
+        modifier
             .restoreCardFocus("settings|${cat.name}")
             .fillMaxWidth()
             .clip(RowShape)

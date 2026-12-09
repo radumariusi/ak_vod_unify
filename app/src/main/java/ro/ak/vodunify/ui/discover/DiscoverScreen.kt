@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,12 +55,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.DiscoverFilters
+import ro.ak.vodunify.core.catalog.DiscoverKind
 import ro.ak.vodunify.core.catalog.DiscoverPeriod
 import ro.ak.vodunify.core.catalog.DiscoverQuery
+import ro.ak.vodunify.core.catalog.DiscoverRuntime
 import ro.ak.vodunify.core.catalog.DiscoverService
 import ro.ak.vodunify.core.catalog.DiscoverSort
 import ro.ak.vodunify.core.catalog.Genre
-import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.ui.components.AttributionNote
 import ro.ak.vodunify.ui.components.Dropdown
@@ -77,6 +79,7 @@ import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.rememberRestoringGridState
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
+import ro.ak.vodunify.ui.components.tvGridColumns
 import ro.ak.vodunify.ui.navigation.TabBackToStart
 
 internal data class DiscoverTvLayout(
@@ -208,9 +211,9 @@ private fun DiscoverTvScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 4.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 2.dp)) {
             Filters(state.filters, state.genres, state.services, periods, viewModel)
-            Box(Modifier.fillMaxWidth().height(4.dp).padding(vertical = 1.dp)) {
+            Box(Modifier.fillMaxWidth().height(3.dp)) {
                 if (state.refreshing) {
                     LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                 }
@@ -230,22 +233,18 @@ private fun DiscoverTvScreen(
             }
             else -> BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val showAttribution = maxHeight >= 280.dp
-                val attributionReserve = if (showAttribution) 22.dp else 0.dp
-                val gridAreaHeight = (maxHeight - attributionReserve).coerceAtLeast(140.dp)
-                val vPad = 12.dp
-                val rowGap = 16.dp
+                val attributionReserve = if (showAttribution) 18.dp else 0.dp
+                val gridAreaHeight = (maxHeight - attributionReserve).coerceAtLeast(160.dp)
                 val contentWidth = (maxWidth - spec.screenPadding * 2).coerceAtLeast(160.dp)
-                val metrics = remember(contentWidth, gridAreaHeight) {
-                    discoverTvRowMetrics(contentWidth, gridAreaHeight, minGap = 18.dp, rowGap = rowGap, verticalPad = vPad)
-                }
-                val rows = remember(state.items, metrics.cols) { state.items.chunked(metrics.cols) }
-                val density = LocalDensity.current
-                val gridHeight = with(density) { (metrics.rowHeight.roundToPx() * 2 + rowGap.roundToPx() + vPad.roundToPx() * 2).toDp() }
+                val cols = remember(contentWidth, spec.posterWidth) { tvGridColumns(contentWidth, spec.posterWidth) }
+                val rowHeight = (gridAreaHeight / 2).coerceAtLeast(184.dp)
+                val rows = remember(state.items, cols.cols) { state.items.chunked(cols.cols) }
+                val gridHeight = rowHeight * 2
                 val returning = returningFocus()
-                val returningRow = remember(returning, state.items, metrics.cols) {
+                val returningRow = remember(returning, state.items, cols.cols) {
                     val key = returning?.cardKey ?: return@remember null
                     val idx = state.items.indexOfFirst { "discover|${it.mediaKey}" == key }
-                    if (idx >= 0) idx / metrics.cols else null
+                    if (idx >= 0) idx / cols.cols else null
                 }
                 LaunchedEffect(returning, returningRow, rows.size) {
                     val r = returningRow ?: return@LaunchedEffect
@@ -269,8 +268,8 @@ private fun DiscoverTvScreen(
                             LazyColumn(
                                 state = listState,
                                 userScrollEnabled = false,
-                                contentPadding = PaddingValues(horizontal = spec.screenPadding, vertical = vPad),
-                                verticalArrangement = Arrangement.spacedBy(rowGap),
+                                contentPadding = PaddingValues(horizontal = spec.screenPadding),
+                                verticalArrangement = Arrangement.spacedBy(0.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(gridHeight)
@@ -319,8 +318,8 @@ private fun DiscoverTvScreen(
                                     contentType = { _, _ -> "discover_row" },
                                 ) { rowIdx, rowItems ->
                                     Row(
-                                        Modifier.fillMaxWidth().height(metrics.rowHeight),
-                                        horizontalArrangement = Arrangement.spacedBy(metrics.horizontalGap),
+                                        Modifier.fillMaxWidth().height(rowHeight).padding(top = 9.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(cols.horizontalGap),
                                     ) {
                                         rowItems.forEachIndexed { colIdx, item ->
                                             val coord = rowIdx to colIdx
@@ -329,7 +328,7 @@ private fun DiscoverTvScreen(
                                                 requesters[coord] = req
                                                 onDispose { requesters.remove(coord, req) }
                                             }
-                                            Box(Modifier.size(metrics.posterWidth, metrics.rowHeight)) {
+                                            Box(Modifier.size(spec.posterWidth, spec.posterHeight)) {
                                                 PosterCard(
                                                     item = item,
                                                     rowKey = "discover",
@@ -359,7 +358,7 @@ private fun DiscoverTvScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = spec.screenPadding, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = spec.screenPadding),
                         )
                     }
                 }
@@ -396,16 +395,15 @@ private fun Filters(
     periods: List<DiscoverPeriod>,
     viewModel: DiscoverViewModel,
 ) {
-    val kinds = remember { listOf(TitleKind.MOVIE, TitleKind.TV) }
     val genreOptions = remember(genres) { listOf<Genre?>(null) + genres }
     val serviceOptions = remember(services) { listOf<DiscoverService?>(null) + services }
     val ratings = remember { listOf<Int?>(null, 5, 6, 7, 8) }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+    val primaryFilters: @Composable () -> Unit = {
         Dropdown(
             label = null,
             value = f.kind,
-            options = kinds,
-            optionLabel = { if (it == TitleKind.MOVIE) "Filme" else "Seriale" },
+            options = DiscoverKind.entries,
+            optionLabel = { it.label },
             onSelect = viewModel::setKind,
             dialogTitle = "Ce descoperi",
         )
@@ -427,6 +425,14 @@ private fun Filters(
         )
         Dropdown(
             label = null,
+            value = genreOptions.firstOrNull { it?.id == f.excludeGenreId },
+            options = genreOptions,
+            optionLabel = { "Fără: " + (it?.name ?: "Nimic") },
+            onSelect = { g -> viewModel.setFilters { it.copy(excludeGenreId = g?.id) } },
+            dialogTitle = "Exclude genul",
+        )
+        Dropdown(
+            label = null,
             value = periods.firstOrNull { it == f.period } ?: DiscoverPeriod.ANY,
             options = periods,
             optionLabel = { "Perioada: ${it.label}" },
@@ -437,11 +443,13 @@ private fun Filters(
             label = null,
             value = serviceOptions.firstOrNull { it == f.service },
             options = serviceOptions,
-            optionLabel = { "Pe: " + (it?.label ?: "Oricare serviciu") },
+            optionLabel = { "Pe: " + (it?.label ?: "Oricare") },
             optionDetail = { s -> s?.let { if (it.owned) "Serviciul tău" else "Neinstalat" } },
             onSelect = { s -> viewModel.setFilters { it.copy(service = s) } },
             dialogTitle = "Disponibil pe (în biblioteca ta)",
         )
+    }
+    val secondaryFilters: @Composable () -> Unit = {
         Dropdown(
             label = null,
             value = f.minRating,
@@ -449,6 +457,22 @@ private fun Filters(
             optionLabel = { "Nota: " + (it?.let { r -> "≥ $r" } ?: "Oricare") },
             onSelect = { r -> viewModel.setFilters { it.copy(minRating = r) } },
             dialogTitle = "Nota minimă TMDb",
+        )
+        Dropdown(
+            label = null,
+            value = f.minVotes,
+            options = DiscoverQuery.minVotesOptions,
+            optionLabel = { "Voturi: " + (it?.let { v -> "≥ $v" } ?: "Oricare") },
+            onSelect = { v -> viewModel.setFilters { it.copy(minVotes = v) } },
+            dialogTitle = "Număr minim de voturi",
+        )
+        Dropdown(
+            label = null,
+            value = f.runtime,
+            options = DiscoverRuntime.entries,
+            optionLabel = { "Durată: ${it.label}" },
+            onSelect = { rt -> viewModel.setFilters { it.copy(runtime = rt) } },
+            dialogTitle = "Durată (film / episod)",
         )
         Dropdown(
             label = null,
@@ -467,7 +491,18 @@ private fun Filters(
             dialogTitle = "Limba originală",
         )
         if (f != DiscoverFilters(kind = f.kind)) {
-            OutlinedButton(onClick = viewModel::reset) { Text("Șterge filtrele") }
+            OutlinedButton(onClick = viewModel::reset) { Text("Șterge") }
+        }
+    }
+    if (layoutSpec().isTv) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { primaryFilters() }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { secondaryFilters() }
+        }
+    } else {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+            primaryFilters()
+            secondaryFilters()
         }
     }
 }

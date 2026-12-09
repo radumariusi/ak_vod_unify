@@ -16,10 +16,10 @@ import kotlinx.coroutines.withContext
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.DiscoverFilters
+import ro.ak.vodunify.core.catalog.DiscoverKind
 import ro.ak.vodunify.core.catalog.DiscoverService
 import ro.ak.vodunify.core.catalog.Genre
 import ro.ak.vodunify.core.catalog.SearchResult
-import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.playback.PlaybackPreferences
 import ro.ak.vodunify.core.playback.StreamingService
 import ro.ak.vodunify.core.playback.TargetApp
@@ -103,13 +103,13 @@ class DiscoverViewModel @Inject constructor(
         }
     }
 
-    fun setKind(kind: TitleKind) {
+    fun setKind(kind: DiscoverKind) {
         if (kind == _state.value.filters.kind) return
         // Genurile diferă între filme și seriale; afișăm genurile și instantaneul salvat dacă există.
         val saved = snapshotStore.memory?.feed(kind)
         _state.update {
             it.copy(
-                filters = it.filters.copy(kind = kind, genreId = null),
+                filters = it.filters.copy(kind = kind, genreId = null, excludeGenreId = null),
                 genres = saved?.genres.orEmpty(),
             )
         }
