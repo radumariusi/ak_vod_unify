@@ -24,10 +24,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +45,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -188,38 +191,63 @@ fun <T> Dropdown(
     optionDetail: (T) -> String? = { null },
     optionEnabled: (T) -> Boolean = { true },
     fillWidth: Boolean = label != null,
+    compact: Boolean = false,
 ) {
     var open by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val c = MaterialTheme.colorScheme
-    Surface(
-        onClick = { open = true },
-        shape = PillShape,
-        color = if (focused) c.secondary else GlassIdle,
-        contentColor = if (focused) c.onSecondary else c.onSurface,
-        interactionSource = interaction,
-        modifier = modifier
-            .then(if (fillWidth) Modifier.fillMaxWidth().widthIn(max = 640.dp) else Modifier)
-            .semantics { role = Role.DropdownList },
-    ) {
-        Row(
-            Modifier.padding(start = 18.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    val contentPad = if (compact) {
+        PaddingValues(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp)
+    } else {
+        PaddingValues(start = 18.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
+    }
+    val renderSurface: @Composable () -> Unit = {
+        Surface(
+            onClick = { open = true },
+            shape = PillShape,
+            color = if (focused) c.secondary else GlassIdle,
+            contentColor = if (focused) c.onSecondary else c.onSurface,
+            interactionSource = interaction,
+            modifier = modifier
+                .then(if (fillWidth) Modifier.fillMaxWidth().widthIn(max = 640.dp) else Modifier)
+                .semantics { role = Role.DropdownList },
         ) {
-            if (label != null) {
+            Row(
+                Modifier.padding(contentPad),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (label != null) {
+                    Text(
+                        label,
+                        color = if (focused) c.onSecondary else c.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = true),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
                 Text(
-                    label,
-                    color = if (focused) c.onSecondary else c.onSurfaceVariant,
+                    optionLabel(value),
+                    style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = true),
                 )
-                Spacer(Modifier.width(12.dp))
+                Icon(
+                    Icons.Filled.ArrowDropDown,
+                    contentDescription = null,
+                    modifier = if (compact) Modifier.size(18.dp) else Modifier,
+                )
             }
-            Text(optionLabel(value), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
         }
+    }
+    if (compact) {
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            renderSurface()
+        }
+    } else {
+        renderSurface()
     }
     if (open) {
         ChoiceDialog(
