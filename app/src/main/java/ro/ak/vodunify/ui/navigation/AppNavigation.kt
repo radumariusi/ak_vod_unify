@@ -43,10 +43,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -80,7 +81,9 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -181,6 +184,7 @@ fun AppNavigation() {
     val onHome = current == TopDestination.HOME.route
     val onCalendar = current == TopDestination.CALENDAR.route
     val onDetails = current == Routes.TITLE
+    val isMainTab = current == null || current in MAIN_TAB_ROUTES
     val calendarBackdropState = remember { mutableStateOf<String?>(null) }
     val showCalendarBackdrop: (String?) -> Unit = remember { { calendarBackdropState.value = it } }
     val detailsBackdropState = remember { mutableStateOf<String?>(null) }
@@ -188,22 +192,42 @@ fun AppNavigation() {
     SideEffect { restore.show(backStack?.id) }
     ExpireFocusRestore(restore)
 
-    // În Acasă, numai Back de la început cere confirmarea ieșirii.
-    BackHandler(enabled = onHome || current == null) { exitPrompt = true }
+    // Pe cele 5 ecrane principale, Back de la începutul primului rând / zonei de sus cere confirmarea ieșirii.
+    BackHandler(enabled = isMainTab && !exitPrompt) { exitPrompt = true }
     if (exitPrompt) {
         val stayFocus = remember { FocusRequester() }
         LaunchedEffect(Unit) { runCatching { stayFocus.requestFocus() } }
-        AlertDialog(
-            onDismissRequest = { exitPrompt = false },
-            title = { Text("Ieși din AK VOD Unify?") },
-            confirmButton = { Button(onClick = { exitPrompt = false; activity?.finish() }) { Text("Ieși") } },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = { exitPrompt = false },
-                    modifier = Modifier.focusRequester(stayFocus),
-                ) { Text("Rămâi") }
-            },
-        )
+        Dialog(onDismissRequest = { exitPrompt = false }) {
+            Surface(
+                shape = AlertDialogDefaults.shape,
+                color = AlertDialogDefaults.containerColor,
+                tonalElevation = AlertDialogDefaults.TonalElevation,
+                modifier = Modifier.widthIn(min = 280.dp, max = 420.dp),
+            ) {
+                Column(
+                    Modifier.padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        "Ieși din AK VOD Unify?",
+                        style = MaterialTheme.typography.headlineSmall,
+                        textAlign = TextAlign.Center,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = { exitPrompt = false },
+                            modifier = Modifier.focusRequester(stayFocus),
+                        ) { Text("Rămâi") }
+                        Button(onClick = { exitPrompt = false; activity?.finish() }) { Text("Ieși") }
+                    }
+                }
+            }
+        }
     }
 
     TitleMenuHost(titleMenu, onOpen = { kind, id -> nav.navigate(Routes.title(kind, id)) })
@@ -482,6 +506,14 @@ private fun NavHostController.navigateTop(dest: TopDestination) {
         restoreState = true
     }
 }
+
+private val MAIN_TAB_ROUTES = setOf(
+    TopDestination.HOME.route,
+    TopDestination.DISCOVER.route,
+    TopDestination.SEARCH.route,
+    TopDestination.LIBRARY.route,
+    TopDestination.CALENDAR.route,
+)
 
 private val TopBarScrim = Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent))
 

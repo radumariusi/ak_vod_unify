@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -109,6 +110,76 @@ fun DefaultScroll(content: @Composable () -> Unit) {
     }
 }
 
+internal const val VERTICAL_ROW_SCROLL_MS = 150
+
+/** Calculează delta verticală în pixeli către [targetIndex], inclusiv când ținta nu este compusă/vizibilă. */
+internal fun verticalScrollDeltaPx(
+    firstVisibleIndex: Int,
+    firstVisibleScrollOffset: Int,
+    visibleOffsets: Map<Int, Int>,
+    targetIndex: Int,
+    estimatedOffsetFromFirstPx: Float,
+): Float = visibleOffsets[targetIndex]?.toFloat()
+    ?: (estimatedOffsetFromFirstPx - firstVisibleScrollOffset)
+
+internal suspend fun animateVerticalToRow(
+    state: LazyListState,
+    targetIndex: Int,
+    estimatedDeltaPx: Float,
+    animate: Boolean,
+    durationMillis: Int = VERTICAL_ROW_SCROLL_MS,
+) {
+    if (!animate) {
+        if (state.firstVisibleItemIndex != targetIndex || state.firstVisibleItemScrollOffset != 0) {
+            state.scrollToItem(targetIndex)
+        }
+        return
+    }
+    val visibleOffset = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }?.offset?.toFloat()
+    val delta = visibleOffset ?: estimatedDeltaPx
+    if (abs(delta) >= 0.5f) {
+        state.animateScrollBy(
+            delta,
+            tween(durationMillis = durationMillis, easing = FastOutSlowInEasing),
+        )
+    }
+    if (state.firstVisibleItemIndex != targetIndex || state.firstVisibleItemScrollOffset != 0) {
+        state.scrollToItem(targetIndex)
+    }
+}
+
+internal suspend fun animateVerticalToWindow(
+    listState: LazyListState,
+    targetIndex: Int,
+    slotHeightPx: Float,
+    animate: Boolean,
+    durationMillis: Int = VERTICAL_ROW_SCROLL_MS,
+) {
+    val visibleItems = listState.layoutInfo.visibleItemsInfo
+    val visibleOffsets = visibleItems.associate { it.index to it.offset }
+    val resolvedSlotPx = if (slotHeightPx > 0f) {
+        slotHeightPx
+    } else {
+        visibleItems.firstOrNull { it.size > 0 }?.size?.toFloat() ?: 0f
+    }
+    val first = listState.firstVisibleItemIndex
+    val estimatedOffsetFromFirstPx = (targetIndex - first) * resolvedSlotPx
+    val delta = verticalScrollDeltaPx(
+        firstVisibleIndex = first,
+        firstVisibleScrollOffset = listState.firstVisibleItemScrollOffset,
+        visibleOffsets = visibleOffsets,
+        targetIndex = targetIndex,
+        estimatedOffsetFromFirstPx = estimatedOffsetFromFirstPx,
+    )
+    animateVerticalToRow(
+        state = listState,
+        targetIndex = targetIndex,
+        estimatedDeltaPx = delta,
+        animate = animate,
+        durationMillis = durationMillis,
+    )
+}
+
 /** Focusul vertical se mută între elementele listei, chiar dacă următorul rând nu e compus încă. */
 class HomeRows(
     val slotHeight: Dp,
@@ -116,6 +187,7 @@ class HomeRows(
     private val scope: CoroutineScope,
     private val canScrollOnEnter: (Int) -> Boolean = { true },
     private val visibleRows: Int = 1,
+    private val rowHeightAt: ((Int) -> Dp)? = null,
 ) {
     private val requesters = mutableMapOf<String, FocusRequester>()
     private var focused: String? = null
@@ -136,6 +208,28 @@ class HomeRows(
             else -> first
         }
         return start.coerceIn(0, (totalCount - visibleRows).coerceAtLeast(0))
+    }
+
+    private fun estimatedOffsetFromFirstPx(first: Int, targetScroll: Int): Float {
+        if (first == targetScroll) return 0f
+        val visible = state.layoutInfo.visibleItemsInfo
+        val visibleSizes = visible.associate { it.index to it.size }
+        val pxPerDp = visible.firstNotNullOfOrNull { item ->
+            val dp = (rowHeightAt?.invoke(item.index) ?: slotHeight).value
+            if (item.size > 0 && dp > 0f) item.size.toFloat() / dp else null
+        } ?: 0f
+        fun itemHeightPx(index: Int): Float =
+            visibleSizes[index]?.toFloat()
+                ?: ((rowHeightAt?.invoke(index) ?: slotHeight).value * pxPerDp)
+        return if (targetScroll > first) {
+            var sum = 0f
+            for (i in first until targetScroll) sum += itemHeightPx(i)
+            sum
+        } else {
+            var sum = 0f
+            for (i in targetScroll until first) sum += itemHeightPx(i)
+            -sum
+        }
     }
 
     fun entered(key: String, index: Int) {
@@ -181,24 +275,16 @@ class HomeRows(
                     }
                     return@launch
                 }
-                if (animate) {
-                    val visible = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == scrollTarget }
-                    if (visible != null) {
-                        if (visible.offset != 0) {
-                            state.animateScrollBy(
-                                visible.offset.toFloat(),
-                                tween(durationMillis = 140, easing = FastOutSlowInEasing),
-                            )
-                        }
-                        if (state.firstVisibleItemIndex != scrollTarget || state.firstVisibleItemScrollOffset != 0) {
-                            state.scrollToItem(scrollTarget)
-                        }
-                    } else {
-                        state.scrollToItem(scrollTarget)
-                    }
-                } else {
-                    state.scrollToItem(scrollTarget)
-                }
+                val first = state.firstVisibleItemIndex
+                val visibleOffsets = state.layoutInfo.visibleItemsInfo.associate { it.index to it.offset }
+                val estimatedDelta = verticalScrollDeltaPx(
+                    firstVisibleIndex = first,
+                    firstVisibleScrollOffset = state.firstVisibleItemScrollOffset,
+                    visibleOffsets = visibleOffsets,
+                    targetIndex = scrollTarget,
+                    estimatedOffsetFromFirstPx = estimatedOffsetFromFirstPx(first, scrollTarget),
+                )
+                animateVerticalToRow(state, scrollTarget, estimatedDelta, animate)
                 repeat(6) {
                     withFrameNanos { }
                     // Rândul se poate schimba între derulare și următorul cadru, la încărcarea datelor.

@@ -16,10 +16,10 @@ import kotlinx.coroutines.withContext
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.DiscoverFilters
-import ro.ak.vodunify.core.catalog.DiscoverKind
 import ro.ak.vodunify.core.catalog.DiscoverService
 import ro.ak.vodunify.core.catalog.Genre
 import ro.ak.vodunify.core.catalog.SearchResult
+import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.playback.PlaybackPreferences
 import ro.ak.vodunify.core.playback.StreamingService
 import ro.ak.vodunify.core.playback.TargetApp
@@ -30,11 +30,7 @@ import ro.ak.vodunify.ui.components.CatalogError
 import ro.ak.vodunify.ui.components.toCatalogError
 import javax.inject.Inject
 
-data class DiscoverUiState(
-    val filters: DiscoverFilters = DiscoverFilters(),
-    val genres: List<Genre> = emptyList(),
-    /** Serviciile din registru, fiecare în biblioteca ta (RO / US); cele instalate primele. */
-    val services: List<DiscoverService> = emptyList(),
+data class DiscoverRowState(
     val items: List<CatalogItem> = emptyList(),
     val page: Int = 0,
     val totalPages: Int = 0,
@@ -46,7 +42,18 @@ data class DiscoverUiState(
     val canLoadMore: Boolean get() = !loading && !refreshing && page in 1 until totalPages
 }
 
-/** Descoperă: răsfoirea catalogului TMDb cu filtre (tip, ordine, gen, perioadă, serviciu, notă, țară, limbă). */
+data class DiscoverUiState(
+    val filters: DiscoverFilters = DiscoverFilters(),
+    val genres: List<Genre> = emptyList(),
+    /** Serviciile din registru, fiecare în biblioteca ta (RO / US); cele instalate primele. */
+    val services: List<DiscoverService> = emptyList(),
+    val movies: DiscoverRowState = DiscoverRowState(),
+    val shows: DiscoverRowState = DiscoverRowState(),
+) {
+    val refreshing: Boolean get() = movies.refreshing || shows.refreshing
+}
+
+/** Descoperă: 2 rânduri infinite (Filme și Seriale) filtrate după ordine, gen, perioadă, serviciu, notă, voturi, țară, limbă. */
 @HiltViewModel
 class DiscoverViewModel @Inject constructor(
     private val catalog: CatalogRepository,
@@ -60,18 +67,18 @@ class DiscoverViewModel @Inject constructor(
     val state: StateFlow<DiscoverUiState> = _state.asStateFlow()
 
     private var settings = CatalogSettings()
-    private var job: Job? = null
+    private var moviesJob: Job? = null
+    private var showsJob: Job? = null
 
     init {
         viewModelScope.launch {
-            snapshotStore.load()?.feed(_state.value.filters.kind)?.let { saved ->
+            snapshotStore.load()?.let { saved ->
                 _state.update { current ->
-                    if (current.filters != DiscoverFilters(kind = current.filters.kind)) current
+                    if (current.filters != DiscoverFilters()) current
                     else current.copy(
                         genres = current.genres.ifEmpty { saved.genres },
-                        items = current.items.ifEmpty { saved.items },
-                        page = if (current.items.isEmpty() && saved.items.isNotEmpty()) 1 else current.page,
-                        totalPages = if (current.items.isEmpty()) saved.totalPages else current.totalPages,
+                        movies = current.movies.ifEmptyFromSnapshot(saved.movies),
+                        shows = current.shows.ifEmptyFromSnapshot(saved.shows),
                     )
                 }
             }
@@ -91,62 +98,95 @@ class DiscoverViewModel @Inject constructor(
         }
     }
 
+    private fun DiscoverRowState.ifEmptyFromSnapshot(saved: DiscoverFeedSnapshot?): DiscoverRowState =
+        if (items.isEmpty() && saved != null && saved.items.isNotEmpty()) {
+            copy(items = saved.items, page = 1, totalPages = saved.totalPages)
+        } else {
+            this
+        }
+
     private fun loadGenres() {
-        val kind = _state.value.filters.kind
         viewModelScope.launch {
-            runCatching { catalog.genresFor(kind, settings) }.onSuccess { g ->
-                snapshotStore.saveGenres(kind, g)
-                if (_state.value.filters.kind == kind) {
-                    _state.update { it.copy(genres = g) }
-                }
+            runCatching { catalog.discoverGenres(settings) }.onSuccess { g ->
+                snapshotStore.saveGenres(g)
+                _state.update { it.copy(genres = g) }
             }
         }
     }
 
-    fun setKind(kind: DiscoverKind) {
-        if (kind == _state.value.filters.kind) return
-        // Genurile diferă între filme și seriale; afișăm genurile și instantaneul salvat dacă există.
-        val saved = snapshotStore.memory?.feed(kind)
-        _state.update {
-            it.copy(
-                filters = it.filters.copy(kind = kind, genreId = null, excludeGenreId = null),
-                genres = saved?.genres.orEmpty(),
-            )
-        }
-        loadGenres()
-        reload()
-    }
-
     fun setFilters(change: (DiscoverFilters) -> DiscoverFilters) {
-        _state.update { it.copy(filters = change(it.filters)) }
+        val next = change(_state.value.filters)
+        if (next == _state.value.filters) return
+        _state.update { it.copy(filters = next) }
         reload()
     }
 
-    fun reset() = setFilters { DiscoverFilters(kind = it.kind) }
+    fun reset() = setFilters { DiscoverFilters() }
 
     fun reload() {
-        job?.cancel()
-        job = viewModelScope.launch { fetch(1, append = false) }
+        moviesJob?.cancel()
+        showsJob?.cancel()
+        moviesJob = viewModelScope.launch { fetchKind(TitleKind.MOVIE, page = 1, append = false) }
+        showsJob = viewModelScope.launch { fetchKind(TitleKind.TV, page = 1, append = false) }
     }
 
-    fun loadMore() {
-        val s = _state.value
+    fun loadMoreMovies() {
+        val s = _state.value.movies
         if (!s.canLoadMore) return
-        job?.cancel()
-        job = viewModelScope.launch { fetch(s.page + 1, append = true) }
+        moviesJob?.cancel()
+        moviesJob = viewModelScope.launch { fetchKind(TitleKind.MOVIE, s.page + 1, append = true) }
     }
 
-    private suspend fun fetch(page: Int, append: Boolean) {
+    fun loadMoreShows() {
+        val s = _state.value.shows
+        if (!s.canLoadMore) return
+        showsJob?.cancel()
+        showsJob = viewModelScope.launch { fetchKind(TitleKind.TV, s.page + 1, append = true) }
+    }
+
+    fun retryMovies() {
+        if (_state.value.movies.appendError) {
+            loadMoreMovies()
+        } else {
+            moviesJob?.cancel()
+            moviesJob = viewModelScope.launch { fetchKind(TitleKind.MOVIE, page = 1, append = false) }
+        }
+    }
+
+    fun retryShows() {
+        if (_state.value.shows.appendError) {
+            loadMoreShows()
+        } else {
+            showsJob?.cancel()
+            showsJob = viewModelScope.launch { fetchKind(TitleKind.TV, page = 1, append = false) }
+        }
+    }
+
+    private fun rowOf(state: DiscoverUiState, kind: TitleKind): DiscoverRowState = when (kind) {
+        TitleKind.MOVIE -> state.movies
+        TitleKind.TV -> state.shows
+    }
+
+    private inline fun updateRow(kind: TitleKind, crossinline transform: (DiscoverRowState) -> DiscoverRowState) {
+        _state.update { current ->
+            when (kind) {
+                TitleKind.MOVIE -> current.copy(movies = transform(current.movies))
+                TitleKind.TV -> current.copy(shows = transform(current.shows))
+            }
+        }
+    }
+
+    private suspend fun fetchKind(kind: TitleKind, page: Int, append: Boolean) {
         val filters = _state.value.filters
-        val isDefault = !append && page == 1 && filters == DiscoverFilters(kind = filters.kind)
+        val isDefault = !append && page == 1 && filters == DiscoverFilters()
         var hasMatchingFallback = false
         if (!append && page == 1) {
-            val cached = runCatching { catalog.cachedDiscoverTitles(filters, settings, 1) }.getOrNull()
+            val cached = runCatching { catalog.cachedDiscoverKind(kind, filters, settings, 1) }.getOrNull()
             if (cached != null) {
                 val cachedItems = cached.value.results.filterIsInstance<SearchResult.Title>().map { it.item }
-                if (isDefault) snapshotStore.saveFeed(filters.kind, cachedItems, cached.value.totalPages)
+                if (isDefault) snapshotStore.saveFeed(kind, cachedItems, cached.value.totalPages)
                 hasMatchingFallback = true
-                _state.update {
+                updateRow(kind) {
                     it.copy(
                         items = cachedItems,
                         page = cached.value.page,
@@ -159,13 +199,12 @@ class DiscoverViewModel @Inject constructor(
                 }
                 if (cached.fresh) return
             } else {
-                val saved = if (isDefault) snapshotStore.load()?.feed(filters.kind) else null
+                val saved = if (isDefault) snapshotStore.load()?.feed(kind) else null
                 if (saved != null && saved.items.isNotEmpty()) {
                     hasMatchingFallback = true
-                    _state.update {
+                    updateRow(kind) {
                         it.copy(
                             items = saved.items,
-                            genres = it.genres.ifEmpty { saved.genres },
                             page = 1,
                             totalPages = saved.totalPages,
                             loading = false,
@@ -175,7 +214,7 @@ class DiscoverViewModel @Inject constructor(
                         )
                     }
                 } else {
-                    _state.update {
+                    updateRow(kind) {
                         // Păstrăm posterele anterioare vizibile cât timp se încarcă noul filtru (fără ecran gol intermitent).
                         it.copy(
                             loading = it.items.isEmpty(),
@@ -187,13 +226,13 @@ class DiscoverViewModel @Inject constructor(
                 }
             }
         } else {
-            _state.update { it.copy(loading = true, refreshing = false, error = null, appendError = false) }
+            updateRow(kind) { it.copy(loading = true, refreshing = false, error = null, appendError = false) }
         }
         try {
-            val r = catalog.discoverTitles(filters, settings, page)
+            val r = catalog.discoverKind(kind, filters, settings, page)
             val items = r.results.filterIsInstance<SearchResult.Title>().map { it.item }
-            if (isDefault) snapshotStore.saveFeed(filters.kind, items, r.totalPages)
-            _state.update {
+            if (isDefault) snapshotStore.saveFeed(kind, items, r.totalPages)
+            updateRow(kind) {
                 it.copy(
                     items = if (append) (it.items + items).distinctBy { i -> i.mediaKey } else items,
                     page = r.page,
@@ -207,7 +246,7 @@ class DiscoverViewModel @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _state.update {
+            updateRow(kind) {
                 if (hasMatchingFallback) {
                     it.copy(loading = false, refreshing = false)
                 } else {

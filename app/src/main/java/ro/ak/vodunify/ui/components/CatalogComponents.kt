@@ -407,11 +407,12 @@ fun TitleRow(
     onLoadMore: (() -> Unit)? = null,
     compactTitle: Boolean = false,
     showTitleLogoOnFocus: Boolean = false,
+    topPadding: Dp = if (compactTitle) 9.dp else 12.dp,
+    bottomPadding: Dp = if (compactTitle) 11.dp else 12.dp,
+    rowHandle: FixedFocusRowHandle? = null,
 ) {
     if (items.isEmpty()) return
     val spec = layoutSpec()
-    val topPad = if (compactTitle) 9.dp else 12.dp
-    val bottomPad = if (compactTitle) 11.dp else 12.dp
     val returning = returningFocus()
     val homeRow = LocalHomeRowKey.current
     val returningIndex = remember(returning, homeRow, title, items) {
@@ -433,11 +434,13 @@ fun TitleRow(
             itemCount = items.size,
             focusedWidth = spec.cardWidth,
             focusedHeight = spec.cardHeight,
+            unfocusedWidth = spec.posterWidth,
             horizontalSpacing = rowSpacing(),
-            topPadding = topPad,
-            bottomPadding = bottomPad,
+            topPadding = topPadding,
+            bottomPadding = bottomPadding,
             isReturningTarget = returningIndex != null,
             returningIndex = returningIndex,
+            handle = rowHandle,
         ) { row ->
             itemsIndexed(items, key = { _, it -> it.mediaKey }, contentType = { _, _ -> "poster" }) { index, item ->
                 PosterCard(

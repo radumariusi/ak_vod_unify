@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import ro.ak.vodunify.ui.components.FixedFocusRow
+import ro.ak.vodunify.ui.components.FixedFocusRowHandle
 import ro.ak.vodunify.ui.components.LocalFocusRestore
 import ro.ak.vodunify.ui.components.LocalHomeRowKey
 import ro.ak.vodunify.ui.components.LocalInFixedFocusRow
@@ -52,6 +53,7 @@ import ro.ak.vodunify.ui.components.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
@@ -59,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -248,6 +251,7 @@ fun PressableCard(
 
 /** Siglele de pe postere (pachetele aplicațiilor instalate), date de ecranul Calendar. */
 val LocalCalendarIcons = staticCompositionLocalOf { CalendarIcons() }
+internal val LocalCalendarRowHandles = staticCompositionLocalOf<SnapshotStateMap<String, FixedFocusRowHandle>?> { null }
 private val DefaultCalendarNowState = mutableStateOf(Instant.now())
 internal val LocalCalendarNow = staticCompositionLocalOf<State<Instant>> { DefaultCalendarNowState }
 
@@ -387,6 +391,7 @@ internal fun CalendarPosterRow(
     onFocus: (CalendarItem) -> Unit,
     onLongClick: (CalendarItem) -> Unit,
     state: LazyListState = rememberRestoringRowState(rowKey, entries) { it.key },
+    handle: FixedFocusRowHandle? = null,
 ) {
     val spec = layoutSpec()
     val returning = returningFocus()
@@ -398,17 +403,27 @@ internal fun CalendarPosterRow(
             ?: return@remember null
         entries.indexOfFirst { it.key == target }.takeIf { it >= 0 }
     }
+    val registry = LocalCalendarRowHandles.current
+    val resolvedHandle = handle ?: remember(rowKey) { FixedFocusRowHandle() }
+    if (registry != null) {
+        DisposableEffect(registry, rowKey, resolvedHandle) {
+            registry[rowKey] = resolvedHandle
+            onDispose { registry.remove(rowKey, resolvedHandle) }
+        }
+    }
     PrefetchRowImages(state, entries.size, spec.posterWidth, spec.posterHeight) { entries.getOrNull(it)?.posterUrl }
     FixedFocusRow(
         state = state,
         itemCount = entries.size,
         focusedWidth = spec.cardWidth,
         focusedHeight = spec.cardHeight,
+        unfocusedWidth = spec.posterWidth,
         horizontalSpacing = rowSpacing(),
         topPadding = 12.dp,
         bottomPadding = 12.dp,
         isReturningTarget = returningIndex != null,
         returningIndex = returningIndex,
+        handle = resolvedHandle,
     ) { row ->
         itemsIndexed(entries, key = { _, it -> it.key }, contentType = { _, _ -> "calendar_poster" }) { index, item ->
             CalendarPosterCard(
@@ -441,7 +456,18 @@ internal fun WeekList(
     val keys = remember(shownDays, byDay) { shownDays.map { day -> "calendar-week|$day".takeIf { day in byDay } } }
     val slot = tvHomeRowHeight(spec)
     val scope = rememberCoroutineScope()
-    val rows = remember(slot, listState, scope) { HomeRows(slot, listState, scope) }
+    val currentShownDays by rememberUpdatedState(shownDays)
+    val currentByDay by rememberUpdatedState(byDay)
+    val rows = remember(slot, listState, scope) {
+        HomeRows(
+            slotHeight = slot,
+            state = listState,
+            scope = scope,
+            rowHeightAt = { idx ->
+                if (currentShownDays.getOrNull(idx) in currentByDay) slot else 40.dp
+            },
+        )
+    }
     val animate by UiPrefs.rowAnimation.collectAsStateWithLifecycle()
     var menu by remember { mutableStateOf<CalendarItem?>(null) }
 

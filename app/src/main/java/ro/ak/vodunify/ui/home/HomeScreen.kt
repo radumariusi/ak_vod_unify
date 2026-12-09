@@ -1,9 +1,8 @@
 package ro.ak.vodunify.ui.home
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.CompositionLocalProvider
@@ -90,8 +89,9 @@ import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.FocusedTitle
 import ro.ak.vodunify.ui.components.LocalBackdrop
 import ro.ak.vodunify.ui.components.returningFocus
-import ro.ak.vodunify.ui.components.clearReturningFocus
+import ro.ak.vodunify.ui.components.FixedFocusRowHandle
 import ro.ak.vodunify.ui.components.HomeRows
+import ro.ak.vodunify.ui.components.LocalHomeRowKey
 import ro.ak.vodunify.ui.components.LocalHomeRows
 import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.HomeRowFocus
@@ -106,6 +106,7 @@ import ro.ak.vodunify.ui.components.TitleBackdrop
 import ro.ak.vodunify.ui.components.TitleRow
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
+import ro.ak.vodunify.ui.navigation.MainTabBackHandler
 
 @Composable
 fun HomeScreen(
@@ -264,19 +265,56 @@ private fun HomeContent(
             }
         }
     }
-    // Înapoi de pe un rând de jos urcă la primul rând; abia de acolo întreabă dacă ieși din aplicație.
-    val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 } }
-    val clearFocus = clearReturningFocus()
-    BackHandler(enabled = scrolled) {
-        clearFocus()
-        userMoved = false
-        scope.launch {
-            listState.scrollToItem(0)
-            withFrameNanos { }
-            runCatching { listFocus.requestFocus() }
-        }
+    // Lanț Back în 3 pași: element din rând -> începutul rândului -> începutul primului rând -> dialog ieșire.
+    val rowHandles = remember { mutableStateMapOf<String, FixedFocusRowHandle>() }
+    val activeEntry = rowHandles.entries.firstOrNull { it.value.hasFocus }
+    val activeRow = activeEntry?.value
+    val activeRowIndex = activeEntry?.key?.let { keys.indexOf(it) } ?: -1
+    val scrolledRow = rowHandles.values.firstOrNull { it.isHorizontallyScrolled }
+    val step1 = if (spec.isTv) activeRow != null && !activeRow.isAtStart else scrolledRow != null
+    val step2 = if (spec.isTv) {
+        listState.firstVisibleItemIndex > 0 ||
+            listState.firstVisibleItemScrollOffset > 0 ||
+            (activeRowIndex >= 0 && firstFocusableIndex != null && activeRowIndex > firstFocusableIndex)
+    } else {
+        listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
     }
+    MainTabBackHandler(
+        step1CanMoveToRowStart = step1,
+        onStep1RowStart = { (activeRow ?: scrolledRow)?.scrollToStartAndFocus() },
+        step2CanMoveToTop = step2,
+        onStep2Top = {
+            userMoved = false
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(0)
+                if (spec.isTv) withFrameNanos { }
+            }
+            if (spec.isTv) {
+                var firstHandle = firstFocusableKey?.let { rowHandles[it] }
+                if (firstHandle == null && firstFocusableKey != null &&
+                    firstFocusableKey != "personal" &&
+                    !firstFocusableKey.startsWith("home-") &&
+                    firstFocusableKey != "p_empty" &&
+                    firstFocusableKey != "p_sync_failed"
+                ) {
+                    repeat(3) {
+                        if (firstHandle == null) {
+                            withFrameNanos { }
+                            firstHandle = rowHandles[firstFocusableKey]
+                        }
+                    }
+                }
+                if (firstHandle != null) {
+                    firstHandle.scrollToStartAndFocus()
+                } else {
+                    withFrameNanos { }
+                    runCatching { listFocus.requestFocus() }
+                }
+            }
+        },
+    )
 
+    CompositionLocalProvider(LocalHomeRowHandles provides rowHandles) {
     if (spec.isTv) {
         // Ca în AK VOD Hub: hero-ul stă fix sus și arată titlul cu focus; doar rândurile se derulează,
         // fiecare rând cu focus urcă întreg sub hero (derulare cu pivot). Hero-ul se micșorează cât să încapă
@@ -291,7 +329,24 @@ private fun HomeContent(
             val canScrollOnEnter by rememberUpdatedState { index: Int ->
                 started && (userMoved || firstFocusableIndex == null || index != firstFocusableIndex || listState.firstVisibleItemIndex != 0)
             }
-            val rows = remember(slot, listState, scope) { HomeRows(slot, listState, scope, { canScrollOnEnter(it) }) }
+            val currentKeys by rememberUpdatedState(keys)
+            val nonStandardHeight = 168.dp
+            val rows = remember(slot, listState, scope) {
+                HomeRows(
+                    slotHeight = slot,
+                    state = listState,
+                    scope = scope,
+                    canScrollOnEnter = { canScrollOnEnter(it) },
+                    rowHeightAt = { idx ->
+                        val k = currentKeys.getOrNull(idx)
+                        if (k == null || k == "personal" || k.startsWith("home-") || k == "p_empty" || k == "p_sync_failed") {
+                            nonStandardHeight
+                        } else {
+                            slot
+                        }
+                    },
+                )
+            }
             val returningRow = keys.indexOf(returning?.homeRow).takeIf { returning?.homeRow != null }
             LaunchedEffect(returning, returningRow) {
                 if (returningRow != null && returningRow >= 0 &&
@@ -363,6 +418,7 @@ private fun HomeContent(
             }
         }
     }
+    }
 }
 
 private fun homeRowContentType(row: HomeRow): String = when {
@@ -392,6 +448,7 @@ private fun CatalogHomeRow(
         val badge = row.service?.let {
             BadgeSpec.ConfirmedService(ServiceBadge(PosterBadge(it.packageName, it.label, it.id), it.market))
         }
+        val rowHandle = rememberHomeRowHandle(LocalHomeRowKey.current ?: row.id)
         TitleRow(
             row.title,
             row.items,
@@ -399,6 +456,7 @@ private fun CatalogHomeRow(
             hasMore = paging?.hasMore == true,
             loadingMore = paging?.loading == true,
             onLoadMore = onLoadMore,
+            rowHandle = rowHandle,
         )
         return
     }

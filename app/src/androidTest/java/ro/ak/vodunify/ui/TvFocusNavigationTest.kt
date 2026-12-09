@@ -1,23 +1,38 @@
 package ro.ak.vodunify.ui
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -32,12 +47,14 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onParent
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.SavedStateHandle
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -56,6 +73,10 @@ import ro.ak.vodunify.core.calendar.android.CalendarPreferences
 import ro.ak.vodunify.core.calendar.android.CalendarRepository
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
+import ro.ak.vodunify.core.catalog.DiscoverFilters
+import ro.ak.vodunify.core.catalog.DiscoverPeriod
+import ro.ak.vodunify.core.catalog.DiscoverService
+import ro.ak.vodunify.core.catalog.DiscoverSort
 import ro.ak.vodunify.core.catalog.PersonSummary
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.catalog.VoyoCatalogSource
@@ -72,7 +93,7 @@ import ro.ak.vodunify.core.playback.NoResumeLookup
 import ro.ak.vodunify.core.playback.PlaybackPreferences
 import ro.ak.vodunify.core.playback.TargetResolver
 import ro.ak.vodunify.core.prefs.CatalogPreferences
-import ro.ak.vodunify.core.prefs.LibraryLayout
+import ro.ak.vodunify.core.prefs.Market
 import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.core.publish.LOCAL_SOURCE
 import ro.ak.vodunify.core.publish.PublishPreferences
@@ -85,16 +106,24 @@ import ro.ak.vodunify.core.tmdb.TmdbClient
 import ro.ak.vodunify.core.tracking.HiddenTitles
 import ro.ak.vodunify.core.tracking.SeriesMarker
 import ro.ak.vodunify.core.tracking.TrackingRepository
+import ro.ak.vodunify.core.update.ApkInstaller
+import ro.ak.vodunify.core.update.UpdateRepository
 import ro.ak.vodunify.ui.calendar.CalendarScreen
 import ro.ak.vodunify.ui.calendar.CalendarViewModel
 import ro.ak.vodunify.ui.components.BackdropState
+import ro.ak.vodunify.ui.components.Button
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.FixedFocusRow
+import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.FocusRestore
+import ro.ak.vodunify.ui.components.HomeRowFocus
+import ro.ak.vodunify.ui.components.HomeRows
 import ro.ak.vodunify.ui.components.LocalBackdrop
 import ro.ak.vodunify.ui.components.LocalFocusRestore
+import ro.ak.vodunify.ui.components.LocalHomeRows
 import ro.ak.vodunify.ui.components.LocalLayoutSpec
 import ro.ak.vodunify.ui.components.LocalTitleLogo
+import ro.ak.vodunify.ui.components.OutlinedButton
 import ro.ak.vodunify.ui.components.PersonRow
 import ro.ak.vodunify.ui.components.PosterCard
 import ro.ak.vodunify.ui.components.TitleLogo
@@ -103,11 +132,17 @@ import ro.ak.vodunify.ui.components.layoutSpecFor
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.details.DetailsScreen
 import ro.ak.vodunify.ui.details.DetailsViewModel
+import ro.ak.vodunify.ui.discover.DiscoverScreen
+import ro.ak.vodunify.ui.discover.DiscoverSnapshotStore
+import ro.ak.vodunify.ui.discover.DiscoverViewModel
 import ro.ak.vodunify.ui.library.LibraryScreen
 import ro.ak.vodunify.ui.library.LibrarySnapshotStore
 import ro.ak.vodunify.ui.library.LibraryViewModel
 import ro.ak.vodunify.ui.navigation.CatalogActions
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
+import ro.ak.vodunify.ui.settings.AccountsViewModel
+import ro.ak.vodunify.ui.settings.SettingsScreen
+import ro.ak.vodunify.ui.settings.SettingsViewModel
 import ro.ak.vodunify.ui.theme.VodUnifyTheme
 import ro.ak.vodunify.ui.watch.WatchChooserViewModel
 import java.util.concurrent.ConcurrentHashMap
@@ -142,9 +177,12 @@ class TvFocusNavigationTest {
 
     private data class TestDeps(
         val context: Context,
+        val okHttp: OkHttpClient,
+        val json: Json,
         val db: VodDatabase,
         val tmdb: TmdbClient,
         val catalog: CatalogRepository,
+        val registry: ConnectorRegistry,
         val catalogPrefs: CatalogPreferences,
         val playbackPrefs: PlaybackPreferences,
         val tracking: TrackingRepository,
@@ -199,7 +237,7 @@ class TvFocusNavigationTest {
         val publishRepo = PublishRepository(registry, tracking, db.trackingDao(), db.publishDao(), publishPrefs)
         val chooser = WatchChooserViewModel(resolver, launchHints, playbackPrefs, NoResumeLookup(), publishRepo)
         return TestDeps(
-            context, db, tmdb, catalog, catalogPrefs, playbackPrefs, tracking,
+            context, okHttp, json, db, tmdb, catalog, registry, catalogPrefs, playbackPrefs, tracking,
             resolver, calendarPrefs, calendarRepo, seriesMarker, googleAuth, driveSync, chooser,
         )
     }
@@ -230,6 +268,28 @@ class TvFocusNavigationTest {
             abs(expected.value - actual.value) <= tolerance.value,
         )
     }
+
+    private fun discoverMockResponses(): Map<String, String> = mapOf(
+        "genre/movie/list?" to """
+            {"genres":[{"id":28,"name":"Acțiune"},{"id":10765,"name":"Science Fiction & Fantasy"}]}
+        """.trimIndent(),
+        "genre/tv/list?" to """
+            {"genres":[{"id":18,"name":"Dramă"},{"id":10765,"name":"Science Fiction & Fantasy"}]}
+        """.trimIndent(),
+        "discover/movie?" to """
+            {"page":1,"total_pages":3,"results":[
+              {"id":101,"title":"Film Discover 1","release_date":"2025-01-01","vote_average":8.1},
+              {"id":102,"title":"Film Discover 2","release_date":"2025-02-01","vote_average":7.8},
+              {"id":103,"title":"Film Discover 3","release_date":"2025-03-01","vote_average":7.5}
+            ]}
+        """.trimIndent(),
+        "discover/tv?" to """
+            {"page":1,"total_pages":3,"results":[
+              {"id":201,"name":"Serial Discover 1","first_air_date":"2025-01-01","vote_average":8.5},
+              {"id":202,"name":"Serial Discover 2","first_air_date":"2025-02-01","vote_average":8.2}
+            ]}
+        """.trimIndent(),
+    )
 
     // ---------- R1 & R5: StudioRow 168×112 dp, fallback întunecat fără duplicat dedesubt, navigare fără mărire ----------
 
@@ -319,7 +379,193 @@ class TvFocusNavigationTest {
         }
     }
 
-    // ---------- R2: Capsule de filtre compacte în Calendar aliniate cu Discover (~28–30 dp) ----------
+    // ---------- R1: Navigare spre dreapta pe rând portrait cu unfocusedWidth fără recul/balans ----------
+
+    @Test
+    fun r1_portraitRowRightNavigationWithUnfocusedWidthSettlesSmoothlyWithoutRecoil() {
+        val items = listOf(
+            CatalogItem(11L, TitleKind.MOVIE, "Portrait 1", 2023, "", "https://example.invalid/p1.jpg", "https://example.invalid/w1280/b1.jpg", 8.0),
+            CatalogItem(12L, TitleKind.MOVIE, "Portrait 2", 2024, "", "https://example.invalid/p2.jpg", "https://example.invalid/w1280/b2.jpg", 8.2),
+            CatalogItem(13L, TitleKind.TV, "Portrait 3", 2025, "", "https://example.invalid/p3.jpg", "https://example.invalid/w1280/b3.jpg", 8.4),
+            CatalogItem(14L, TitleKind.MOVIE, "Portrait 4", 2025, "", "https://example.invalid/p4.jpg", "https://example.invalid/w1280/b4.jpg", 8.6),
+        )
+
+        rule.setContent {
+            TvTestScaffold {
+                Box(Modifier.requiredSize(960.dp, 540.dp)) {
+                    val state = rememberLazyListState()
+                    FixedFocusRow(
+                        state = state,
+                        itemCount = items.size,
+                        focusedWidth = tvSpec.cardWidth,
+                        focusedHeight = tvSpec.cardHeight,
+                        unfocusedWidth = tvSpec.posterWidth,
+                        horizontalSpacing = rowSpacing(),
+                    ) { row ->
+                        itemsIndexed(items, key = { _, it -> it.mediaKey }) { index, item ->
+                            PosterCard(
+                                item = item,
+                                rowKey = "r1_portrait_row",
+                                showTitleLogoOnFocus = false,
+                                showFocusBorder = false,
+                                focusRequester = row.requester(index),
+                                modifier = row.itemModifier(index),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val c1 = rule.onNodeWithContentDescription("Portrait 1")
+        val c2 = rule.onNodeWithContentDescription("Portrait 2")
+        val c3 = rule.onNodeWithContentDescription("Portrait 3")
+
+        c1.performSemanticsAction(SemanticsActions.RequestFocus)
+        rule.waitUntil(3_000) {
+            val b = c1.getBoundsInRoot()
+            abs(b.left.value - 40f) <= 2f && abs((b.right - b.left).value - 298f) <= 2f
+        }
+
+        // Navigări consecutive spre dreapta: fiecare card se așază exact la 40dp, 298×168 dp, iar vecinii revin la 112dp
+        c1.performKeyInput {
+            keyDown(Key.DirectionRight)
+            keyUp(Key.DirectionRight)
+        }
+        rule.waitUntil(3_000) {
+            val b = c2.getBoundsInRoot()
+            abs(b.left.value - 40f) <= 2f && abs((b.right - b.left).value - 298f) <= 2f
+        }
+        c2.assertIsFocused()
+        val c2Bounds = c2.getBoundsInRoot()
+        assertDpEquals(40.dp, c2Bounds.left, label = "Portrait 2 at leadPad")
+        assertDpEquals(298.dp, c2Bounds.right - c2Bounds.left, label = "Portrait 2 expanded width")
+        assertDpEquals(168.dp, c2Bounds.bottom - c2Bounds.top, label = "Portrait 2 height")
+
+        c2.performKeyInput {
+            keyDown(Key.DirectionRight)
+            keyUp(Key.DirectionRight)
+        }
+        rule.waitUntil(3_000) {
+            val b = c3.getBoundsInRoot()
+            abs(b.left.value - 40f) <= 2f && abs((b.right - b.left).value - 298f) <= 2f
+        }
+        c3.assertIsFocused()
+        val c3Bounds = c3.getBoundsInRoot()
+        assertDpEquals(40.dp, c3Bounds.left, label = "Portrait 3 at leadPad")
+        assertDpEquals(298.dp, c3Bounds.right - c3Bounds.left, label = "Portrait 3 expanded width")
+        assertDpEquals(168.dp, c3Bounds.bottom - c3Bounds.top, label = "Portrait 3 height")
+    }
+
+    // ---------- R2: Tranziție verticală fluidă între rânduri la navigare sus/jos ----------
+
+    @Test
+    fun r2_verticalRowNavigationAnimatesDownAndBackUpAcrossHomeRows() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        UiPrefs.init(context)
+        assertTrue("rowAnimation trebuie să fie pornit implicit (row_animation_v3)", UiPrefs.rowAnimation.value)
+
+        val rowItems = listOf(
+            listOf(CatalogItem(1L, TitleKind.MOVIE, "Rând 0 Film", 2023, "", null, null, 8.0)),
+            listOf(CatalogItem(2L, TitleKind.MOVIE, "Rând 1 Film", 2024, "", null, null, 8.1)),
+            listOf(CatalogItem(3L, TitleKind.MOVIE, "Rând 2 Film", 2025, "", null, null, 8.2)),
+        )
+        val keys = listOf("row_0", "row_1", "row_2")
+        val rowHeight = 203.dp
+
+        lateinit var verticalListState: androidx.compose.foundation.lazy.LazyListState
+        rule.setContent {
+            TvTestScaffold {
+                Box(Modifier.requiredSize(960.dp, 240.dp)) {
+                    verticalListState = rememberLazyListState()
+                    val scope = rememberCoroutineScope()
+                    val rows = remember(rowHeight, verticalListState, scope) {
+                        HomeRows(slotHeight = rowHeight, state = verticalListState, scope = scope, visibleRows = 1)
+                    }
+                    FixedRowsScroll(true) {
+                        CompositionLocalProvider(LocalHomeRows provides rows) {
+                            LazyColumn(
+                                state = verticalListState,
+                                userScrollEnabled = false,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clipToBounds()
+                                    .onPreviewKeyEvent { rows.move(it, keys, animate = UiPrefs.rowAnimation.value) },
+                            ) {
+                                itemsIndexed(rowItems, key = { idx, _ -> keys[idx] }) { idx, items ->
+                                    HomeRowFocus(keys[idx], idx) {
+                                        val rowState = rememberLazyListState()
+                                        Box(Modifier.fillMaxWidth().height(rowHeight)) {
+                                            FixedFocusRow(
+                                                state = rowState,
+                                                itemCount = items.size,
+                                                focusedWidth = tvSpec.cardWidth,
+                                                focusedHeight = tvSpec.cardHeight,
+                                                unfocusedWidth = tvSpec.posterWidth,
+                                                horizontalSpacing = rowSpacing(),
+                                            ) { row ->
+                                                itemsIndexed(items, key = { _, it -> it.mediaKey }) { cardIdx, item ->
+                                                    PosterCard(
+                                                        item = item,
+                                                        rowKey = keys[idx],
+                                                        showTitleLogoOnFocus = false,
+                                                        showFocusBorder = false,
+                                                        focusRequester = row.requester(cardIdx),
+                                                        modifier = row.itemModifier(cardIdx),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val r0Card = rule.onNodeWithContentDescription("Rând 0 Film")
+        val r1Card = rule.onNodeWithContentDescription("Rând 1 Film")
+        r0Card.performSemanticsAction(SemanticsActions.RequestFocus)
+        rule.waitForIdle()
+        r0Card.assertIsFocused()
+        assertEquals(0, verticalListState.firstVisibleItemIndex)
+
+        // D-pad Jos -> rândul 1 urcă la index 1 și primește focus
+        r0Card.performKeyInput {
+            keyDown(Key.DirectionDown)
+            keyUp(Key.DirectionDown)
+        }
+        rule.waitUntil(3_000) {
+            verticalListState.firstVisibleItemIndex == 1 &&
+                verticalListState.firstVisibleItemScrollOffset == 0
+        }
+        rule.waitUntil(3_000) {
+            runCatching {
+                r1Card.assertIsFocused()
+                true
+            }.getOrDefault(false)
+        }
+
+        // D-pad Sus din rândul 1 (când rândul 0 este în afara viewport-ului sus) -> animă și revine curat pe rândul 0
+        r1Card.performKeyInput {
+            keyDown(Key.DirectionUp)
+            keyUp(Key.DirectionUp)
+        }
+        rule.waitUntil(3_000) {
+            verticalListState.firstVisibleItemIndex == 0 &&
+                verticalListState.firstVisibleItemScrollOffset == 0
+        }
+        rule.waitUntil(3_000) {
+            runCatching {
+                r0Card.assertIsFocused()
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    // ---------- R2 (Calendar): Capsule de filtre compacte în Calendar aliniate cu Discover (~28–30 dp) ----------
 
     @Test
     fun r2_calendarHeaderCapsulesMatchDiscoverCompactHeight() {
@@ -397,13 +643,241 @@ class TvFocusNavigationTest {
         }
     }
 
-    // ---------- R3: LibraryTvHeader afișează mereu „Sincronizează” și acțiunile compacte unitare ----------
+    // ---------- R3: Descoperă — 2 rânduri infinite („Filme” & „Seriale”) și 8 filtre compacte + „Șterge” pe un singur rând în 960×540 dp ----------
 
     @Test
-    fun r3_libraryTvHeaderDisplaysSyncAndCompactActionPillsUniformly() {
+    fun r3_discoverTvShowsTwoRowsAndSingleRowCompactFiltersWithLongSelectionsIn960x540() {
+        val deps = createDeps(tmdbResponses = discoverMockResponses())
+        try {
+            val discoverVm = DiscoverViewModel(
+                catalog = deps.catalog,
+                prefs = deps.catalogPrefs,
+                playback = deps.playbackPrefs,
+                resolver = deps.resolver,
+                snapshotStore = DiscoverSnapshotStore(deps.context),
+            )
+
+            rule.setContent {
+                TvTestScaffold {
+                    // Viewport disponibil sub TopBar (~68dp): folosim exact 960×472 dp (sau 960×540 dp complet)
+                    Box(Modifier.requiredSize(960.dp, 472.dp)) {
+                        DiscoverScreen(viewModel = discoverVm)
+                    }
+                }
+            }
+
+            rule.waitUntil(5_000) {
+                runCatching {
+                    rule.onNodeWithText("Filme").assertIsDisplayed()
+                    rule.onNodeWithText("Seriale").assertIsDisplayed()
+                    rule.onNodeWithContentDescription("Film Discover 1").fetchSemanticsNode()
+                    rule.onNodeWithContentDescription("Serial Discover 1").fetchSemanticsNode()
+                    rule.onNodeWithText("Populare").assertIsDisplayed()
+                    true
+                }.getOrDefault(false)
+            }
+
+            // Filtrele eliminate în R3 nu trebuie să existe
+            rule.onAllNodesWithText("Filme și seriale", substring = true).assertCountEquals(0)
+            rule.onAllNodesWithText("Fără:", substring = true).assertCountEquals(0)
+            rule.onAllNodesWithText("Durată", substring = true).assertCountEquals(0)
+
+            // Aplicăm selecții lungi pe toate cele 8 filtre -> apare și „Șterge”
+            val period3m = DiscoverPeriod.options().first { it.label == "Ultimele 3 luni" }
+            val longService = DiscoverService("Amazon Prime Video", setOf(119), Market.RO, owned = true)
+            rule.runOnUiThread {
+                discoverVm.setFilters {
+                    DiscoverFilters(
+                        sort = DiscoverSort.TOP_RATED,
+                        genreId = 10765,
+                        period = period3m,
+                        service = longService,
+                        minRating = 8,
+                        minVotes = 5000,
+                        country = "KR",
+                        language = "ko",
+                    )
+                }
+            }
+
+            val activeLabels = listOf(
+                "Top note",
+                "Gen: Science Fiction & Fantasy",
+                "Per: 3 luni",
+                "Pe: Amazon Prime Video (RO)",
+                "Notă ≥8",
+                "Vot ≥5000",
+                "Țară: KR",
+                "Limbă: KO",
+                "Șterge",
+            )
+            rule.waitUntil(5_000) {
+                runCatching {
+                    activeLabels.forEach { rule.onNodeWithText(it).fetchSemanticsNode() }
+                    true
+                }.getOrDefault(false)
+            }
+            rule.waitForIdle()
+
+            // Toate cele 8 filtre + „Șterge” trebuie să stea pe un singur rând orizontal, în interiorul [40dp..920dp]
+            val filterCentersY = mutableListOf<Dp>()
+            activeLabels.forEach { label ->
+                val bounds = rule.onNodeWithText(label).getBoundsInRoot()
+                assertTrue("Filtrul '$label' (${bounds.left}) depășește marginea stângă", bounds.left >= 39.dp)
+                assertTrue("Filtrul '$label' (${bounds.right}) depășește marginea dreaptă 920dp", bounds.right <= 921.dp)
+                filterCentersY += (bounds.top + bounds.bottom) / 2f
+            }
+            val minY = filterCentersY.min()
+            val maxY = filterCentersY.max()
+            assertTrue("Filtrele trebuie să rămână pe un singur rând (deltaY=${maxY - minY})", maxY - minY <= 4.dp)
+
+            // Ambele rânduri („Filme” și „Seriale”) și posterele lor rămân vizibile simultan
+            val moviesTitleBounds = rule.onNodeWithText("Filme").getBoundsInRoot()
+            val showsTitleBounds = rule.onNodeWithText("Seriale").getBoundsInRoot()
+            assertTrue("'Filme' trebuie să fie sub bara de filtre", moviesTitleBounds.top > maxY)
+            assertTrue("'Seriale' trebuie să fie sub 'Filme'", showsTitleBounds.top > moviesTitleBounds.bottom)
+            assertTrue("'Seriale' și rândul său încap în viewport-ul TV", showsTitleBounds.bottom <= 472.dp)
+            rule.onNodeWithContentDescription("Film Discover 1").assertIsDisplayed()
+            rule.onNodeWithContentDescription("Serial Discover 1").assertIsDisplayed()
+        } finally {
+            deps.close()
+        }
+    }
+
+    // ---------- R4: Lanț Back în 3 pași + butoane dialog de ieșire centrate ----------
+
+    @Test
+    fun r4_threeStepBackChainAndCenteredExitDialogOnDiscover() {
+        val deps = createDeps(tmdbResponses = discoverMockResponses())
+        try {
+            val discoverVm = DiscoverViewModel(
+                catalog = deps.catalog,
+                prefs = deps.catalogPrefs,
+                playback = deps.playbackPrefs,
+                resolver = deps.resolver,
+                snapshotStore = DiscoverSnapshotStore(deps.context),
+            )
+            var exitPrompt by mutableStateOf(false)
+            lateinit var backDispatcher: androidx.activity.OnBackPressedDispatcher
+
+            rule.setContent {
+                backDispatcher = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+                TvTestScaffold {
+                    Box(Modifier.requiredSize(960.dp, 472.dp)) {
+                        BackHandler(enabled = !exitPrompt) { exitPrompt = true }
+                        DiscoverScreen(viewModel = discoverVm)
+                        if (exitPrompt) {
+                            Dialog(onDismissRequest = { exitPrompt = false }) {
+                                Surface(
+                                    shape = AlertDialogDefaults.shape,
+                                    color = AlertDialogDefaults.containerColor,
+                                    tonalElevation = AlertDialogDefaults.TonalElevation,
+                                    modifier = Modifier
+                                        .widthIn(min = 280.dp, max = 420.dp)
+                                        .testTag("exitDialogSurface"),
+                                ) {
+                                    Column(
+                                        Modifier.padding(24.dp),
+                                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Text(
+                                            "Ieși din AK VOD Unify?",
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            OutlinedButton(onClick = { exitPrompt = false }) { Text("Rămâi") }
+                                            Button(onClick = { exitPrompt = false }) { Text("Ieși") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            rule.waitUntil(5_000) {
+                runCatching {
+                    rule.onNodeWithContentDescription("Film Discover 1").fetchSemanticsNode()
+                    rule.onNodeWithContentDescription("Film Discover 2").fetchSemanticsNode()
+                    true
+                }.getOrDefault(false)
+            }
+
+            val film1 = rule.onNodeWithContentDescription("Film Discover 1")
+            val film2 = rule.onNodeWithContentDescription("Film Discover 2")
+            film1.performSemanticsAction(SemanticsActions.RequestFocus)
+            rule.waitUntil(3_000) {
+                val b = film1.getBoundsInRoot()
+                abs(b.left.value - 40f) <= 2f && abs((b.right - b.left).value - 298f) <= 2f
+            }
+
+            // Navigăm pe al doilea element din rând
+            film1.performKeyInput {
+                keyDown(Key.DirectionRight)
+                keyUp(Key.DirectionRight)
+            }
+            rule.waitUntil(3_000) {
+                val b = film2.getBoundsInRoot()
+                abs(b.left.value - 40f) <= 2f && abs((b.right - b.left).value - 298f) <= 2f
+            }
+            film2.assertIsFocused()
+
+            // Pasul 1 Back: din interiorul rândului -> la începutul rândului (Film Discover 1)
+            rule.runOnUiThread { backDispatcher.onBackPressed() }
+            rule.waitUntil(3_000) {
+                runCatching {
+                    film1.assertIsFocused()
+                    val b = film1.getBoundsInRoot()
+                    abs(b.left.value - 40f) <= 2f
+                }.getOrDefault(false)
+            }
+            assertTrue("Pasul 1 Back nu trebuie să deschidă dialogul de ieșire", !exitPrompt)
+
+            // Pasul 2 Back: de la începutul rândului -> în zona de sus (primul filtru: „Populare”)
+            rule.runOnUiThread { backDispatcher.onBackPressed() }
+            rule.waitUntil(3_000) {
+                runCatching {
+                    rule.onNodeWithText("Populare").assertIsFocused()
+                    true
+                }.getOrDefault(false)
+            }
+            assertTrue("Pasul 2 Back nu trebuie să deschidă dialogul de ieșire", !exitPrompt)
+
+            // Pasul 3 Back: din zona de sus -> deschide dialogul de ieșire cu butoane centrate
+            rule.runOnUiThread { backDispatcher.onBackPressed() }
+            rule.waitUntil(3_000) {
+                runCatching {
+                    rule.onNodeWithText("Ieși din AK VOD Unify?").assertIsDisplayed()
+                    rule.onNodeWithText("Rămâi").assertIsDisplayed()
+                    rule.onNodeWithText("Ieși").assertIsDisplayed()
+                    true
+                }.getOrDefault(false)
+            }
+
+            val surfaceBounds = rule.onNodeWithTag("exitDialogSurface").getBoundsInRoot()
+            val stayBounds = rule.onNodeWithText("Rămâi").getBoundsInRoot()
+            val exitBounds = rule.onNodeWithText("Ieși").getBoundsInRoot()
+            val leftMargin = stayBounds.left - surfaceBounds.left
+            val rightMargin = surfaceBounds.right - exitBounds.right
+            assertDpEquals(leftMargin, rightMargin, tolerance = 4.dp, label = "Exit dialog buttons centered horizontally")
+        } finally {
+            deps.close()
+        }
+    }
+
+    // ---------- R5: Lista mea fără opțiune „Aspect: Grilă/Rânduri” și navigare D-pad Jos peste secțiuni goale ----------
+
+    @Test
+    fun r5_libraryTvHeaderDisplaysSyncAndSortWithoutGridAspectOption() {
         val deps = createDeps()
         try {
-            UiPrefs.setLibraryLayout(LibraryLayout.GRID)
             runBlocking {
                 deps.db.trackingDao().upsertWatchlist(
                     listOf(
@@ -440,42 +914,29 @@ class TvFocusNavigationTest {
             rule.waitUntil(5_000) {
                 runCatching {
                     rule.onNodeWithText("Sincronizează").assertIsDisplayed()
-                    rule.onNodeWithText("Aspect: Grilă").assertIsDisplayed()
                     rule.onNodeWithText("Ordine: Recent").assertIsDisplayed()
-                    rule.onNodeWithText("Tip: Toate").assertIsDisplayed()
-                    rule.onNodeWithText("Arată: Toate").assertIsDisplayed()
-                    rule.onNodeWithText("Sursa: Toate (2)").assertIsDisplayed()
                     true
                 }.getOrDefault(false)
             }
 
-            val heights = listOf(
-                "Sincronizează",
-                "Aspect: Grilă",
-                "Ordine: Recent",
-                "Tip: Toate",
-                "Arată: Toate",
-                "Sursa: Toate (2)",
-            ).map { label ->
-                val b = rule.onNodeWithText(label).getBoundsInRoot()
-                label to (b.bottom - b.top)
-            }
+            // R5: nicio opțiune „Aspect: Grilă” sau „Aspect: Rânduri” în Lista mea
+            rule.onAllNodesWithText("Aspect:", substring = true).assertCountEquals(0)
 
-            val referenceH = heights.first().second
+            val syncBounds = rule.onNodeWithText("Sincronizează").getBoundsInRoot()
+            val sortBounds = rule.onNodeWithText("Ordine: Recent").getBoundsInRoot()
+            val referenceH = syncBounds.bottom - syncBounds.top
+            val sortH = sortBounds.bottom - sortBounds.top
             assertTrue("Butonul compact 'Sincronizează' ($referenceH) trebuie să fie ~28-30dp", referenceH in 24.dp..33.dp)
-            heights.forEach { (label, h) ->
-                assertDpEquals(referenceH, h, tolerance = 2.dp, label = "LibraryTvHeader '$label' height")
-            }
+            assertDpEquals(referenceH, sortH, tolerance = 2.dp, label = "LibraryTvHeader 'Ordine: Recent' height")
         } finally {
             deps.close()
         }
     }
 
     @Test
-    fun r3_libraryTvGridReachesWatchedViaDpadDownWhenInProgressAndWatchlistEmpty() {
+    fun r5_libraryTvRowsReachWatchedViaDpadDownWhenInProgressAndWatchlistEmpty() {
         val deps = createDeps()
         try {
-            UiPrefs.setLibraryLayout(LibraryLayout.GRID)
             runBlocking {
                 deps.db.trackingDao().upsertWatched(
                     listOf(
@@ -511,7 +972,7 @@ class TvFocusNavigationTest {
 
             rule.waitUntil(5_000) {
                 runCatching {
-                    rule.onNodeWithText("Văzute").assertIsDisplayed()
+                    rule.onNodeWithText("Văzute · Filme (2)").assertIsDisplayed()
                     rule.onNodeWithContentDescription("Matrix Văzut, 1999").fetchSemanticsNode()
                     true
                 }.getOrDefault(false)
@@ -519,7 +980,7 @@ class TvFocusNavigationTest {
             rule.waitForIdle()
 
             // Pornește din antet („Sincronizează”) și apasă D-pad Jos: trebuie să sară peste secțiunile goale
-            // („Vreau să văd Filme/Seriale”) și să ajungă direct pe primul card din „Văzute”.
+            // („Vreau să văd Filme/Seriale”) și să ajungă direct pe primul card din „Văzute · Filme”.
             val syncBtn = rule.onNodeWithText("Sincronizează")
             syncBtn.performSemanticsAction(SemanticsActions.RequestFocus)
             rule.waitForIdle()
@@ -545,7 +1006,87 @@ class TvFocusNavigationTest {
         }
     }
 
-    // ---------- R4: PosterCard + FixedFocusRow glisează la x=40dp, se extinde la 298×168 dp, siglă condiționată ----------
+    // ---------- R5: Setări fără opțiune de aspect grilă & Calendar Lună păstrat ----------
+
+    @Test
+    fun r5_settingsHidesLibraryGridOptionAndCalendarMonthPreserved() {
+        val deps = createDeps()
+        try {
+            val settingsVm = SettingsViewModel(
+                updates = UpdateRepository(deps.context, deps.okHttp, deps.json),
+                installer = ApkInstaller(deps.context),
+                registry = deps.registry,
+                catalogPrefs = deps.catalogPrefs,
+                catalog = deps.catalog,
+            )
+            val accountsVm = AccountsViewModel(deps.registry, deps.tracking)
+
+            rule.setContent {
+                TvTestScaffold {
+                    SettingsScreen(viewModel = settingsVm, accounts = accountsVm)
+                }
+            }
+
+            rule.waitUntil(5_000) {
+                runCatching {
+                    rule.onNodeWithText("Interfață").fetchSemanticsNode()
+                    true
+                }.getOrDefault(false)
+            }
+            rule.onNodeWithText("Interfață").performClick()
+
+            rule.waitUntil(5_000) {
+                runCatching {
+                    rule.onNodeWithText("Animație la schimbarea rândului (TV)").assertIsDisplayed()
+                    true
+                }.getOrDefault(false)
+            }
+
+            // În Setări → Interfață nu mai există opțiunea de aspect grilă pentru Lista mea
+            rule.onAllNodesWithText("Grilă", substring = true).assertCountEquals(0)
+            rule.onAllNodesWithText("Aspect", substring = true).assertCountEquals(0)
+        } finally {
+            deps.close()
+        }
+    }
+
+    @Test
+    fun r5_calendarMonthModeRemainsAvailable() {
+        val deps = createDeps()
+        try {
+            val calendarVm = CalendarViewModel(
+                savedState = SavedStateHandle(mapOf("mode" to "MONTH")),
+                context = deps.context,
+                calendar = deps.calendarRepo,
+                catalog = deps.catalog,
+                catalogPrefs = deps.catalogPrefs,
+                tracking = deps.tracking,
+                resolver = deps.resolver,
+                playback = deps.playbackPrefs,
+            )
+
+            rule.setContent {
+                TvTestScaffold {
+                    CalendarScreen(
+                        onBackdropChange = {},
+                        viewModel = calendarVm,
+                        chooser = deps.chooser,
+                    )
+                }
+            }
+
+            rule.waitUntil(5_000) {
+                runCatching {
+                    rule.onNodeWithText("Lună").assertIsDisplayed()
+                    true
+                }.getOrDefault(false)
+            }
+        } finally {
+            deps.close()
+        }
+    }
+
+    // ---------- R1 & PosterCard: FixedFocusRow cu unfocusedWidth glisează la x=40dp, se extinde la 298×168 dp, siglă condiționată ----------
 
     @Test
     fun r4_posterRowGlidesAndExpandsToLandscapeAndRespectsShowTitleLogoOnFocus() {
@@ -573,6 +1114,7 @@ class TvFocusNavigationTest {
                         itemCount = items.size,
                         focusedWidth = tvSpec.cardWidth,
                         focusedHeight = tvSpec.cardHeight,
+                        unfocusedWidth = tvSpec.posterWidth,
                         horizontalSpacing = rowSpacing(),
                     ) { row ->
                         itemsIndexed(items, key = { _, it -> it.mediaKey }) { index, item ->
@@ -675,6 +1217,7 @@ class TvFocusNavigationTest {
                     itemCount = items.size,
                     focusedWidth = tvSpec.cardWidth,
                     focusedHeight = tvSpec.cardHeight,
+                    unfocusedWidth = tvSpec.posterWidth,
                     horizontalSpacing = rowSpacing(),
                 ) { row ->
                     itemsIndexed(items, key = { _, it -> it.mediaKey }) { index, item ->

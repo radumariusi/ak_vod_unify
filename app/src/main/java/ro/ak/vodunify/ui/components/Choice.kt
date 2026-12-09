@@ -192,16 +192,21 @@ fun <T> Dropdown(
     optionEnabled: (T) -> Boolean = { true },
     fillWidth: Boolean = label != null,
     compact: Boolean = false,
+    buttonLabel: ((T) -> String)? = null,
+    maxWidth: Dp = Dp.Unspecified,
+    contentPadding: PaddingValues? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val c = MaterialTheme.colorScheme
-    val contentPad = if (compact) {
+    val contentPad = contentPadding ?: if (compact) {
         CompactDropdownPadding
     } else {
         PaddingValues(start = 18.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
     }
+    val pillText = (buttonLabel ?: optionLabel)(value)
+    val constrainPillWidth = label == null && maxWidth != Dp.Unspecified
     val renderSurface: @Composable () -> Unit = {
         Surface(
             onClick = { open = true },
@@ -210,7 +215,13 @@ fun <T> Dropdown(
             contentColor = if (focused) c.onSecondary else c.onSurface,
             interactionSource = interaction,
             modifier = modifier
-                .then(if (fillWidth) Modifier.fillMaxWidth().widthIn(max = 640.dp) else Modifier)
+                .then(
+                    when {
+                        fillWidth -> Modifier.fillMaxWidth().widthIn(max = 640.dp)
+                        constrainPillWidth -> Modifier.widthIn(max = maxWidth)
+                        else -> Modifier
+                    },
+                )
                 .semantics { role = Role.DropdownList },
         ) {
             Row(
@@ -228,11 +239,12 @@ fun <T> Dropdown(
                     Spacer(Modifier.width(12.dp))
                 }
                 Text(
-                    optionLabel(value),
+                    pillText,
                     style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = if (constrainPillWidth) Modifier.weight(1f, fill = false) else Modifier,
                 )
                 Icon(
                     Icons.Filled.ArrowDropDown,

@@ -33,13 +33,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,7 +51,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.time.Instant
 import ro.ak.vodunify.core.calendar.format.dayLabel
 import ro.ak.vodunify.core.calendar.format.monthLabel
@@ -56,13 +58,14 @@ import ro.ak.vodunify.core.calendar.format.weekLabel
 import ro.ak.vodunify.core.calendar.model.MovieReleaseKind
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.ui.components.ErrorPanel
+import ro.ak.vodunify.ui.components.FixedFocusRowHandle
 import ro.ak.vodunify.ui.components.IconButton
 import ro.ak.vodunify.ui.components.tvTitleHeroHeight
 import ro.ak.vodunify.ui.components.tvHomeRowHeight
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.clearReturningFocus
-import ro.ak.vodunify.ui.navigation.LocalTabTopFocus
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
+import ro.ak.vodunify.ui.navigation.MainTabBackHandler
 import ro.ak.vodunify.ui.watch.WatchChooserHost
 import ro.ak.vodunify.ui.watch.WatchChooserViewModel
 
@@ -101,16 +104,18 @@ fun CalendarScreen(
     val dayRow = rememberLazyListState()
     val weekList = rememberLazyListState()
     val monthList = rememberLazyListState()
+    val toolbarFocus = remember { FocusRequester() }
+    val rowHandles = remember { mutableStateMapOf<String, FixedFocusRowHandle>() }
+    val monthBackHandle = remember { MonthBackHandle() }
     var shownDay by rememberSaveable { mutableStateOf("") }
     var shownWeek by rememberSaveable { mutableStateOf("") }
     var shownMonth by rememberSaveable { mutableStateOf("") }
     var monthReturnKey by rememberSaveable { mutableStateOf<String?>(null) }
     var monthSelectedDay by rememberSaveable { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val focusTop = LocalTabTopFocus.current
     val clearFocus = clearReturningFocus()
     val period = "${state.tab}-${state.from}-${state.to}"
     val focusedTitleState = rememberSaveable(period) { mutableStateOf<String?>(null) }
+    val inMonth = state.mode == CalendarMode.MONTH
     LaunchedEffect(state.mode, period) {
         when {
             state.mode.isDay -> {
@@ -127,17 +132,61 @@ fun CalendarScreen(
             }
         }
     }
-    BackHandler {
-        clearFocus()
-        val origin = viewModel.back()
-        monthReturnKey = origin
-        if (origin == null) {
-            focusedTitleState.value = null
-            scope.launch {
-                dayRow.scrollToItem(0)
-                focusTop()
+    val activeRow = rowHandles.values.firstOrNull { it.hasFocus }
+    val scrolledRow = rowHandles.values.firstOrNull { it.isHorizontallyScrolled }
+    val step1 = !state.canBackToMonth && if (inMonth) {
+        spec.isTv && monthBackHandle.isFocusedOnDay
+    } else if (spec.isTv) {
+        activeRow != null && !activeRow.isAtStart
+    } else {
+        scrolledRow != null
+    }
+    val step2 = !state.canBackToMonth && if (inMonth) {
+        (spec.isTv && monthBackHandle.isFocusedOnWeek) ||
+            monthList.firstVisibleItemIndex > 0 ||
+            monthList.firstVisibleItemScrollOffset > 0
+    } else if (spec.isTv) {
+        (activeRow != null && activeRow.isAtStart) ||
+            weekList.firstVisibleItemIndex > 0 ||
+            weekList.firstVisibleItemScrollOffset > 0 ||
+            dayRow.firstVisibleItemIndex > 0 ||
+            dayRow.firstVisibleItemScrollOffset > 0
+    } else {
+        weekList.firstVisibleItemIndex > 0 || weekList.firstVisibleItemScrollOffset > 0
+    }
+    MainTabBackHandler(
+        step1CanMoveToRowStart = step1,
+        onStep1RowStart = {
+            if (inMonth) {
+                monthBackHandle.focusWeekStart?.invoke()
+            } else {
+                (activeRow ?: scrolledRow)?.scrollToStartAndFocus()
             }
-        }
+        },
+        step2CanMoveToTop = step2,
+        onStep2Top = {
+            if (inMonth) {
+                if (monthList.firstVisibleItemIndex != 0 || monthList.firstVisibleItemScrollOffset != 0) {
+                    monthList.scrollToItem(0)
+                }
+            } else {
+                focusedTitleState.value = null
+                if (dayRow.firstVisibleItemIndex != 0 || dayRow.firstVisibleItemScrollOffset != 0) {
+                    dayRow.scrollToItem(0)
+                }
+                if (weekList.firstVisibleItemIndex != 0 || weekList.firstVisibleItemScrollOffset != 0) {
+                    weekList.scrollToItem(0)
+                }
+            }
+            if (spec.isTv) {
+                withFrameNanos { }
+                runCatching { toolbarFocus.requestFocus() }
+            }
+        },
+    )
+    BackHandler(enabled = state.canBackToMonth) {
+        clearFocus()
+        monthReturnKey = viewModel.back()
     }
 
     val open: (CalendarItem) -> Unit = remember(actions) {
@@ -164,7 +213,6 @@ fun CalendarScreen(
         }
     }
     val visible = remember(state) { state.visible }
-    val inMonth = state.mode == CalendarMode.MONTH
     val grouped = remember(visible) { groupSameDayReleases(visible) }
     var settledTitle by rememberSaveable(period) { mutableStateOf(focusedTitleState.value) }
     LaunchedEffect(focusedTitleState.value, grouped) {
@@ -179,9 +227,13 @@ fun CalendarScreen(
         onDispose { onBackdropChange(null) }
     }
 
-    CompositionLocalProvider(LocalCalendarIcons provides icons, LocalCalendarNow provides nowState) {
+    CompositionLocalProvider(
+        LocalCalendarIcons provides icons,
+        LocalCalendarNow provides nowState,
+        LocalCalendarRowHandles provides rowHandles,
+    ) {
         Column(Modifier.fillMaxSize()) {
-            CalendarToolbar(state, viewModel, showFilters, onFilters = { showFilters = it })
+            CalendarToolbar(state, viewModel, showFilters, toolbarFocus, onFilters = { showFilters = it })
 
             val error = state.error
             when {
@@ -201,6 +253,7 @@ fun CalendarScreen(
                             onOpenWeek = viewModel::openWeek,
                             logoLanguage = logoLanguage,
                             loadLogo = viewModel::titleLogo,
+                            backHandle = monthBackHandle,
                             modifier = Modifier.weight(1f),
                         )
                         shown == null -> Info(if (state.loading) "Se încarcă perioada…" else "Nimic în perioada asta după filtrele tale.")
@@ -237,6 +290,7 @@ private fun CalendarToolbar(
     state: CalendarUiState,
     viewModel: CalendarViewModel,
     showFilters: Boolean,
+    toolbarFocus: FocusRequester,
     onFilters: (Boolean) -> Unit,
 ) {
     val spec = layoutSpec()
@@ -247,7 +301,7 @@ private fun CalendarToolbar(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             val centered = Modifier.align(Alignment.CenterVertically)
-            Dropdown(null, state.tab, CalendarTab.entries, { it.label }, viewModel::setTab, centered, dialogTitle = "Arată", compact = compact)
+            Dropdown(null, state.tab, CalendarTab.entries, { it.label }, viewModel::setTab, centered.focusRequester(toolbarFocus), dialogTitle = "Arată", compact = compact)
             Dropdown(null, state.mode, CalendarMode.entries, { it.label }, viewModel::setMode, centered, dialogTitle = "Perioada", compact = compact)
             val buttonPadding = if (compact) ButtonDefaults.ContentPadding else PaddingValues(horizontal = 16.dp, vertical = 8.dp)
             OutlinedButton(onClick = { onFilters(true) }, modifier = centered, contentPadding = buttonPadding, compact = compact) { Text("Filtre") }

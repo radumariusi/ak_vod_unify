@@ -1,5 +1,6 @@
 package ro.ak.vodunify.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -18,7 +19,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -40,8 +43,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -84,16 +89,104 @@ internal fun fixedFocusStep(
     }
 }
 
-/** Calculează deplasarea pe cadru sincronizată cu lățimile animate ale cardurilor din stânga țintei. */
-internal fun fixedFocusFrameScrollDelta(
-    visibleOffsetPx: Float,
-    dtNanos: Long,
-    remainingNanos: Long,
+/** Suma pixelilor pe care vecinii din stânga țintei îi mai au de pierdut până la lățimea ne-focalizată. */
+internal fun fixedFocusPendingShrinkPx(
+    leftNeighborSizesPx: List<Float>,
+    unfocusedWidthPx: Float,
+): Float = leftNeighborSizesPx.sumOf { (it - unfocusedWidthPx).coerceAtLeast(0f).toDouble() }.toFloat()
+
+/**
+ * Distanța reală rămasă până când marginea stângă a țintei ajunge la x = leadPad,
+ * scăzând micșorarea încă nefinalizată a vecinilor din stânga (invariantă la easing și lag).
+ */
+internal fun fixedFocusTrueScrollOffsetPx(
+    targetOffsetPx: Float,
+    leftNeighborSizesPx: List<Float>,
+    unfocusedWidthPx: Float,
+): Float = targetOffsetPx - fixedFocusPendingShrinkPx(leftNeighborSizesPx, unfocusedWidthPx)
+
+/**
+ * Pasul pe cadru folosind [FastOutSlowInEasing] pe distanța reală [initialTrueOffsetPx],
+ * plafonat astfel încât semnul să nu se inverseze niciodată (zero recul / balans).
+ */
+internal fun fixedFocusEasedFrameDeltaPx(
+    initialTrueOffsetPx: Float,
+    currentTrueOffsetPx: Float,
+    progress: Float,
 ): Float {
-    if (remainingNanos <= 0L) return visibleOffsetPx
-    val fraction = (dtNanos.toFloat() / remainingNanos.toFloat()).coerceIn(0f, 1f)
-    return visibleOffsetPx * fraction
+    val clampedProgress = progress.coerceIn(0f, 1f)
+    val eased = FastOutSlowInEasing.transform(clampedProgress)
+    val desiredRemaining = initialTrueOffsetPx * (1f - eased)
+    val rawDelta = currentTrueOffsetPx - desiredRemaining
+    return when {
+        initialTrueOffsetPx > 0f -> rawDelta.coerceIn(0f, currentTrueOffsetPx.coerceAtLeast(0f))
+        initialTrueOffsetPx < 0f -> rawDelta.coerceIn(currentTrueOffsetPx.coerceAtMost(0f), 0f)
+        else -> 0f
+    }
 }
+
+internal fun isFixedFocusRowAtStart(
+    isTv: Boolean,
+    focusedIndex: Int,
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+): Boolean = if (isTv) {
+    focusedIndex <= 0 && firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0
+} else {
+    firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0
+}
+
+@Stable
+class FixedFocusRowHandle {
+    var hasFocus by mutableStateOf(false)
+        internal set
+    var focusedIndex by mutableIntStateOf(0)
+        internal set
+    var listState by mutableStateOf<LazyListState?>(null)
+        internal set
+
+    internal var isTv: Boolean = false
+    internal var requestFocusAtStart: (() -> Boolean)? = null
+    internal var onResetFocusedIndex: (() -> Unit)? = null
+
+    val isHorizontallyScrolled: Boolean
+        get() = listState?.let { it.firstVisibleItemIndex > 0 || it.firstVisibleItemScrollOffset > 0 } == true
+
+    val isAtStart: Boolean
+        get() {
+            val st = listState
+            return isFixedFocusRowAtStart(
+                isTv = isTv,
+                focusedIndex = focusedIndex,
+                firstVisibleItemIndex = st?.firstVisibleItemIndex ?: 0,
+                firstVisibleItemScrollOffset = st?.firstVisibleItemScrollOffset ?: 0,
+            )
+        }
+
+    suspend fun scrollToStartAndFocus() {
+        onResetFocusedIndex?.invoke()
+        focusedIndex = 0
+        val st = listState
+        if (st != null && (st.firstVisibleItemIndex != 0 || st.firstVisibleItemScrollOffset != 0)) {
+            st.scrollToItem(0, 0)
+        }
+        if (isTv) {
+            repeat(6) {
+                val currentState = listState
+                if (currentState != null && (currentState.firstVisibleItemIndex != 0 || currentState.firstVisibleItemScrollOffset != 0)) {
+                    currentState.scrollToItem(0, 0)
+                }
+                if (requestFocusAtStart?.invoke() == true) {
+                    return
+                }
+                withFrameNanos { }
+            }
+        }
+    }
+}
+
+@Composable
+fun rememberFixedFocusRowHandle(): FixedFocusRowHandle = remember { FixedFocusRowHandle() }
 
 @Stable
 class FixedFocusRowScope internal constructor(
@@ -125,6 +218,7 @@ fun FixedFocusRow(
     focusedWidth: Dp,
     focusedHeight: Dp,
     modifier: Modifier = Modifier,
+    unfocusedWidth: Dp = focusedWidth,
     horizontalSpacing: Dp = rowSpacing(),
     topPadding: Dp = 12.dp,
     bottomPadding: Dp = 12.dp,
@@ -133,9 +227,12 @@ fun FixedFocusRow(
     returningIndex: Int? = null,
     requesterAt: ((Int) -> FocusRequester)? = null,
     onFocusedIndexChanged: ((Int) -> Unit)? = null,
+    handle: FixedFocusRowHandle? = null,
     content: LazyListScope.(FixedFocusRowScope) -> Unit,
 ) {
     val spec = layoutSpec()
+    val density = LocalDensity.current
+    val unfocusedWidthPx = with(density) { unfocusedWidth.toPx() }
     val scope = rememberCoroutineScope()
     val internalRequesters = remember { HashMap<Int, FocusRequester>() }
     val currentRequesterAt by rememberUpdatedState(requesterAt)
@@ -154,14 +251,53 @@ fun FixedFocusRow(
     val pendingTarget = remember { arrayOfNulls<Int>(1) }
     val keyScrollJob = remember { arrayOfNulls<Job>(1) }
 
+    if (handle != null) {
+        SideEffect {
+            handle.listState = state
+            handle.isTv = spec.isTv
+            handle.hasFocus = rowHasFocus
+            handle.focusedIndex = focusedIndex
+            handle.onResetFocusedIndex = {
+                pendingTarget[0] = null
+                keyScrollJob[0]?.cancel()
+                focusedIndex = 0
+            }
+            handle.requestFocusAtStart = {
+                val count = currentItemCount
+                if (count > 0 && state.layoutInfo.visibleItemsInfo.any { it.index == 0 }) {
+                    runCatching {
+                        requesterFor(0).requestFocus()
+                        true
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
+            }
+        }
+        DisposableEffect(handle, state) {
+            onDispose {
+                if (handle.listState === state) {
+                    handle.hasFocus = false
+                    handle.listState = null
+                    handle.requestFocusAtStart = null
+                    handle.onResetFocusedIndex = null
+                }
+            }
+        }
+    }
+
     LaunchedEffect(itemCount) {
         if (itemCount > 0) {
-            if (focusedIndex >= itemCount) focusedIndex = itemCount - 1
+            if (focusedIndex >= itemCount) {
+                focusedIndex = itemCount - 1
+                handle?.focusedIndex = focusedIndex
+            }
             if (currentRequesterAt == null) {
                 internalRequesters.keys.removeAll { it >= itemCount }
             }
         } else {
             focusedIndex = 0
+            handle?.focusedIndex = 0
         }
     }
 
@@ -170,6 +306,7 @@ fun FixedFocusRow(
             val idx = returningIndex ?: return@LaunchedEffect
             if (idx in 0 until itemCount) {
                 focusedIndex = idx
+                handle?.focusedIndex = idx
                 if (state.firstVisibleItemIndex != idx || state.firstVisibleItemScrollOffset != 0) {
                     state.scrollToItem(idx, 0)
                 }
@@ -187,6 +324,7 @@ fun FixedFocusRow(
             LaunchedEffect(rowHasFocus, isReturningTarget) {
                 if (!rowHasFocus && !isReturningTarget) {
                     focusedIndex = 0
+                    handle?.focusedIndex = 0
                     if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0) {
                         state.scrollToItem(0, 0)
                     }
@@ -194,7 +332,7 @@ fun FixedFocusRow(
             }
         }
 
-        LaunchedEffect(focusedIndex, rowHasFocus, itemCount) {
+        LaunchedEffect(focusedIndex, rowHasFocus, itemCount, unfocusedWidthPx) {
             if (!rowHasFocus || itemCount <= 0) return@LaunchedEffect
             val target = focusedIndex.coerceIn(0, itemCount - 1)
             if (state.firstVisibleItemIndex != target || state.firstVisibleItemScrollOffset != 0) {
@@ -204,25 +342,38 @@ fun FixedFocusRow(
                 } else {
                     state.scroll {
                         var startNanos = -1L
-                        var prevNanos = -1L
+                        var initialTrue = 0f
+                        var extraFrames = 0
                         while (true) {
                             val done = withFrameNanos { frameNanos ->
+                                val visible = state.layoutInfo.visibleItemsInfo
+                                val info = visible.firstOrNull { it.index == target }
+                                    ?: return@withFrameNanos true
+                                val leftNeighbors = visible.filter { it.index < target }.map { it.size.toFloat() }
+                                val pendingShrink = fixedFocusPendingShrinkPx(leftNeighbors, unfocusedWidthPx)
+                                val currentTrue = info.offset.toFloat() - pendingShrink
                                 if (startNanos < 0L) {
                                     startNanos = frameNanos
-                                    prevNanos = frameNanos
+                                    initialTrue = currentTrue
+                                    if (abs(initialTrue) < 0.5f && pendingShrink <= 0.5f) {
+                                        return@withFrameNanos true
+                                    }
                                     return@withFrameNanos false
                                 }
-                                val dt = (frameNanos - prevNanos).coerceAtLeast(0L)
-                                prevNanos = frameNanos
-                                val remaining = FIXED_FOCUS_SCROLL_NANOS - (frameNanos - startNanos)
-                                val info = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
-                                if (info == null || remaining <= 0L) {
-                                    true
-                                } else {
-                                    val delta = fixedFocusFrameScrollDelta(info.offset.toFloat(), dt, remaining)
-                                    if (delta != 0f) {
-                                        scrollBy(delta)
+                                val progress = ((frameNanos - startNanos).toFloat() / FIXED_FOCUS_SCROLL_NANOS)
+                                    .coerceIn(0f, 1f)
+                                val delta = fixedFocusEasedFrameDeltaPx(initialTrue, currentTrue, progress)
+                                if (delta != 0f) {
+                                    scrollBy(delta)
+                                }
+                                if (progress >= 1f) {
+                                    if (pendingShrink <= 0.5f || extraFrames >= 4) {
+                                        true
+                                    } else {
+                                        extraFrames++
+                                        false
                                     }
+                                } else {
                                     false
                                 }
                             }
@@ -255,6 +406,7 @@ fun FixedFocusRow(
             onItemFocused = { idx ->
                 if (pendingTarget[0] == idx) pendingTarget[0] = null
                 focusedIndex = idx
+                handle?.focusedIndex = idx
                 currentOnFocusedIndexChanged?.invoke(idx)
             },
         )
@@ -274,6 +426,7 @@ fun FixedFocusRow(
                     val has = it.hasFocus
                     rowHasFocus = has
                     rowHasFocusRef[0] = has
+                    handle?.hasFocus = has
                 }
                 .focusProperties {
                     enter = {
@@ -313,6 +466,7 @@ fun FixedFocusRow(
                     if (focusedNow) {
                         pendingTarget[0] = null
                         focusedIndex = next
+                        handle?.focusedIndex = next
                     } else {
                         pendingTarget[0] = next
                         keyScrollJob[0] = scope.launch {
@@ -328,6 +482,7 @@ fun FixedFocusRow(
                                     }.getOrDefault(false)
                                     if (ok) {
                                         focusedIndex = next
+                                        handle?.focusedIndex = next
                                         return@launch
                                     }
                                 }

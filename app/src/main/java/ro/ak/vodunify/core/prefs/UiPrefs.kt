@@ -11,25 +11,16 @@ import ro.ak.vodunify.core.playback.PosterBadgePolicy
 import ro.ak.vodunify.core.playback.PosterBadgeSettings
 import ro.ak.vodunify.core.playback.PosterStage
 
-/** Cum arată Lista mea: grila de postere sau rânduri orizontale pe categorii (ca în Acasă). */
-enum class LibraryLayout(val label: String, val detail: String) {
-    ROWS("Rânduri pe categorii", "Ca în Acasă: un rând orizontal pentru fiecare categorie"),
-    GRID("Grilă cu filtru", "Toate posterele într-o grilă, alegi categoria din filtru"),
-}
-
 /**
  * Setările de interfață (Setări → Interfață), citite sincron de ecrane, păstrate în SharedPreferences.
  */
 object UiPrefs {
     private var prefs: SharedPreferences? = null
 
-    private val _rowAnimation = MutableStateFlow(false)
+    private val _rowAnimation = MutableStateFlow(true)
 
-    /** Acasă / Calendar / Lista mea pe TV: rândul cu focus apare pe loc (false, implicit) sau urcă animat (true). */
+    /** Acasă / Calendar / Lista mea pe TV: rândul cu focus apare pe loc (false) sau urcă animat (true, implicit). */
     val rowAnimation: StateFlow<Boolean> = _rowAnimation.asStateFlow()
-
-    private val _libraryLayout = MutableStateFlow(LibraryLayout.ROWS)
-    val libraryLayout: StateFlow<LibraryLayout> = _libraryLayout.asStateFlow()
 
     private val _calendarMonthRows = MutableStateFlow(3)
     val calendarMonthRows: StateFlow<Int> = _calendarMonthRows.asStateFlow()
@@ -41,9 +32,8 @@ object UiPrefs {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences("ui_settings", Context.MODE_PRIVATE)
         prefs = p
-        _rowAnimation.value = p.getBoolean("row_animation_v2", false)
+        _rowAnimation.value = p.getBoolean("row_animation_v3", true)
         _calendarMonthRows.value = p.getInt("calendar_month_rows", 3).coerceIn(2, 3)
-        _libraryLayout.value = LibraryLayout.entries.firstOrNull { it.name == p.getString("library_layout", null) } ?: LibraryLayout.ROWS
         _posterBadges.value = PosterBadgeSettings(
             policies = PosterStage.entries.associateWith { stage ->
                 val fallback = PosterBadgePolicy.default(stage)
@@ -62,12 +52,7 @@ object UiPrefs {
 
     fun setRowAnimation(value: Boolean) {
         _rowAnimation.value = value
-        prefs?.edit()?.putBoolean("row_animation_v2", value)?.apply()
-    }
-
-    fun setLibraryLayout(value: LibraryLayout) {
-        _libraryLayout.value = value
-        prefs?.edit()?.putString("library_layout", value.name)?.apply()
+        prefs?.edit()?.putBoolean("row_animation_v3", value)?.apply()
     }
 
     fun setCalendarMonthRows(value: Int) {

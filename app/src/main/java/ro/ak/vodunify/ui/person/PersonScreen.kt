@@ -47,13 +47,14 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import ro.ak.vodunify.ui.components.FixedFocusRow
 import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.SectionTitle
+import ro.ak.vodunify.ui.components.animateVerticalToWindow
 import ro.ak.vodunify.ui.components.tvGridColumns
-import ro.ak.vodunify.ui.discover.animateToDiscoverWindow
 import ro.ak.vodunify.ui.discover.discoverRowWindow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -314,6 +315,7 @@ private fun PersonTvContent(
         val contentWidth = (maxWidth - spec.screenPadding * 2).coerceAtLeast(160.dp)
         val cols = remember(contentWidth, spec.posterWidth) { tvGridColumns(contentWidth, spec.posterWidth) }
         val rowHeight = (maxHeight / 2).coerceAtLeast(214.dp)
+        val rowHeightPx = with(LocalDensity.current) { rowHeight.toPx() }
         val rows = remember(visibleGroups, cols.cols) {
             buildList {
                 visibleGroups.forEach { group ->
@@ -385,7 +387,7 @@ private fun PersonTvContent(
                                         scrollJobState[0]?.cancel()
                                         scrollJobState[0] = scope.launch {
                                             try {
-                                                animateToDiscoverWindow(listState, 1, animate)
+                                                animateVerticalToWindow(listState, 1, rowHeightPx, animate)
                                                 repeat(6) {
                                                     withFrameNanos { }
                                                     runCatching { requesters[0 to 0]?.requestFocus() }
@@ -406,7 +408,7 @@ private fun PersonTvContent(
                                 targetRowState[0] = null
                                 scrollJobState[0]?.cancel()
                                 scrollJobState[0] = scope.launch {
-                                    if (animate) listState.animateScrollToItem(0) else listState.scrollToItem(0)
+                                    animateVerticalToWindow(listState, 0, rowHeightPx, animate)
                                     withFrameNanos { }
                                     runCatching { headerFocus.requestFocus() }
                                 }
@@ -427,7 +429,7 @@ private fun PersonTvContent(
                                 runCatching { requesters[targetCoord]?.requestFocus() }
                                 scrollJobState[0] = scope.launch {
                                     try {
-                                        animateToDiscoverWindow(listState, targetItem, animate)
+                                        animateVerticalToWindow(listState, targetItem, rowHeightPx, animate)
                                         repeat(6) {
                                             withFrameNanos { }
                                             runCatching { requesters[targetCoord]?.requestFocus() }
@@ -523,6 +525,7 @@ private fun PersonTvContent(
                                 itemCount = row.items.size,
                                 focusedWidth = spec.cardWidth,
                                 focusedHeight = spec.cardHeight,
+                                unfocusedWidth = spec.posterWidth,
                                 horizontalSpacing = cols.horizontalGap,
                                 topPadding = 9.dp,
                                 bottomPadding = 0.dp,
@@ -532,7 +535,7 @@ private fun PersonTvContent(
                                 requesterAt = { colIdx -> requesters.getOrPut(rowIdx to colIdx) { FocusRequester() } },
                                 onFocusedIndexChanged = { colIdx ->
                                     if (focusPos[0] < 0 && returningRow == null && listState.firstVisibleItemIndex == 0) {
-                                        scope.launch { animateToDiscoverWindow(listState, 1, animate) }
+                                        scope.launch { animateVerticalToWindow(listState, 1, rowHeightPx, animate) }
                                     }
                                     focusPos[0] = rowIdx
                                     focusPos[1] = colIdx

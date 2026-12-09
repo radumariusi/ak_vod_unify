@@ -22,10 +22,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import ro.ak.vodunify.ui.components.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -37,6 +40,7 @@ import ro.ak.vodunify.core.tracking.SyncStatus
 import ro.ak.vodunify.core.connector.ExternalTrackers
 import ro.ak.vodunify.ui.components.CARD_FOCUS_SCALE
 import ro.ak.vodunify.ui.components.FixedFocusRow
+import ro.ak.vodunify.ui.components.FixedFocusRowHandle
 import ro.ak.vodunify.ui.components.LocalHomeRowKey
 import ro.ak.vodunify.ui.components.peekRow
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
@@ -62,6 +66,21 @@ import ro.ak.vodunify.ui.components.PrefetchRowImages
 import ro.ak.vodunify.ui.components.SectionTitle
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
+
+internal val LocalHomeRowHandles = staticCompositionLocalOf<SnapshotStateMap<String, FixedFocusRowHandle>?> { null }
+
+@Composable
+internal fun rememberHomeRowHandle(rowKey: String): FixedFocusRowHandle {
+    val handle = remember(rowKey) { FixedFocusRowHandle() }
+    val registry = LocalHomeRowHandles.current
+    if (registry != null) {
+        DisposableEffect(registry, rowKey, handle) {
+            registry[rowKey] = handle
+            onDispose { registry.remove(rowKey, handle) }
+        }
+    }
+    return handle
+}
 
 /** Rândurile personale de pe Acasă: Continuă vizionarea, Următorul episod, De văzut. */
 @Composable
@@ -193,6 +212,7 @@ private fun WideRow(title: String, items: List<PersonalItem>) {
     Column(Modifier.peekRow()) {
         SectionTitle(title)
         val state = rememberRestoringRowState(title, items) { it.key }
+        val rowHandle = rememberHomeRowHandle(homeRow ?: title)
         PrefetchRowImages(state, items.size, spec.cardWidth, spec.cardHeight) {
             items.getOrNull(it)?.let { item -> item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl }
         }
@@ -206,6 +226,7 @@ private fun WideRow(title: String, items: List<PersonalItem>) {
             bottomPadding = 12.dp,
             isReturningTarget = returningIndex != null,
             returningIndex = returningIndex,
+            handle = rowHandle,
         ) { row ->
             itemsIndexed(items, key = { _, it -> it.key }, contentType = { _, _ -> "wide" }) { index, item ->
                 WideCard(
@@ -313,6 +334,7 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
     Column(Modifier.peekRow()) {
         SectionTitle(title)
         val state = rememberRestoringRowState(title, items) { it.key }
+        val rowHandle = rememberHomeRowHandle(homeRow ?: title)
         PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) {
             items.getOrNull(it)?.posterUrl
         }
@@ -321,11 +343,13 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
             itemCount = items.size,
             focusedWidth = spec.cardWidth,
             focusedHeight = spec.cardHeight,
+            unfocusedWidth = spec.posterWidth,
             horizontalSpacing = rowSpacing(),
             topPadding = 12.dp,
             bottomPadding = 12.dp,
             isReturningTarget = returningIndex != null,
             returningIndex = returningIndex,
+            handle = rowHandle,
         ) { row ->
             itemsIndexed(items, key = { _, it -> it.key }, contentType = { _, _ -> "personal_poster" }) { index, item ->
                 PersonalPoster(
