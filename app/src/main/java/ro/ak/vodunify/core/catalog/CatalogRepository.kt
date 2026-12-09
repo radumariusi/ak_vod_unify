@@ -802,6 +802,131 @@ class CatalogRepository @Inject constructor(
             .sortedBy { it.name }
     }
 
+    /** Căutare independentă pentru filme, cu paginare orizontală. */
+    suspend fun searchMovies(
+        query: String,
+        genreId: Int? = null,
+        year: Int? = null,
+        minRating: Int? = null,
+        settings: CatalogSettings,
+        page: Int = 1,
+    ): SearchPage {
+        val q = query.trim()
+        val lang = settings.apiLanguage
+        val l = settings.language
+        val yearStr = year?.toString()
+        val pageStr = page.toString()
+
+        if (q.isEmpty()) {
+            if (genreId == null && year == null && minRating == null) {
+                return SearchPage(emptyList(), 1, 1)
+            }
+            val params = mutableMapOf(
+                "language" to lang,
+                "sort_by" to "popularity.desc",
+                "page" to pageStr,
+                "vote_count.gte" to "20",
+            )
+            genreId?.let { params["with_genres"] = it.toString() }
+            yearStr?.let { params["primary_release_year"] = it }
+            minRating?.let { params["vote_average.gte"] = it.toString() }
+
+            val r = list("discover/movie", params)
+            val items = TmdbMappers.items(r.results, l, TitleKind.MOVIE)
+            return SearchPage(items.map { SearchResult.Title(it) }, r.page, minOf(r.totalPages, 500))
+        }
+
+        val params = mutableMapOf(
+            "query" to q,
+            "language" to lang,
+            "page" to pageStr,
+        )
+        yearStr?.let { params["primary_release_year"] = it }
+        val r = list("search/movie", params, ttl = TmdbClient.DEFAULT_TTL)
+        val filtered = r.results.mapNotNull { dto ->
+            if (dto.adult) return@mapNotNull null
+            val item = TmdbMappers.item(dto, l, TitleKind.MOVIE) ?: return@mapNotNull null
+            if (genreId != null && genreId !in item.genreIds) return@mapNotNull null
+            if (year != null && item.year != year) return@mapNotNull null
+            if (minRating != null && (item.rating == null || item.rating < minRating)) return@mapNotNull null
+            SearchResult.Title(item)
+        }
+        return SearchPage(filtered, r.page, r.totalPages)
+    }
+
+    /** Căutare independentă pentru seriale, cu paginare orizontală. */
+    suspend fun searchShows(
+        query: String,
+        genreId: Int? = null,
+        year: Int? = null,
+        minRating: Int? = null,
+        settings: CatalogSettings,
+        page: Int = 1,
+    ): SearchPage {
+        val q = query.trim()
+        val lang = settings.apiLanguage
+        val l = settings.language
+        val yearStr = year?.toString()
+        val pageStr = page.toString()
+
+        if (q.isEmpty()) {
+            if (genreId == null && year == null && minRating == null) {
+                return SearchPage(emptyList(), 1, 1)
+            }
+            val params = mutableMapOf(
+                "language" to lang,
+                "sort_by" to "popularity.desc",
+                "page" to pageStr,
+                "vote_count.gte" to "20",
+            )
+            genreId?.let { params["with_genres"] = it.toString() }
+            yearStr?.let { params["first_air_date_year"] = it }
+            minRating?.let { params["vote_average.gte"] = it.toString() }
+
+            val r = list("discover/tv", params)
+            val items = TmdbMappers.items(r.results, l, TitleKind.TV)
+            return SearchPage(items.map { SearchResult.Title(it) }, r.page, minOf(r.totalPages, 500))
+        }
+
+        val params = mutableMapOf(
+            "query" to q,
+            "language" to lang,
+            "page" to pageStr,
+        )
+        yearStr?.let { params["first_air_date_year"] = it }
+        val r = list("search/tv", params, ttl = TmdbClient.DEFAULT_TTL)
+        val filtered = r.results.mapNotNull { dto ->
+            if (dto.adult) return@mapNotNull null
+            val item = TmdbMappers.item(dto, l, TitleKind.TV) ?: return@mapNotNull null
+            if (genreId != null && genreId !in item.genreIds) return@mapNotNull null
+            if (year != null && item.year != year) return@mapNotNull null
+            if (minRating != null && (item.rating == null || item.rating < minRating)) return@mapNotNull null
+            SearchResult.Title(item)
+        }
+        return SearchPage(filtered, r.page, r.totalPages)
+    }
+
+    /** Căutare independentă pentru persoane, cu paginare orizontală. */
+    suspend fun searchPeople(
+        query: String,
+        settings: CatalogSettings,
+        page: Int = 1,
+    ): SearchPage {
+        val q = query.trim()
+        val lang = settings.apiLanguage
+        val pageStr = page.toString()
+
+        if (q.isEmpty()) {
+            return SearchPage(emptyList(), 1, 1)
+        }
+
+        val r = list("search/person", mapOf("query" to q, "language" to lang, "page" to pageStr), ttl = TmdbClient.DEFAULT_TTL)
+        val results = r.results.mapNotNull { dto ->
+            if (dto.adult) null else personResult(dto)
+        }
+        return SearchPage(results, r.page, r.totalPages)
+    }
+
     /**
      * Căutare după text (titlu sau persoană) cu filtre. Fără text, dar cu filtre,
      * folosește /discover (răsfoire după gen/an).

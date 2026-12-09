@@ -9,6 +9,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import coil.request.CachePolicy
 import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
@@ -113,17 +114,21 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
             }
             .bitmapFactoryMaxParallelism(if (isTv) 2 else 4)
             .allowRgb565(true)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .networkCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .apply {
-                        if (isTv) maxSizeBytes(24 * 1024 * 1024) else maxSizePercent(0.18)
+                        if (isTv) maxSizeBytes(48 * 1024 * 1024) else maxSizePercent(0.20)
+                        strongReferencesEnabled(true)
                     }
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "image_cache"))
-                    .maxSizeBytes(if (isTv) 36L * 1024 * 1024 else 48L * 1024 * 1024)
+                    .maxSizeBytes(if (isTv) 128L * 1024 * 1024 else 256L * 1024 * 1024)
                     .build()
             }
             .crossfade(if (isTv) 0 else 150)

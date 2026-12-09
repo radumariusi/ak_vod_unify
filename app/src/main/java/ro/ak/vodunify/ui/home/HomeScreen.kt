@@ -213,6 +213,17 @@ private fun HomeContent(
             }
             launch { runCatching { viewModel.logo(hero.kind, hero.id) } }
             val (isWide, urls) = homeRowPreviewMedia(warmKey, personal, catalog)
+            if (!isWide && hero.backdropUrl != null) {
+                val wideCardUrl = hero.backdropUrl.replace("/w1280/", "/w780/")
+                context.imageLoader.enqueue(
+                    ImageRequest.Builder(context)
+                        .data(wideCardUrl)
+                        .size(wideWPx, wideHPx)
+                        .precision(Precision.INEXACT)
+                        .scale(Scale.FILL)
+                        .build(),
+                )
+            }
             prefetchImageUrls(
                 context,
                 urls,

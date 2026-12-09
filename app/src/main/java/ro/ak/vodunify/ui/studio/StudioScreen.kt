@@ -49,6 +49,8 @@ import ro.ak.vodunify.ui.components.TitleRow
 import ro.ak.vodunify.ui.components.animateVerticalToWindow
 import ro.ak.vodunify.ui.components.layoutSpec
 
+private val StudioLogoBg = Color(0xFFE6E8EC)
+
 /** Pagina unui studio (companie de producție) sau a unei rețele TV. */
 @Composable
 fun StudioScreen(viewModel: StudioViewModel = hiltViewModel()) {
@@ -107,20 +109,20 @@ private fun StudioContent(
                             Box(
                                 Modifier
                                     .size(
-                                        width = if (spec.isTv) spec.posterHeight else 200.dp,
-                                        height = if (spec.isTv) spec.posterWidth else 100.dp,
+                                        width = if (spec.isTv) 160.dp else 176.dp,
+                                        height = if (spec.isTv) 90.dp else 99.dp,
                                     )
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFFE6E8EC)),
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(StudioLogoBg),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 NetworkImage(
                                     studio.ref.logoUrl,
                                     studio.ref.name,
-                                    Modifier.fillMaxSize().padding(12.dp),
+                                    Modifier.fillMaxSize().padding(10.dp),
                                     contentScale = ContentScale.Fit,
                                     placeholderColor = Color.Transparent,
-                                    targetSize = if (spec.isTv) (144.dp to 88.dp) else (176.dp to 76.dp),
+                                    targetSize = if (spec.isTv) (140.dp to 70.dp) else (156.dp to 79.dp),
                                 )
                             }
                         }

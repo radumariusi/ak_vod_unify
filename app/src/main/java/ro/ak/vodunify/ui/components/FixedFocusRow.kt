@@ -192,8 +192,18 @@ fun rememberFixedFocusRowHandle(): FixedFocusRowHandle = remember { FixedFocusRo
 class FixedFocusRowScope internal constructor(
     private val requesterLookup: (Int) -> FocusRequester,
     private val onItemFocused: (Int) -> Unit,
+    private val getFocusedIndex: () -> Int = { 0 },
+    private val getRowHasFocus: () -> Boolean = { false },
 ) {
     fun requester(index: Int): FocusRequester = requesterLookup(index)
+
+    val focusedIndex: Int
+        get() = getFocusedIndex()
+
+    val rowHasFocus: Boolean
+        get() = getRowHasFocus()
+
+    fun isSlotActive(index: Int): Boolean = index == getFocusedIndex()
 
     fun itemModifier(index: Int): Modifier = Modifier.onFocusChanged {
         if (it.hasFocus) onItemFocused(index)
@@ -409,6 +419,8 @@ fun FixedFocusRow(
                 handle?.focusedIndex = idx
                 currentOnFocusedIndexChanged?.invoke(idx)
             },
+            getFocusedIndex = { focusedIndex },
+            getRowHasFocus = { rowHasFocus },
         )
     }
 

@@ -113,7 +113,6 @@ fun FocusCard(
     }
     val cardModifier = modifier
         .focusCardLayer(scaleState, focusScale, shape)
-        .background(MaterialTheme.colorScheme.surfaceVariant)
         .focusRequester(focusRequester)
         .onFocusChanged { state ->
             val isFocused = state.isFocused
