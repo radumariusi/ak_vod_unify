@@ -148,6 +148,7 @@ private fun StudioContent(
                                 loadingMore = moviesPaging.loading,
                                 onLoadMore = onLoadMoreMovies,
                                 compactTitle = spec.isTv,
+                                showTitleLogoOnFocus = true,
                             )
                         }
                     }
@@ -162,6 +163,7 @@ private fun StudioContent(
                                 loadingMore = showsPaging.loading,
                                 onLoadMore = onLoadMoreShows,
                                 compactTitle = spec.isTv,
+                                showTitleLogoOnFocus = true,
                             )
                         }
                     }

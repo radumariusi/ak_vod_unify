@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,6 +49,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import ro.ak.vodunify.ui.components.FixedFocusRow
 import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.SectionTitle
 import ro.ak.vodunify.ui.components.tvGridColumns
@@ -330,19 +330,32 @@ private fun PersonTvContent(
                 }
             }
         }
-        val returningRow = remember(returningCardKey, rows) {
+        val returningCoord = remember(returningCardKey, rows) {
             val key = returningCardKey ?: return@remember null
-            rows.indexOfFirst { r -> r.items.any { "person_${r.groupId}|${it.mediaKey}" == key } }.takeIf { it >= 0 }
+            rows.forEachIndexed { rIdx, r ->
+                val cIdx = r.items.indexOfFirst { "person_${r.groupId}|${it.mediaKey}" == key }
+                if (cIdx >= 0) return@remember rIdx to cIdx
+            }
+            null
+        }
+        val returningRow = returningCoord?.first
+        val returningCol = returningCoord?.second
+        LaunchedEffect(rows) {
+            requesters.keys.removeAll { (r, c) ->
+                r >= rows.size || c >= (rows.getOrNull(r)?.items?.size ?: 0)
+            }
         }
         LaunchedEffect(person.id, returningRow, rows.size) {
             val r = returningRow
             if (r != null) {
+                focusPos[0] = r
+                focusPos[1] = returningCol ?: 0
                 val win = discoverRowWindow((listState.firstVisibleItemIndex - 1).coerceAtLeast(0), r, visibleRows = 2, totalRows = rows.size)
                 val targetItem = 1 + win
                 if (listState.firstVisibleItemIndex != targetItem || listState.firstVisibleItemScrollOffset != 0) {
                     listState.scrollToItem(targetItem)
                 }
-            } else {
+            } else if (focusPos[0] < 0 && listState.firstVisibleItemIndex == 0) {
                 runCatching { headerFocus.requestFocus() }
             }
         }
@@ -363,7 +376,30 @@ private fun PersonTvContent(
                                 else -> return@onPreviewKeyEvent false
                             }
                             val baseRow = targetRowState[0] ?: focusPos[0]
-                            if (baseRow < 0) return@onPreviewKeyEvent false
+                            if (baseRow < 0) {
+                                if (step > 0 && rows.isNotEmpty()) {
+                                    val row0Visible = listState.layoutInfo.visibleItemsInfo.any { it.index == 1 }
+                                    val row0Req = requesters[0 to 0]
+                                    if (!row0Visible || row0Req == null) {
+                                        targetRowState[0] = 0
+                                        scrollJobState[0]?.cancel()
+                                        scrollJobState[0] = scope.launch {
+                                            try {
+                                                animateToDiscoverWindow(listState, 1, animate)
+                                                repeat(6) {
+                                                    withFrameNanos { }
+                                                    runCatching { requesters[0 to 0]?.requestFocus() }
+                                                    if (focusPos[0] == 0) return@launch
+                                                }
+                                            } finally {
+                                                if (targetRowState[0] == 0) targetRowState[0] = null
+                                            }
+                                        }
+                                        return@onPreviewKeyEvent true
+                                    }
+                                }
+                                return@onPreviewKeyEvent false
+                            }
                             val nextRow = baseRow + step
                             if (nextRow < 0) {
                                 focusPos[0] = -1
@@ -479,33 +515,42 @@ private fun PersonTvContent(
                         }
                     }
                     itemsIndexed(rows, key = { _, r -> r.key }, contentType = { _, _ -> "person_grid_row" }) { rowIdx, row ->
+                        val rowListState = rememberLazyListState()
                         Column(Modifier.fillMaxWidth().height(rowHeight)) {
                             if (row.title != null) SectionTitle(row.title, compact = true) else if (visibleGroups.size > 1) Spacer(Modifier.height(23.dp))
-                            Row(
-                                Modifier.fillMaxWidth().padding(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding),
-                                horizontalArrangement = Arrangement.spacedBy(cols.horizontalGap),
-                            ) {
-                                row.items.forEachIndexed { colIdx, item ->
-                                    val coord = rowIdx to colIdx
-                                    val req = remember(coord) { FocusRequester() }
-                                    DisposableEffect(requesters, coord, req) {
-                                        requesters[coord] = req
-                                        onDispose { requesters.remove(coord, req) }
+                            FixedFocusRow(
+                                state = rowListState,
+                                itemCount = row.items.size,
+                                focusedWidth = spec.cardWidth,
+                                focusedHeight = spec.cardHeight,
+                                horizontalSpacing = cols.horizontalGap,
+                                topPadding = 9.dp,
+                                bottomPadding = 0.dp,
+                                resetOnBlur = true,
+                                isReturningTarget = returningRow == rowIdx,
+                                returningIndex = if (returningRow == rowIdx) returningCol else null,
+                                requesterAt = { colIdx -> requesters.getOrPut(rowIdx to colIdx) { FocusRequester() } },
+                                onFocusedIndexChanged = { colIdx ->
+                                    if (focusPos[0] < 0 && returningRow == null && listState.firstVisibleItemIndex == 0) {
+                                        scope.launch { animateToDiscoverWindow(listState, 1, animate) }
                                     }
+                                    focusPos[0] = rowIdx
+                                    focusPos[1] = colIdx
+                                },
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                            ) { rowScope ->
+                                itemsIndexed(
+                                    row.items,
+                                    key = { _, item -> item.mediaKey },
+                                    contentType = { _, _ -> "poster" },
+                                ) { colIdx, item ->
                                     PosterCard(
-                                        item,
+                                        item = item,
                                         rowKey = "person_${row.groupId}",
-                                        modifier = Modifier
-                                            .focusRequester(req)
-                                            .onFocusChanged { fs ->
-                                                if (fs.hasFocus) {
-                                                    if (focusPos[0] < 0) {
-                                                        scope.launch { animateToDiscoverWindow(listState, 1, animate) }
-                                                    }
-                                                    focusPos[0] = rowIdx
-                                                    focusPos[1] = colIdx
-                                                }
-                                            },
+                                        showTitleLogoOnFocus = true,
+                                        showFocusBorder = false,
+                                        focusRequester = rowScope.requester(colIdx),
+                                        modifier = rowScope.itemModifier(colIdx),
                                     )
                                 }
                             }

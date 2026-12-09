@@ -1,5 +1,7 @@
 package ro.ak.vodunify.ui.components
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.background
@@ -18,11 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -32,12 +30,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.PlatformTextStyle
@@ -121,7 +123,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, compact: Boolean =
     }
 }
 
-/** Imagine de rețea cu fundal neutru și text de rezervă când lipsește imaginea. */
+/** Imagine de rețea cu fundal neutru și text de rezervă când lipsește imaginea sau eșuează descărcarea. */
 @Composable
 fun NetworkImage(
     url: String?,
@@ -132,9 +134,11 @@ fun NetworkImage(
     placeholderColor: Color = MaterialTheme.colorScheme.surfaceVariant,
     targetSize: Pair<Dp, Dp>? = null,
     allowRgb565: Boolean = true,
+    onError: (() -> Unit)? = null,
 ) {
+    var failed by remember(url) { mutableStateOf(false) }
     Box(modifier.background(placeholderColor), contentAlignment = Alignment.Center) {
-        if (url == null) {
+        if (url == null || failed) {
             if (fallbackText != null) {
                 Text(
                     fallbackText,
@@ -168,6 +172,10 @@ fun NetworkImage(
                 model = model,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
+                onError = {
+                    failed = true
+                    onError?.invoke()
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -261,10 +269,14 @@ private fun BrandRating(brand: String, rating: Double, modifier: Modifier, logo:
     }
 }
 
+/** Cum află un card focalizat sigla titlului (pe ecranele fără Hero); dat de AppNavigation. */
+val LocalTitleLogo = staticCompositionLocalOf<TitleLookup<String>?> { null }
+
+private val PosterFocusScrim = Brush.verticalGradient(0.45f to Color.Transparent, 1f to Color(0xCC000000))
+
 /**
- * Posterul unui titlu (2:3), ca în AK VOD Hub: nota TMDb pe poster, fără text dedesubt (numele e pe poster și
- * în hero), focus cu mărire ușoară și contur alb. [rowKey] face cheia unică pe ecran, ca focusul să revină
- * pe acest card la întoarcerea din fișă.
+ * Posterul unui titlu: pe telefon/grilă adaptivă 2:3; pe TV, la focus se extinde orizontal în format
+ * landscape 16:9 (`298 × 168 dp`) cu imaginea backdrop și, pe ecranele fără Hero, sigla titlului jos-stânga.
  */
 @Composable
 fun PosterCard(
@@ -274,32 +286,98 @@ fun PosterCard(
     fillCell: Boolean = false,
     badge: BadgeSpec? = null,
     targetSize: Pair<Dp, Dp>? = null,
+    showTitleLogoOnFocus: Boolean = false,
+    showFocusBorder: Boolean = true,
+    focusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
     val backdrop = LocalBackdrop.current
     val longPress = LocalPosterLongPress.current
+    val canExpand = spec.isTv && !fillCell
+    var isFocused by remember { mutableStateOf(false) }
+    val expanded = canExpand && isFocused
+    val cardWidth by animateDpAsState(
+        targetValue = if (expanded) spec.cardWidth else spec.posterWidth,
+        animationSpec = tween(150),
+        label = "posterWidth",
+    )
+    val backdropImage = remember(item.backdropUrl, item.posterUrl) {
+        item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl
+    }
+    val imageUrl = if (expanded) backdropImage else item.posterUrl
+    val resolvedTargetSize = targetSize ?: if (expanded) {
+        spec.cardWidth to spec.cardHeight
+    } else {
+        spec.posterWidth to spec.posterHeight
+    }
+    val cardModifier = when {
+        fillCell -> modifier.fillMaxWidth().aspectRatio(2f / 3)
+        spec.isTv -> modifier
+            .onFocusChanged { isFocused = it.hasFocus }
+            .size(cardWidth, spec.posterHeight)
+        else -> modifier.wrapContentSize().size(spec.posterWidth, spec.posterHeight)
+    }
     FocusCard(
         onClick = { actions.openTitle(item.kind, item.id) },
-        // wrapContentSize: în grile (Caută, Lista mea, actori) celula e mai lată decât posterul; fără el
-        // posterul s-ar lăți și s-ar tăia sus-jos. Așa are peste tot același format 2:3.
-        modifier = if (fillCell) modifier.fillMaxWidth().aspectRatio(2f / 3) else
-            modifier.wrapContentSize().size(spec.posterWidth, spec.posterHeight),
+        modifier = cardModifier,
         restoreKey = "$rowKey|${item.mediaKey}",
         onFocused = { backdrop?.focus(FocusedTitle.of(item).copy(badge = badge)) },
+        focusScale = if (spec.isTv) 1f else CARD_FOCUS_SCALE,
+        showFocusBorder = showFocusBorder,
+        focusRequester = focusRequester,
         onLongClick = longPress ?: { actions.titleMenu(item) },
     ) {
         Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = item.title }) {
             NetworkImage(
-                item.posterUrl,
+                imageUrl,
                 null,
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
-                targetSize = targetSize ?: (spec.posterWidth to spec.posterHeight),
+                targetSize = resolvedTargetSize,
             )
+            if (expanded && showTitleLogoOnFocus) {
+                Box(Modifier.fillMaxSize().background(PosterFocusScrim))
+            }
             PosterRatings(item.kind, item.id, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.id, Modifier.align(Alignment.TopEnd).padding(4.dp), episodeCount = item.episodeCount)
-            TitleBadge(badge, item.kind, item.id, Modifier.align(Alignment.BottomStart).padding(4.dp))
+            if (expanded && showTitleLogoOnFocus) {
+                val logoLookup = LocalTitleLogo.current
+                val cachedLogo = remember(logoLookup, item.kind, item.id) {
+                    logoLookup?.peek(item.kind, item.id)
+                }
+                var fetchedLogo by remember(logoLookup, item.kind, item.id) { mutableStateOf<String?>(null) }
+                if (cachedLogo == null && fetchedLogo == null && logoLookup != null) {
+                    LaunchedEffect(logoLookup, item.kind, item.id) {
+                        delay(120)
+                        fetchedLogo = logoLookup.load(item.kind, item.id) ?: ""
+                    }
+                }
+                val logo = cachedLogo ?: fetchedLogo
+                TitleLogo(
+                    title = item.title,
+                    logoUrl = logo?.ifEmpty { null },
+                    height = 40.dp,
+                    maxWidth = 176.dp,
+                    textStyle = MaterialTheme.typography.titleMedium,
+                    pending = logoLookup != null && logo == null,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                )
+            }
+            TitleBadge(
+                badge,
+                item.kind,
+                item.id,
+                Modifier
+                    .align(if (expanded && showTitleLogoOnFocus) Alignment.BottomEnd else Alignment.BottomStart)
+                    .padding(
+                        start = 4.dp,
+                        end = if (expanded && showTitleLogoOnFocus) 8.dp else 4.dp,
+                        bottom = if (expanded && showTitleLogoOnFocus) 8.dp else 4.dp,
+                    ),
+            )
         }
     }
 }
@@ -328,35 +406,54 @@ fun TitleRow(
     loadingMore: Boolean = false,
     onLoadMore: (() -> Unit)? = null,
     compactTitle: Boolean = false,
+    showTitleLogoOnFocus: Boolean = false,
 ) {
     if (items.isEmpty()) return
     val spec = layoutSpec()
-    val vPadding = if (compactTitle) {
-        PaddingValues(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding, bottom = 11.dp)
-    } else {
-        PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp)
+    val topPad = if (compactTitle) 9.dp else 12.dp
+    val bottomPad = if (compactTitle) 11.dp else 12.dp
+    val returning = returningFocus()
+    val homeRow = LocalHomeRowKey.current
+    val returningIndex = remember(returning, homeRow, title, items) {
+        val target = returning?.takeIf { it.homeRow == homeRow }?.cardKey
+            ?.takeIf { it.startsWith("$title|") }
+            ?.removePrefix("$title|")
+            ?: return@remember null
+        items.indexOfFirst { it.mediaKey == target }.takeIf { it >= 0 }
     }
     Column(modifier.peekRow()) {
         SectionTitle(title, compact = compactTitle)
-        DefaultScroll {
-            val state = rememberRestoringRowState(title, items) { it.mediaKey }
-            if (onLoadMore != null) {
-                InfiniteRowEffect(state, hasMore = hasMore, loading = loadingMore, onLoadMore = onLoadMore)
+        val state = rememberRestoringRowState(title, items) { it.mediaKey }
+        if (onLoadMore != null) {
+            InfiniteRowEffect(state, hasMore = hasMore, loading = loadingMore, onLoadMore = onLoadMore)
+        }
+        PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) { items.getOrNull(it)?.posterUrl }
+        FixedFocusRow(
+            state = state,
+            itemCount = items.size,
+            focusedWidth = spec.cardWidth,
+            focusedHeight = spec.cardHeight,
+            horizontalSpacing = rowSpacing(),
+            topPadding = topPad,
+            bottomPadding = bottomPad,
+            isReturningTarget = returningIndex != null,
+            returningIndex = returningIndex,
+        ) { row ->
+            itemsIndexed(items, key = { _, it -> it.mediaKey }, contentType = { _, _ -> "poster" }) { index, item ->
+                PosterCard(
+                    item = item,
+                    rowKey = title,
+                    badge = badge,
+                    showTitleLogoOnFocus = showTitleLogoOnFocus,
+                    showFocusBorder = false,
+                    focusRequester = row.requester(index),
+                    modifier = row.itemModifier(index),
+                )
             }
-            PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) { items.getOrNull(it)?.posterUrl }
-            TrackScrollState({ state.isScrollInProgress }) {
-                LazyRow(
-                    state = state,
-                    contentPadding = vPadding,
-                    horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-                ) {
-                    items(items, key = { it.mediaKey }, contentType = { "poster" }) { PosterCard(it, rowKey = title, badge = badge) }
-                    if (loadingMore) {
-                        item(key = "${title}_more", contentType = "loading") {
-                            Box(Modifier.size(width = 48.dp, height = spec.posterHeight), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                            }
-                        }
+            if (loadingMore) {
+                item(key = "${title}_more", contentType = "loading") {
+                    Box(Modifier.size(width = 48.dp, height = spec.posterHeight), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                     }
                 }
             }
@@ -372,6 +469,8 @@ fun PersonCard(
     fillCell: Boolean = false,
     rowKey: String = "person",
     compactText: Boolean = false,
+    showFocusBorder: Boolean = true,
+    focusRequester: FocusRequester = remember { FocusRequester() },
 ) {
     val actions = LocalCatalogActions.current
     val spec = layoutSpec()
@@ -405,6 +504,9 @@ fun PersonCard(
             modifier = if (fillCell) Modifier.fillMaxWidth().aspectRatio(2f / 3) else Modifier.size(w, h),
             shape = CardCornerShape,
             restoreKey = "$rowKey|${person.id}|${person.role}",
+            focusScale = if (spec.isTv) 1f else CARD_FOCUS_SCALE,
+            showFocusBorder = showFocusBorder,
+            focusRequester = focusRequester,
         ) {
             Box(
                 Modifier
@@ -456,22 +558,39 @@ fun PersonRow(
     val spec = layoutSpec()
     val w = if (spec.isTv) spec.posterWidth else 84.dp
     val h = if (spec.isTv) spec.posterHeight else 84.dp * 1.5f
-    val state = rememberLazyListState()
+    val state = rememberRestoringRowState(rowKey, people) { "${it.id}|${it.role}" }
+    val returning = returningFocus()
+    val homeRow = LocalHomeRowKey.current
+    val returningIndex = remember(returning, homeRow, rowKey, people) {
+        val target = returning?.takeIf { it.homeRow == homeRow }?.cardKey
+            ?.takeIf { it.startsWith("$rowKey|") }
+            ?.removePrefix("$rowKey|")
+            ?: return@remember null
+        people.indexOfFirst { "${it.id}|${it.role}" == target }.takeIf { it >= 0 }
+    }
     PrefetchRowImages(state, people.size, w, h) { people.getOrNull(it)?.profileUrl }
     Column {
         SectionTitle(title, compact = compactTitle)
-        DefaultScroll {
-            TrackScrollState({ state.isScrollInProgress }) {
-                LazyRow(
-                    state = state,
-                    contentPadding = if (spec.isTv) PaddingValues(start = spec.screenPadding, top = 9.dp, end = spec.screenPadding, bottom = 2.dp)
-                        else PaddingValues(horizontal = spec.screenPadding, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(rowSpacing()),
-                ) {
-                    itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }, contentType = { _, _ -> "person" }) { _, person ->
-                        PersonCard(person, rowKey = rowKey, compactText = spec.isTv)
-                    }
-                }
+        FixedFocusRow(
+            state = state,
+            itemCount = people.size,
+            focusedWidth = w,
+            focusedHeight = h,
+            horizontalSpacing = rowSpacing(),
+            topPadding = if (spec.isTv) 9.dp else 12.dp,
+            bottomPadding = if (spec.isTv) 2.dp else 12.dp,
+            isReturningTarget = returningIndex != null,
+            returningIndex = returningIndex,
+        ) { row ->
+            itemsIndexed(people, key = { index, p -> "$index:${p.id}:${p.role}" }, contentType = { _, _ -> "person" }) { index, person ->
+                PersonCard(
+                    person,
+                    rowKey = rowKey,
+                    compactText = spec.isTv,
+                    showFocusBorder = false,
+                    focusRequester = row.requester(index),
+                    modifier = row.itemModifier(index),
+                )
             }
         }
     }

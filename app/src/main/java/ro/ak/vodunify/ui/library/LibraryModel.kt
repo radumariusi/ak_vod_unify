@@ -31,8 +31,27 @@ enum class LibraryTab(val label: String, val status: LibraryStatus?) {
 @Serializable
 data class SourceOption(val id: String, val label: String)
 
+/** Criteriul de ordonare din Lista mea. */
+enum class LibrarySort(val label: String) {
+    RECENT("Recent"),
+    TITLE("Titlu A–Z"),
+    RATING("Notă"),
+}
+
+/** Filtrul de tip din Lista mea. */
+enum class LibraryKindFilter(val label: String) {
+    ALL("Toate"),
+    MOVIE("Filme"),
+    TV("Seriale"),
+}
+
 @Serializable
-data class LibraryFilter(val tab: LibraryTab = LibraryTab.ALL, val source: String? = null)
+data class LibraryFilter(
+    val tab: LibraryTab = LibraryTab.ALL,
+    val source: String? = null,
+    val sort: LibrarySort = LibrarySort.RECENT,
+    val kind: LibraryKindFilter = LibraryKindFilter.ALL,
+)
 
 /** Card din bibliotecă. */
 @Serializable
@@ -49,6 +68,7 @@ data class LibraryItem(
     val sources: List<String>,
     val posterStage: PosterStage? = null,
     val rating: Double? = null,
+    val backdropUrl: String? = null,
 )
 
 /** Logica pură a bibliotecii (testabilă fără Android). */
@@ -107,6 +127,11 @@ object LibraryLogic {
     }
 
     fun filter(entries: List<LibraryEntry>, f: LibraryFilter): List<LibraryEntry> = entries.filter { e ->
+        when (f.kind) {
+            LibraryKindFilter.ALL -> Unit
+            LibraryKindFilter.MOVIE -> if (e.ref.type != "MOVIE") return@filter false
+            LibraryKindFilter.TV -> if (e.ref.type == "MOVIE") return@filter false
+        }
         val status = f.tab.status
         if (status != null && status != e.currentStatus) return@filter false
         when {
@@ -117,9 +142,31 @@ object LibraryLogic {
         }
     }
 
+    fun sort(
+        entries: List<LibraryEntry>,
+        sort: LibrarySort,
+        titleOf: (LibraryEntry) -> String = { it.ref.title },
+        ratingOf: (LibraryEntry) -> Double? = { null },
+    ): List<LibraryEntry> = when (sort) {
+        LibrarySort.RECENT -> entries.sortedByDescending { it.lastActivityAt }
+        LibrarySort.TITLE -> entries.sortedWith(
+            compareBy<LibraryEntry, String>(String.CASE_INSENSITIVE_ORDER) { titleOf(it).ifBlank { it.ref.title } }
+                .thenByDescending { it.lastActivityAt },
+        )
+        LibrarySort.RATING -> entries.sortedWith(
+            compareByDescending<LibraryEntry> { ratingOf(it) != null }
+                .thenByDescending { ratingOf(it) ?: Double.NEGATIVE_INFINITY }
+                .thenByDescending { it.lastActivityAt },
+        )
+    }
+
     /** Numărul de titluri pe sursă pentru fila curentă (afișat pe filtre). */
-    fun countsBySource(entries: List<LibraryEntry>, tab: LibraryTab): Map<String?, Int> {
-        val inTab = filter(entries, LibraryFilter(tab, null))
+    fun countsBySource(
+        entries: List<LibraryEntry>,
+        tab: LibraryTab,
+        kind: LibraryKindFilter = LibraryKindFilter.ALL,
+    ): Map<String?, Int> {
+        val inTab = filter(entries, LibraryFilter(tab, null, kind = kind))
         val counts = mutableMapOf<String?, Int>(null to inTab.size)
         inTab.forEach { e ->
             val sources = tab.status?.let { e.sourcesByStatus[it].orEmpty() } ?: e.sources

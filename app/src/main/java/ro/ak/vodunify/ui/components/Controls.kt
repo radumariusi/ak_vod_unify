@@ -2,21 +2,35 @@ package ro.ak.vodunify.ui.components
 
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.material3.LocalTextStyle
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import ro.ak.vodunify.ui.theme.FocusFill
 import ro.ak.vodunify.ui.theme.GlassActive
 import ro.ak.vodunify.ui.theme.GlassIdle
@@ -33,11 +47,24 @@ import androidx.compose.material3.TextButton as M3TextButton
  * Aceleași semnături ca în Material3, deci funcționează la fel la atingere.
  */
 
+val CompactPillPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp)
+internal val CompactDropdownPadding = PaddingValues(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp)
+internal val CompactIconButtonSize = 28.dp
+internal val CompactIconSize = 18.dp
+
 @Composable
 private fun rememberFocus(): Pair<MutableInteractionSource, Boolean> {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     return interaction to focused
+}
+
+@Composable
+private fun rememberPillInteraction(): Triple<MutableInteractionSource, Boolean, Boolean> {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    return Triple(interaction, focused, pressed)
 }
 
 /** Culorile comune: [idle] în repaus, alb plin la focus. */
@@ -55,6 +82,52 @@ private fun SemiBold(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold), content = content)
 }
 
+@Composable
+private fun CompactPillSurface(
+    onClick: () -> Unit,
+    modifier: Modifier,
+    enabled: Boolean,
+    idleColor: Color,
+    contentPadding: PaddingValues,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val (interaction, focused, pressed) = rememberPillInteraction()
+    val containerColor = when {
+        !enabled -> GlassIdle.copy(alpha = 0.06f)
+        focused -> FocusFill
+        pressed -> GlassActive
+        else -> idleColor
+    }
+    val contentColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+        focused -> OnFocusFill
+        else -> Color.White
+    }
+    val padding = if (contentPadding == ButtonDefaults.ContentPadding) CompactPillPadding else contentPadding
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier.semantics { role = Role.Button },
+            enabled = enabled,
+            shape = PillShape,
+            color = containerColor,
+            contentColor = contentColor,
+            interactionSource = interaction,
+        ) {
+            CompositionLocalProvider(
+                LocalTextStyle provides MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            ) {
+                Row(
+                    modifier = Modifier.padding(padding),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
 /** Acțiunea principală: sticlă mai deschisă. */
 @Composable
 fun Button(
@@ -62,8 +135,20 @@ fun Button(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    compact: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
+    if (compact) {
+        CompactPillSurface(
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            idleColor = GlassActive,
+            contentPadding = contentPadding,
+            content = content,
+        )
+        return
+    }
     val (interaction, focused) = rememberFocus()
     M3Button(
         onClick = onClick,
@@ -86,8 +171,20 @@ fun OutlinedButton(
     enabled: Boolean = true,
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     active: Boolean = false,
+    compact: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
+    if (compact) {
+        CompactPillSurface(
+            onClick = onClick,
+            modifier = modifier,
+            enabled = enabled,
+            idleColor = if (active) GlassActive else GlassIdle,
+            contentPadding = contentPadding,
+            content = content,
+        )
+        return
+    }
     val (interaction, focused) = rememberFocus()
     M3Button(
         onClick = onClick,
@@ -109,8 +206,9 @@ fun FilledTonalButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    compact: Boolean = false,
     content: @Composable RowScope.() -> Unit,
-) = Button(onClick, modifier, enabled, contentPadding, content)
+) = Button(onClick, modifier, enabled, contentPadding, compact, content)
 
 /** Acțiune discretă: doar text alb în repaus, alb plin la focus. */
 @Composable
@@ -144,8 +242,41 @@ fun IconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    compact: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    if (compact) {
+        val (interaction, focused, pressed) = rememberPillInteraction()
+        val containerColor = when {
+            !enabled -> GlassIdle.copy(alpha = 0.06f)
+            focused -> FocusFill
+            pressed -> GlassActive
+            else -> GlassIdle
+        }
+        val contentColor = when {
+            !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            focused -> OnFocusFill
+            else -> Color.White
+        }
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            Surface(
+                onClick = onClick,
+                modifier = modifier.size(CompactIconButtonSize).semantics { role = Role.Button },
+                enabled = enabled,
+                shape = PillShape,
+                color = containerColor,
+                contentColor = contentColor,
+                interactionSource = interaction,
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(CompactIconSize), propagateMinConstraints = true, contentAlignment = Alignment.Center) {
+                        content()
+                    }
+                }
+            }
+        }
+        return
+    }
     val (interaction, focused) = rememberFocus()
     M3IconButton(
         onClick = onClick,

@@ -9,7 +9,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.imdb.TitleImdbRatings
 import ro.ak.vodunify.core.playback.PlaybackPreferences
@@ -23,10 +25,12 @@ import ro.ak.vodunify.core.playback.PosterBadges
 import ro.ak.vodunify.core.playback.ServiceLogos
 import ro.ak.vodunify.core.playback.StreamingService
 import ro.ak.vodunify.core.playback.TargetResolver
+import ro.ak.vodunify.core.prefs.CatalogPreferences
 import ro.ak.vodunify.core.reconcile.LibraryStatus
 import ro.ak.vodunify.core.tracking.TrackingRepository
 import ro.ak.vodunify.ui.discover.DiscoverSnapshotStore
 import ro.ak.vodunify.ui.library.LibrarySnapshotStore
+import java.util.Collections
 import javax.inject.Inject
 
 /**
@@ -44,8 +48,22 @@ class PosterBadgesViewModel @Inject constructor(
     resolver: TargetResolver,
     private val librarySnapshots: LibrarySnapshotStore,
     private val discoverSnapshots: DiscoverSnapshotStore,
+    private val catalog: CatalogRepository,
+    private val catalogPrefs: CatalogPreferences,
 ) : ViewModel() {
+    private val titleLogoCache = Collections.synchronizedMap(
+        object : LinkedHashMap<String, String>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 400
+        },
+    )
+
+    @Volatile
+    private var logoLanguage: String = "ro"
+
     init {
+        viewModelScope.launch {
+            catalogPrefs.settings.collect { logoLanguage = it.logoLanguage }
+        }
         // Preîncărcare eșalonată după instantaneul Acasă, ca pornirea și derularea inițială să nu concureze pe disc/IPC.
         viewModelScope.launch(Dispatchers.IO) {
             delay(1_800L)
@@ -104,4 +122,25 @@ class PosterBadgesViewModel @Inject constructor(
 
     suspend fun serviceLogo(serviceId: String): String? =
         withContext(Dispatchers.Default) { StreamingService.byId(serviceId)?.let { logos.forService(it) } }
+
+    fun peekTitleLogo(kind: TitleKind, id: Long): String? =
+        titleLogoCache["${kind.path}:$id:$logoLanguage"]
+
+    suspend fun titleLogo(kind: TitleKind, id: Long): String? {
+        val settings = catalogPrefs.settings.first()
+        logoLanguage = settings.logoLanguage
+        val key = "${kind.path}:$id:${settings.logoLanguage}"
+        titleLogoCache[key]?.let { return it }
+        if (!catalog.isConfigured) return ""
+        return withContext(Dispatchers.IO) {
+            runCatching { catalog.logoUrl(kind, id, settings) }.fold(
+                onSuccess = { url ->
+                    val cached = url.orEmpty()
+                    titleLogoCache[key] = cached
+                    cached
+                },
+                onFailure = { "" },
+            )
+        }
+    }
 }

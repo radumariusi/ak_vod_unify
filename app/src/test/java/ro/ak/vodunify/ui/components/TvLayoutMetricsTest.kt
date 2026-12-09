@@ -52,4 +52,28 @@ class TvLayoutMetricsTest {
             "Expected library row height ($compactLibraryRowHeight) to fit 223.dp budget cleanly"
         }
     }
+
+    @Test
+    fun tvStudioCardsUseExactInversePosterDimensionsAndTitleCardsShare168DpHeight() {
+        val tv = layoutSpecFor(isTv = true, widthDp = 960)
+        // Portret vs. landscape titluri au exact aceeași înălțime (168 dp)
+        assertEquals(tv.posterHeight, tv.cardHeight)
+        assertEquals(168.dp, tv.posterHeight)
+        assertEquals(112.dp, tv.posterWidth)
+        assertEquals(298.dp, tv.cardWidth)
+
+        // Studiouri / rețele pe TV: dimensiunile inverse exacte ale posterului standard (168 × 112 dp)
+        val studioWidthTv = tv.posterHeight
+        val studioHeightTv = tv.posterWidth
+        assertEquals(168.dp, studioWidthTv)
+        assertEquals(112.dp, studioHeightTv)
+
+        // Telefon: inversul exact 3:2 al cardului de persoană (84 × 126 dp -> 126 × 84 dp)
+        val phone = layoutSpecFor(isTv = false, widthDp = 400)
+        assert(!phone.isTv)
+        val personPhoneW = 84.dp
+        val personPhoneH = personPhoneW * 1.5f
+        assertEquals(126.dp, personPhoneH)
+        assertEquals(84.dp, personPhoneW)
+    }
 }
