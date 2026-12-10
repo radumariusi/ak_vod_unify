@@ -4,24 +4,38 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
+import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
+import ro.ak.vodunify.core.catalog.DiscoverFilters
+import ro.ak.vodunify.core.catalog.DiscoverPeriod
+import ro.ak.vodunify.core.catalog.DiscoverService
+import ro.ak.vodunify.core.catalog.DiscoverSort
 import ro.ak.vodunify.core.catalog.Genre
-import ro.ak.vodunify.core.catalog.SearchFilters
+import ro.ak.vodunify.core.catalog.SearchPage
 import ro.ak.vodunify.core.catalog.SearchResult
 import ro.ak.vodunify.core.catalog.SearchType
+import ro.ak.vodunify.core.catalog.TitleKind
+import ro.ak.vodunify.core.playback.PlaybackPreferences
+import ro.ak.vodunify.core.playback.StreamingService
+import ro.ak.vodunify.core.playback.TargetApp
+import ro.ak.vodunify.core.playback.TargetResolver
 import ro.ak.vodunify.core.prefs.CatalogPreferences
 import ro.ak.vodunify.core.prefs.CatalogSettings
 import ro.ak.vodunify.ui.components.CatalogError
 import ro.ak.vodunify.ui.components.toCatalogError
+import java.time.LocalDate
 import javax.inject.Inject
 
 data class SearchRowState(
@@ -35,9 +49,9 @@ data class SearchRowState(
 
 data class SearchUiState(
     val query: String = "",
-    val filters: SearchFilters = SearchFilters(),
-    val minRating: Int? = null,
+    val filters: DiscoverFilters = DiscoverFilters(),
     val genres: List<Genre> = emptyList(),
+    val services: List<DiscoverService> = emptyList(),
     val movies: SearchRowState = SearchRowState(),
     val shows: SearchRowState = SearchRowState(),
     val people: SearchRowState = SearchRowState(),
@@ -45,14 +59,17 @@ data class SearchUiState(
     val error: CatalogError? = null,
 ) {
     val canLoadMore: Boolean get() = movies.canLoadMore || shows.canLoadMore || people.canLoadMore
-    val isIdle: Boolean get() = query.isBlank() && filters.genreId == null && filters.year == null && minRating == null
+    val isIdle: Boolean get() = query.isBlank() && filters == DiscoverFilters()
     val results: List<SearchResult> get() = movies.items + shows.items + people.items
+    val minRating: Int? get() = filters.minRating
 }
 
 @HiltViewModel
 class SearchViewModel @Inject constructor(
     private val catalog: CatalogRepository,
     prefs: CatalogPreferences,
+    playback: PlaybackPreferences,
+    private val resolver: TargetResolver,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SearchUiState())
@@ -66,8 +83,16 @@ class SearchViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            prefs.settings.collect { s ->
-                settings = s
+            combine(prefs.settings, playback.settings, resolver.profileVersion) { c, p, _ -> c to p }.collect { (c, p) ->
+                settings = c
+                val installed = withContext(Dispatchers.IO) {
+                    runCatching { resolver.profileApps().keys }.getOrDefault(emptySet())
+                }
+                val services = StreamingService.active.map { s ->
+                    val app = TargetApp.byId(s.appId)
+                    DiscoverService(s.displayName, s.tmdbProviderIds, p.marketOf(s), owned = app != null && app in installed)
+                }.sortedBy { !it.owned }
+                _state.update { it.copy(services = services) }
                 loadGenres()
                 runSearch(debounce = false)
             }
@@ -76,7 +101,7 @@ class SearchViewModel @Inject constructor(
 
     private fun loadGenres() {
         viewModelScope.launch {
-            runCatching { catalog.genres(settings) }
+            runCatching { catalog.discoverGenres(settings) }
                 .onSuccess { g -> _state.update { it.copy(genres = g) } }
         }
     }
@@ -86,24 +111,30 @@ class SearchViewModel @Inject constructor(
         runSearch(debounce = true)
     }
 
-    fun onGenreChange(genreId: Int?) {
-        _state.update { it.copy(filters = it.filters.copy(genreId = genreId)) }
+    fun setFilters(change: (DiscoverFilters) -> DiscoverFilters) {
+        val next = change(_state.value.filters)
+        if (next == _state.value.filters) return
+        _state.update { it.copy(filters = next) }
         runSearch(debounce = false)
     }
+
+    fun onSortChange(sort: DiscoverSort) = setFilters { it.copy(sort = sort) }
+    fun onGenreChange(genreId: Int?) = setFilters { it.copy(genreId = genreId) }
+    fun onPeriodChange(period: DiscoverPeriod) = setFilters { it.copy(period = period) }
+    fun onServiceChange(service: DiscoverService?) = setFilters { it.copy(service = service) }
+    fun onRatingChange(rating: Int?) = setFilters { it.copy(minRating = rating) }
+    fun onVotesChange(votes: Int?) = setFilters { it.copy(minVotes = votes) }
+    fun onCountryChange(country: String?) = setFilters { it.copy(country = country) }
+    fun onLanguageChange(language: String?) = setFilters { it.copy(language = language) }
 
     fun onYearChange(year: Int?) {
-        _state.update { it.copy(filters = it.filters.copy(year = year)) }
-        runSearch(debounce = false)
+        val period = year?.let { y -> DiscoverPeriod("$y", LocalDate.of(y, 1, 1), LocalDate.of(y, 12, 31)) } ?: DiscoverPeriod.ANY
+        setFilters { it.copy(period = period) }
     }
 
-    fun onRatingChange(rating: Int?) {
-        _state.update { it.copy(minRating = rating) }
-        runSearch(debounce = false)
-    }
-
+    @Suppress("UNUSED_PARAMETER")
     fun onTypeChange(type: SearchType) {
-        _state.update { it.copy(filters = it.filters.copy(type = type)) }
-        runSearch(debounce = false)
+        // Tipul de conținut este acum organizat pe rânduri dedicate (Filme, Seriale, Persoane)
     }
 
     fun reset() {
@@ -114,8 +145,7 @@ class SearchViewModel @Inject constructor(
         _state.update {
             it.copy(
                 query = "",
-                filters = SearchFilters(),
-                minRating = null,
+                filters = DiscoverFilters(),
                 movies = SearchRowState(),
                 shows = SearchRowState(),
                 people = SearchRowState(),
@@ -135,14 +165,25 @@ class SearchViewModel @Inject constructor(
         moviesJob?.cancel()
         moviesJob = viewModelScope.launch {
             try {
-                val result = catalog.searchMovies(
-                    query = s.query,
-                    genreId = s.filters.genreId,
-                    year = s.filters.year,
-                    minRating = s.minRating,
-                    settings = settings,
-                    page = nextPage,
-                )
+                val result = if (s.query.isBlank()) {
+                    catalog.discoverKind(TitleKind.MOVIE, s.filters, settings, page = nextPage)
+                } else {
+                    val res = catalog.searchMovies(
+                        query = s.query,
+                        genreId = s.filters.genreId,
+                        year = s.filters.period.from?.year?.takeIf { it == s.filters.period.to?.year },
+                        minRating = s.filters.minRating,
+                        settings = settings,
+                        page = nextPage,
+                    )
+                    val filtered = res.results.filter { r ->
+                        when (r) {
+                            is SearchResult.Title -> matchesFilters(r.item, s.filters)
+                            else -> true
+                        }
+                    }
+                    res.copy(results = applySort(filtered, s.filters.sort))
+                }
                 _state.update { cur ->
                     val combined = (cur.movies.items + result.results).distinctBy { resultKey(it) }
                     cur.copy(
@@ -151,7 +192,7 @@ class SearchViewModel @Inject constructor(
                             page = result.page,
                             totalPages = result.totalPages,
                             loading = false,
-                            canLoadMore = result.page < result.totalPages,
+                            canLoadMore = result.page < result.totalPages && result.results.isNotEmpty(),
                             error = null,
                         ),
                     )
@@ -174,14 +215,25 @@ class SearchViewModel @Inject constructor(
         showsJob?.cancel()
         showsJob = viewModelScope.launch {
             try {
-                val result = catalog.searchShows(
-                    query = s.query,
-                    genreId = s.filters.genreId,
-                    year = s.filters.year,
-                    minRating = s.minRating,
-                    settings = settings,
-                    page = nextPage,
-                )
+                val result = if (s.query.isBlank()) {
+                    catalog.discoverKind(TitleKind.TV, s.filters, settings, page = nextPage)
+                } else {
+                    val res = catalog.searchShows(
+                        query = s.query,
+                        genreId = s.filters.genreId,
+                        year = s.filters.period.from?.year?.takeIf { it == s.filters.period.to?.year },
+                        minRating = s.filters.minRating,
+                        settings = settings,
+                        page = nextPage,
+                    )
+                    val filtered = res.results.filter { r ->
+                        when (r) {
+                            is SearchResult.Title -> matchesFilters(r.item, s.filters)
+                            else -> true
+                        }
+                    }
+                    res.copy(results = applySort(filtered, s.filters.sort))
+                }
                 _state.update { cur ->
                     val combined = (cur.shows.items + result.results).distinctBy { resultKey(it) }
                     cur.copy(
@@ -190,7 +242,7 @@ class SearchViewModel @Inject constructor(
                             page = result.page,
                             totalPages = result.totalPages,
                             loading = false,
-                            canLoadMore = result.page < result.totalPages,
+                            canLoadMore = result.page < result.totalPages && result.results.isNotEmpty(),
                             error = null,
                         ),
                     )
@@ -207,7 +259,7 @@ class SearchViewModel @Inject constructor(
 
     fun loadMorePeople() {
         val s = _state.value
-        if (s.people.loading || !s.people.canLoadMore) return
+        if (s.query.isBlank() || s.people.loading || !s.people.canLoadMore) return
         val nextPage = s.people.page + 1
         _state.update { it.copy(people = it.people.copy(loading = true, canLoadMore = false)) }
         peopleJob?.cancel()
@@ -226,7 +278,7 @@ class SearchViewModel @Inject constructor(
                             page = result.page,
                             totalPages = result.totalPages,
                             loading = false,
-                            canLoadMore = result.page < result.totalPages,
+                            canLoadMore = result.page < result.totalPages && result.results.isNotEmpty(),
                             error = null,
                         ),
                     )
@@ -292,21 +344,59 @@ class SearchViewModel @Inject constructor(
 
             supervisorScope {
                 val q = s.query
-                val gid = s.filters.genreId
-                val yr = s.filters.year
-                val mr = s.minRating
+                val filters = s.filters
 
                 val movieDef = async {
-                    runCatching { catalog.searchMovies(q, gid, yr, mr, settings, page = 1) }
+                    runCatching {
+                        if (q.isBlank()) {
+                            catalog.discoverKind(TitleKind.MOVIE, filters, settings, page = 1)
+                        } else {
+                            val res = catalog.searchMovies(
+                                query = q,
+                                genreId = filters.genreId,
+                                year = filters.period.from?.year?.takeIf { it == filters.period.to?.year },
+                                minRating = filters.minRating,
+                                settings = settings,
+                                page = 1,
+                            )
+                            val filtered = res.results.filter { r ->
+                                when (r) {
+                                    is SearchResult.Title -> matchesFilters(r.item, filters)
+                                    else -> true
+                                }
+                            }
+                            res.copy(results = applySort(filtered, filters.sort))
+                        }
+                    }
                 }
                 val showDef = async {
-                    runCatching { catalog.searchShows(q, gid, yr, mr, settings, page = 1) }
+                    runCatching {
+                        if (q.isBlank()) {
+                            catalog.discoverKind(TitleKind.TV, filters, settings, page = 1)
+                        } else {
+                            val res = catalog.searchShows(
+                                query = q,
+                                genreId = filters.genreId,
+                                year = filters.period.from?.year?.takeIf { it == filters.period.to?.year },
+                                minRating = filters.minRating,
+                                settings = settings,
+                                page = 1,
+                            )
+                            val filtered = res.results.filter { r ->
+                                when (r) {
+                                    is SearchResult.Title -> matchesFilters(r.item, filters)
+                                    else -> true
+                                }
+                            }
+                            res.copy(results = applySort(filtered, filters.sort))
+                        }
+                    }
                 }
                 val personDef = async {
                     if (q.isNotBlank()) {
                         runCatching { catalog.searchPeople(q, settings, page = 1) }
                     } else {
-                        Result.success(ro.ak.vodunify.core.catalog.SearchPage(emptyList(), 1, 1))
+                        Result.success(SearchPage(emptyList(), 1, 1))
                     }
                 }
 
@@ -354,6 +444,29 @@ class SearchViewModel @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    private fun matchesFilters(item: CatalogItem, filters: DiscoverFilters): Boolean {
+        if (filters.genreId != null && filters.genreId !in item.genreIds) return false
+        if (filters.minRating != null && (item.rating == null || item.rating < filters.minRating)) return false
+        val y = item.year
+        if (filters.period.from != null && (y == null || y < filters.period.from.year)) return false
+        if (filters.period.to != null && (y == null || y > filters.period.to.year)) return false
+        if (filters.country != null && (item.origin.countries.isNotEmpty() && filters.country !in item.origin.countries)) return false
+        if (filters.language != null && item.origin.language != null && !item.origin.language.equals(filters.language, ignoreCase = true)) return false
+        return true
+    }
+
+    private fun applySort(results: List<SearchResult>, sort: DiscoverSort): List<SearchResult> {
+        return when (sort) {
+            DiscoverSort.TOP_RATED -> results.sortedByDescending {
+                (it as? SearchResult.Title)?.item?.rating ?: 0.0
+            }
+            DiscoverSort.NEWEST -> results.sortedByDescending {
+                (it as? SearchResult.Title)?.item?.year ?: 0
+            }
+            else -> results
         }
     }
 

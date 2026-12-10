@@ -356,6 +356,9 @@ private fun LibraryRows(
                                                     showFocusBorder = false,
                                                     focusRequester = focusRow.requester(idx),
                                                     modifier = focusRow.itemModifier(idx),
+                                                    isTargetSlot = focusRow.isSlotActive(idx),
+                                                    rowHasFocus = focusRow.rowHasFocus,
+                                                    isEnteringRow = focusRow.isEntering,
                                                 )
                                             }
                                         }
@@ -385,15 +388,19 @@ private fun LibraryCard(
     showFocusBorder: Boolean = true,
     focusRequester: FocusRequester = remember { FocusRequester() },
     modifier: Modifier = Modifier,
+    isTargetSlot: Boolean = false,
+    rowHasFocus: Boolean? = null,
+    isEnteringRow: Boolean = false,
 ) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
     val canExpand = spec.isTv
     var isFocused by remember { mutableStateOf(false) }
-    val expanded = canExpand && isFocused
+    val effectiveRowHasFocus = (rowHasFocus ?: isFocused) || isEnteringRow
+    val expanded = canExpand && effectiveRowHasFocus && (isFocused || isTargetSlot)
     val cardWidth by androidx.compose.animation.core.animateDpAsState(
         targetValue = if (expanded) spec.cardWidth else spec.posterWidth,
-        animationSpec = androidx.compose.animation.core.tween(150),
+        animationSpec = if (isEnteringRow) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(150),
         label = "libraryCardWidth",
     )
     val backdropImage = remember(item.backdropUrl, item.posterUrl) {

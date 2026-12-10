@@ -12,8 +12,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -194,6 +196,8 @@ class HomeRows(
     private var moving: String? = null
     private var targetIndex: Int? = null
     private var scroll: Job? = null
+    var enteringRowKey: String? by mutableStateOf<String?>(null)
+        internal set
 
     fun register(key: String, requester: FocusRequester) { requesters[key] = requester }
 
@@ -234,6 +238,9 @@ class HomeRows(
 
     fun entered(key: String, index: Int) {
         focused = key
+        if (moving == null && enteringRowKey != null && enteringRowKey != key) {
+            enteringRowKey = null
+        }
         if (!canScrollOnEnter(index) || moving != null) return
         val total = state.layoutInfo.totalItemsCount
         val targetScroll = if (visibleRows > 1 && total > 0) windowFor(index, total) else index
@@ -259,6 +266,8 @@ class HomeRows(
         if (next == null) return step > 0
         val target = checkNotNull(keys[next])
         val scrollTarget = windowFor(next, keys.size)
+        val wasVisible = state.layoutInfo.visibleItemsInfo.any { it.index == next && it.size > 0 }
+        enteringRowKey = if (!wasVisible) target else null
         scroll?.cancel()
         moving = target
         targetIndex = next
@@ -271,7 +280,10 @@ class HomeRows(
                     repeat(4) {
                         withFrameNanos { }
                         runCatching { requesters[target]?.requestFocus() }
-                        if (focused == target) return@launch
+                        if (focused == target) {
+                            enteringRowKey = null
+                            return@launch
+                        }
                     }
                     return@launch
                 }
@@ -289,12 +301,18 @@ class HomeRows(
                     withFrameNanos { }
                     // Rândul se poate schimba între derulare și următorul cadru, la încărcarea datelor.
                     runCatching { requesters[target]?.requestFocus() }
-                    if (focused == target) return@launch
+                    if (focused == target) {
+                        enteringRowKey = null
+                        return@launch
+                    }
                 }
             } finally {
                 if (moving == target) {
                     moving = null
                     targetIndex = null
+                }
+                if (enteringRowKey == target) {
+                    enteringRowKey = null
                 }
             }
         }
@@ -314,16 +332,22 @@ fun HomeRowFocus(key: String, index: Int, content: @Composable () -> Unit) {
         rows.register(key, requester)
         onDispose { rows.unregister(key, requester) }
     }
+    val isEntering = rows.enteringRowKey == key
     Box(
         Modifier.focusRequester(requester)
             .onFocusChanged { if (it.hasFocus) rows.entered(key, index) }
             .focusGroup(),
     ) {
-        CompositionLocalProvider(LocalHomeRowKey provides key, content = content)
+        CompositionLocalProvider(
+            LocalHomeRowKey provides key,
+            LocalEnteringRowKey provides if (isEntering) key else null,
+            content = content,
+        )
     }
 }
 
 val LocalHomeRows = staticCompositionLocalOf<HomeRows?> { null }
+val LocalEnteringRowKey = staticCompositionLocalOf<String?> { null }
 
 /** Lista din Acasă (TV): nu se derulează singură după focus; rândurile se aduc sus prin [HomeRows]. */
 @Composable

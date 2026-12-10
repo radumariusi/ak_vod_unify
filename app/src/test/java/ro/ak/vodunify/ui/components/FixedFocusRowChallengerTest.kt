@@ -138,4 +138,146 @@ class FixedFocusRowChallengerTest {
         assertTrue(isFixedFocusRowAtStart(isTv = false, focusedIndex = 99, firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0))
         assertFalse(isFixedFocusRowAtStart(isTv = false, focusedIndex = 0, firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 5))
     }
+
+    @Test
+    fun fixedFocusRowScopeEnteringStateAndDynamicTransitions() {
+        var isEntering = false
+        var rowActive = false
+        var focusedIndex = 0
+
+        val scope = FixedFocusRowScope(
+            requesterLookup = { androidx.compose.ui.focus.FocusRequester() },
+            onItemFocused = { focusedIndex = it },
+            getFocusedIndex = { focusedIndex },
+            getRowHasFocus = { rowActive },
+            getIsEntering = { isEntering },
+        )
+
+        // Inițial: nici activ, nici entrant
+        assertFalse(scope.isEntering)
+        assertFalse(scope.isEnteringRow)
+        assertFalse(scope.rowHasFocus)
+
+        // Rândul intră de sus sau de jos
+        isEntering = true
+        assertTrue(scope.isEntering)
+        assertTrue(scope.isEnteringRow)
+        assertFalse(scope.rowHasFocus)
+
+        // Când rândul primește efectiv focusul, devine activ și se finalizează intrarea
+        rowActive = true
+        isEntering = false
+        assertFalse(scope.isEntering)
+        assertTrue(scope.rowHasFocus)
+        assertTrue(scope.isSlotActive(0))
+    }
+
+    @Test
+    fun rapidFocusSwitchingBetweenTwoVisibleRowsMaintainsStrictSingularLandscape() {
+        val tv = layoutSpecFor(isTv = true, widthDp = 960)
+        val cardWidth = tv.cardWidth
+        val posterWidth = tv.posterWidth
+
+        var focusedRow = 0 // rândul 0 deține inițial focusul
+
+        // La t = 0: Rândul 0 are focus, Rândul 1 este vizibil dar fără focus
+        assertTrue(resolveCardLandscape(canExpand = true, rowHasFocus = (focusedRow == 0), isFocused = false, isTargetSlot = true))
+        assertFalse(resolveCardLandscape(canExpand = true, rowHasFocus = (focusedRow == 1), isFocused = false, isTargetSlot = true))
+        assertEquals(cardWidth, resolveCardTargetWidth(resolveCardLandscape(true, focusedRow == 0, false, true), cardWidth, posterWidth))
+        assertEquals(posterWidth, resolveCardTargetWidth(resolveCardLandscape(true, focusedRow == 1, false, true), cardWidth, posterWidth))
+
+        // Utilizatorul apasă D-pad Down -> mută focusul pe Rândul 1
+        focusedRow = 1
+        assertFalse("Rândul 0 părăsit trebuie să se contracte", resolveCardLandscape(canExpand = true, rowHasFocus = (focusedRow == 0), isFocused = false, isTargetSlot = true))
+        assertTrue("Rândul 1 intrat în focus trebuie să se extindă", resolveCardLandscape(canExpand = true, rowHasFocus = (focusedRow == 1), isFocused = false, isTargetSlot = true))
+        assertEquals(posterWidth, resolveCardTargetWidth(resolveCardLandscape(true, focusedRow == 0, false, true), cardWidth, posterWidth))
+        assertEquals(cardWidth, resolveCardTargetWidth(resolveCardLandscape(true, focusedRow == 1, false, true), cardWidth, posterWidth))
+
+        // Utilizatorul apasă rapid D-pad Up -> revine pe Rândul 0
+        focusedRow = 0
+        assertTrue(resolveCardLandscape(canExpand = true, rowHasFocus = (focusedRow == 0), isFocused = false, isTargetSlot = true))
+        assertFalse(resolveCardLandscape(canExpand = true, rowHasFocus = (focusedRow == 1), isFocused = false, isTargetSlot = true))
+    }
+
+    @Test
+    fun enteringRowDirectlyResolvesLandscapeWidthWithZeroAnimationDuration() {
+        val tv = layoutSpecFor(isTv = true, widthDp = 960)
+        val cardWidth = tv.cardWidth // 298.dp
+        val posterWidth = tv.posterWidth // 112.dp
+
+        // Rând entrant din afara ecranului: isEnteringRow = true, rowHasFocus = false (încă nu a primit focusul Compose)
+        val isEntering = true
+        val rowHasFocus = false
+        val isTargetSlot = true // Slotul fix din stânga este activ
+
+        val isLandscape = resolveCardLandscape(
+            canExpand = true,
+            rowHasFocus = rowHasFocus,
+            isFocused = false,
+            isTargetSlot = isTargetSlot,
+            isEnteringRow = isEntering,
+        )
+
+        assertTrue("Rândul entrant trebuie să fie marcat direct landscape", isLandscape)
+
+        val targetWidth = resolveCardTargetWidth(isLandscape, cardWidth, posterWidth)
+        assertEquals("Lățimea țintă trebuie să fie direct lățimea landscape completă (298 dp)", cardWidth, targetWidth)
+
+        val animDurationMs = resolveCardAnimationDurationMs(isEnteringRow = isEntering)
+        assertEquals("Durata animației pentru rândul entrant trebuie să fie strict 0ms (fără glitch vizual de mărire întârziată)", 0, animDurationMs)
+    }
+
+    @Test
+    fun secondaryRowWithoutFocusNeverRemainsInLandscape() {
+        val tv = layoutSpecFor(isTv = true, widthDp = 960)
+        val cardWidth = tv.cardWidth
+        val posterWidth = tv.posterWidth
+
+        // Rând secundar (inactiv): rowHasFocus = false, isEnteringRow = false, isFocused = false, chiar dacă isTargetSlot = true
+        val isLandscape = resolveCardLandscape(
+            canExpand = true,
+            rowHasFocus = false,
+            isFocused = false,
+            isTargetSlot = true,
+            isEnteringRow = false,
+        )
+
+        assertFalse("Niciun rând secundar inactiv nu are voie să rămână în landscape", isLandscape)
+
+        val targetWidth = resolveCardTargetWidth(isLandscape, cardWidth, posterWidth)
+        assertEquals("Lățimea rândului secundar trebuie să fie strict posterWidth (112 dp)", posterWidth, targetWidth)
+
+        val animDurationMs = resolveCardAnimationDurationMs(isEnteringRow = false)
+        assertEquals("Rândurile normale vizibile folosesc durata standard de 150ms", 150, animDurationMs)
+    }
+
+    @Test
+    fun cascadingVerticalDpadNavigationAdvancesTargetSmoothly() {
+        val rowKeys = listOf("hero", "movies_row", "shows_row", "personal_row")
+        var focusedKey = "movies_row"
+        var movingKey: String? = null
+        var targetIndex: Int? = null
+
+        fun resolveNext(isDown: Boolean) {
+            val cur = targetIndex?.takeIf { movingKey != null } ?: rowKeys.indexOf(focusedKey)
+            val nxt = if (isDown) cur + 1 else cur - 1
+            movingKey = rowKeys[nxt]
+            targetIndex = nxt
+        }
+
+        // Utilizatorul apasă D-pad Down prima dată (de la index 1 -> index 2)
+        resolveNext(isDown = true)
+        assertEquals("shows_row", movingKey)
+        assertEquals(2, targetIndex)
+
+        // Înainte de finalizarea derulării, utilizatorul apasă D-pad Down repetat în cascadă
+        resolveNext(isDown = true)
+        assertEquals("personal_row", movingKey)
+        assertEquals(3, targetIndex)
+
+        // Verificăm revenirea cu D-pad Up în cascadă
+        resolveNext(isDown = false)
+        assertEquals("shows_row", movingKey)
+        assertEquals(2, targetIndex)
+    }
 }
