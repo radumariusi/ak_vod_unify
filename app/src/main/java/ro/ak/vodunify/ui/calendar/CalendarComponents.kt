@@ -1,6 +1,7 @@
 package ro.ak.vodunify.ui.calendar
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -343,13 +344,18 @@ internal fun CalendarPosterCard(
     modifier: Modifier = Modifier,
     showFocusBorder: Boolean = true,
     focusRequester: FocusRequester = remember { FocusRequester() },
+    isTargetSlot: Boolean = false,
+    rowHasFocus: Boolean? = null,
+    isEnteringRow: Boolean = false,
 ) {
     val spec = layoutSpec()
+    val canExpand = spec.isTv
     var isFocused by remember { mutableStateOf(false) }
-    val expanded = spec.isTv && isFocused
+    val effectiveRowHasFocus = (rowHasFocus ?: isFocused) || isEnteringRow
+    val expanded = canExpand && effectiveRowHasFocus && (isFocused || isTargetSlot)
     val cardWidth by animateDpAsState(
         targetValue = if (expanded) spec.cardWidth else spec.posterWidth,
-        animationSpec = tween(150),
+        animationSpec = if (isEnteringRow) snap() else tween(150),
         label = "calendarPosterWidth",
     )
     PressableCard(
@@ -435,6 +441,9 @@ internal fun CalendarPosterRow(
                 showFocusBorder = false,
                 focusRequester = row.requester(index),
                 modifier = row.itemModifier(index),
+                isTargetSlot = row.isSlotActive(index),
+                rowHasFocus = row.rowHasFocus,
+                isEnteringRow = row.isEntering,
             )
         }
     }

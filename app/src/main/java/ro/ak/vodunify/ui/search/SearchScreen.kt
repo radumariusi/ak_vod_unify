@@ -1,5 +1,7 @@
 package ro.ak.vodunify.ui.search
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +22,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -47,19 +51,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ro.ak.vodunify.core.catalog.CatalogItem
+import ro.ak.vodunify.core.catalog.DiscoverFilters
+import ro.ak.vodunify.core.catalog.DiscoverPeriod
+import ro.ak.vodunify.core.catalog.DiscoverQuery
+import ro.ak.vodunify.core.catalog.DiscoverService
+import ro.ak.vodunify.core.catalog.DiscoverSort
 import ro.ak.vodunify.core.catalog.Genre
+import ro.ak.vodunify.core.catalog.PersonSummary
 import ro.ak.vodunify.core.catalog.SearchResult
 import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.ui.components.AttributionNote
@@ -69,6 +85,7 @@ import ro.ak.vodunify.ui.components.ErrorPanel
 import ro.ak.vodunify.ui.components.FixedFocusRow
 import ro.ak.vodunify.ui.components.FixedFocusRowHandle
 import ro.ak.vodunify.ui.components.FixedRowsScroll
+import ro.ak.vodunify.ui.components.FocusCard
 import ro.ak.vodunify.ui.components.HomeRowFocus
 import ro.ak.vodunify.ui.components.HomeRows
 import ro.ak.vodunify.ui.components.IconButton
@@ -76,8 +93,8 @@ import ro.ak.vodunify.ui.components.InfiniteRowEffect
 import ro.ak.vodunify.ui.components.LoadingPanel
 import ro.ak.vodunify.ui.components.LocalHomeRowKey
 import ro.ak.vodunify.ui.components.LocalHomeRows
+import ro.ak.vodunify.ui.components.NetworkImage
 import ro.ak.vodunify.ui.components.OutlinedButton
-import ro.ak.vodunify.ui.components.PersonCard
 import ro.ak.vodunify.ui.components.PrefetchRowImages
 import ro.ak.vodunify.ui.components.SectionTitle
 import ro.ak.vodunify.ui.components.TitleRow
@@ -89,17 +106,27 @@ import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.discover.DISCOVER_TV_FILTER_GAP
+import ro.ak.vodunify.ui.discover.DISCOVER_TV_FILTER_MAX_WIDTHS
 import ro.ak.vodunify.ui.discover.DISCOVER_TV_FILTER_PADDING
 import ro.ak.vodunify.ui.discover.DISCOVER_TV_RESET_MAX_WIDTH
 import ro.ak.vodunify.ui.discover.DISCOVER_TV_RESET_PADDING
 import ro.ak.vodunify.ui.discover.DISCOVER_TV_ROW_BOTTOM_PAD
 import ro.ak.vodunify.ui.discover.DISCOVER_TV_ROW_TOP_PAD
+import ro.ak.vodunify.ui.discover.discoverCountryCompactLabel
+import ro.ak.vodunify.ui.discover.discoverGenreCompactLabel
+import ro.ak.vodunify.ui.discover.discoverLanguageCompactLabel
+import ro.ak.vodunify.ui.discover.discoverPeriodCompactLabel
+import ro.ak.vodunify.ui.discover.discoverRatingCompactLabel
+import ro.ak.vodunify.ui.discover.discoverServiceCompactLabel
+import ro.ak.vodunify.ui.discover.discoverSortCompactLabel
+import ro.ak.vodunify.ui.discover.discoverVotesCompactLabel
 import ro.ak.vodunify.ui.discover.discoverRowWindow
 import ro.ak.vodunify.ui.discover.discoverTvRowHeight
+import ro.ak.vodunify.ui.navigation.LocalCatalogActions
 import ro.ak.vodunify.ui.navigation.MainTabBackHandler
 import ro.ak.vodunify.ui.theme.GlassIdle
+import ro.ak.vodunify.ui.components.LogoText
 import ro.ak.vodunify.ui.theme.PillShape
-import java.time.Year
 
 private val SEARCH_RATINGS = listOf<Int?>(null, 5, 6, 7, 8)
 
@@ -107,7 +134,7 @@ private val SEARCH_RATINGS = listOf<Int?>(null, 5, 6, 7, 8)
 fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val spec = layoutSpec()
-    val years = remember { (Year.now().value downTo Year.now().value - 40).toList() }
+    val periods = remember { DiscoverPeriod.options() }
     val moviesHandle = rememberFixedFocusRowHandle()
     val showsHandle = rememberFixedFocusRowHandle()
     val peopleHandle = rememberFixedFocusRowHandle()
@@ -115,7 +142,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
     if (spec.isTv) {
         SearchTvScreen(
             state = state,
-            years = years,
+            periods = periods,
             moviesHandle = moviesHandle,
             showsHandle = showsHandle,
             peopleHandle = peopleHandle,
@@ -124,7 +151,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
     } else {
         SearchTouchScreen(
             state = state,
-            years = years,
+            periods = periods,
             moviesHandle = moviesHandle,
             showsHandle = showsHandle,
             peopleHandle = peopleHandle,
@@ -134,15 +161,15 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
 }
 
 /**
- * Căutare pe TV: caseta de căutare + filtrele (Gen, An, Notă) stau pe un singur rând compact sus,
- * cu aceeași înălțime și identitate vizuală ca la Descoperă.
+ * Căutare pe TV: caseta de căutare + toate filtrele din Descoperă (Ordine, Gen, Perioadă, Serviciu, Notă, Voturi, Țară, Limbă)
+ * stau pe un singur rând orizontal derulabil pentru a preveni orice overflow pe ecran.
  * Dedesubt sunt rânduri orizontale independente (Filme, Seriale, Persoane) cu derulare infinită.
  * Rândurile cu 0 rezultate sunt ascunse complet pentru a preveni blocarea navigării verticale D-pad.
  */
 @Composable
 private fun SearchTvScreen(
     state: SearchUiState,
-    years: List<Int>,
+    periods: List<DiscoverPeriod>,
     moviesHandle: FixedFocusRowHandle,
     showsHandle: FixedFocusRowHandle,
     peopleHandle: FixedFocusRowHandle,
@@ -153,7 +180,7 @@ private fun SearchTvScreen(
     val listState = rememberLazyListState()
     val returning = returningFocus()
     val genreOptions = remember(state.genres) { listOf<Genre?>(null) + state.genres }
-    val yearOptions = remember(years) { listOf<Int?>(null) + years }
+    val serviceOptions = remember(state.services) { listOf<DiscoverService?>(null) + state.services }
 
     val movieItems: List<CatalogItem> = remember(state.movies.items) {
         state.movies.items.filterIsInstance<SearchResult.Title>().map { it.item }
@@ -180,7 +207,7 @@ private fun SearchTvScreen(
         }
     }
 
-    LaunchedEffect(state.query, state.filters, state.minRating) {
+    LaunchedEffect(state.query, state.filters) {
         if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
             listState.scrollToItem(0)
         }
@@ -216,7 +243,9 @@ private fun SearchTvScreen(
             Row(
                 horizontalArrangement = Arrangement.spacedBy(DISCOVER_TV_FILTER_GAP),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
             ) {
                 SearchBoxPill(
                     query = state.query,
@@ -224,17 +253,28 @@ private fun SearchTvScreen(
                     onSubmit = viewModel::submit,
                     compact = true,
                     modifier = Modifier
-                        .weight(1f, fill = false)
-                        .widthIn(min = 160.dp, max = 280.dp)
+                        .widthIn(min = 180.dp, max = 240.dp)
                         .focusRequester(searchFocus),
+                )
+                Dropdown(
+                    label = null,
+                    value = state.filters.sort,
+                    options = DiscoverSort.entries,
+                    optionLabel = { it.label },
+                    buttonLabel = ::discoverSortCompactLabel,
+                    maxWidth = DISCOVER_TV_FILTER_MAX_WIDTHS[0],
+                    contentPadding = DISCOVER_TV_FILTER_PADDING,
+                    onSelect = { s -> viewModel.onSortChange(s) },
+                    dialogTitle = "Ordinea",
+                    compact = true,
                 )
                 Dropdown(
                     label = null,
                     value = genreOptions.firstOrNull { it?.id == state.filters.genreId },
                     options = genreOptions,
                     optionLabel = { "Gen: " + (it?.name ?: "Oricare") },
-                    buttonLabel = { it?.let { "Gen: ${it.name}" } ?: "Gen" },
-                    maxWidth = 110.dp,
+                    buttonLabel = ::discoverGenreCompactLabel,
+                    maxWidth = DISCOVER_TV_FILTER_MAX_WIDTHS[1],
                     contentPadding = DISCOVER_TV_FILTER_PADDING,
                     onSelect = { g -> viewModel.onGenreChange(g?.id) },
                     dialogTitle = "Genul",
@@ -242,26 +282,75 @@ private fun SearchTvScreen(
                 )
                 Dropdown(
                     label = null,
-                    value = state.filters.year,
-                    options = yearOptions,
-                    optionLabel = { "An: " + (it?.toString() ?: "Oricare") },
-                    buttonLabel = { it?.let { "An: $it" } ?: "An" },
-                    maxWidth = 98.dp,
+                    value = periods.firstOrNull { it == state.filters.period } ?: DiscoverPeriod.ANY,
+                    options = periods,
+                    optionLabel = { "Perioada: ${it.label}" },
+                    buttonLabel = ::discoverPeriodCompactLabel,
+                    maxWidth = DISCOVER_TV_FILTER_MAX_WIDTHS[2],
                     contentPadding = DISCOVER_TV_FILTER_PADDING,
-                    onSelect = { y -> viewModel.onYearChange(y) },
-                    dialogTitle = "Anul",
+                    onSelect = { p -> viewModel.onPeriodChange(p) },
+                    dialogTitle = "Lansat în",
                     compact = true,
                 )
                 Dropdown(
                     label = null,
-                    value = state.minRating,
+                    value = serviceOptions.firstOrNull { it == state.filters.service },
+                    options = serviceOptions,
+                    optionLabel = { "Pe: " + (it?.label ?: "Oricare") },
+                    buttonLabel = ::discoverServiceCompactLabel,
+                    maxWidth = DISCOVER_TV_FILTER_MAX_WIDTHS[3],
+                    contentPadding = DISCOVER_TV_FILTER_PADDING,
+                    optionDetail = { s -> s?.let { if (it.owned) "Serviciul tău" else "Neinstalat" } },
+                    onSelect = { s -> viewModel.onServiceChange(s) },
+                    dialogTitle = "Disponibil pe (în biblioteca ta)",
+                    compact = true,
+                )
+                Dropdown(
+                    label = null,
+                    value = state.filters.minRating,
                     options = SEARCH_RATINGS,
                     optionLabel = { "Nota: " + (it?.let { r -> "≥ $r" } ?: "Oricare") },
-                    buttonLabel = { it?.let { "Notă ≥$it" } ?: "Notă" },
-                    maxWidth = 82.dp,
+                    buttonLabel = ::discoverRatingCompactLabel,
+                    maxWidth = DISCOVER_TV_FILTER_MAX_WIDTHS[4],
                     contentPadding = DISCOVER_TV_FILTER_PADDING,
                     onSelect = { r -> viewModel.onRatingChange(r) },
                     dialogTitle = "Nota minimă TMDb",
+                    compact = true,
+                )
+                Dropdown(
+                    label = null,
+                    value = state.filters.minVotes,
+                    options = DiscoverQuery.minVotesOptions,
+                    optionLabel = { "Voturi: " + (it?.let { v -> "≥ $v" } ?: "Oricare") },
+                    buttonLabel = ::discoverVotesCompactLabel,
+                    maxWidth = DISCOVER_TV_FILTER_MAX_WIDTHS[5],
+                    contentPadding = DISCOVER_TV_FILTER_PADDING,
+                    onSelect = { v -> viewModel.onVotesChange(v) },
+                    dialogTitle = "Număr minim de voturi",
+                    compact = true,
+                )
+                Dropdown(
+                    label = null,
+                    value = DiscoverQuery.countries.firstOrNull { it.first == state.filters.country } ?: DiscoverQuery.countries.first(),
+                    options = DiscoverQuery.countries,
+                    optionLabel = { "Țara: ${it.second}" },
+                    buttonLabel = ::discoverCountryCompactLabel,
+                    maxWidth = DISCOVER_TV_FILTER_MAX_WIDTHS[6],
+                    contentPadding = DISCOVER_TV_FILTER_PADDING,
+                    onSelect = { c -> viewModel.onCountryChange(c.first) },
+                    dialogTitle = "Țara de origine",
+                    compact = true,
+                )
+                Dropdown(
+                    label = null,
+                    value = DiscoverQuery.languages.firstOrNull { it.first == state.filters.language } ?: DiscoverQuery.languages.first(),
+                    options = DiscoverQuery.languages,
+                    optionLabel = { "Limba: ${it.second}" },
+                    buttonLabel = ::discoverLanguageCompactLabel,
+                    maxWidth = DISCOVER_TV_FILTER_MAX_WIDTHS[7],
+                    contentPadding = DISCOVER_TV_FILTER_PADDING,
+                    onSelect = { l -> viewModel.onLanguageChange(l.first) },
+                    dialogTitle = "Limba originală",
                     compact = true,
                 )
                 if (!state.isIdle) {
@@ -305,7 +394,7 @@ private fun SearchTvScreen(
             state.isIdle -> {
                 Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 16.dp)) {
                     Text(
-                        "Scrie un titlu sau un nume, ori alege un gen/an ca să răsfoiești catalogul.",
+                        "Scrie un titlu sau un nume, ori alege un gen, perioadă sau filtru ca să răsfoiești catalogul.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -431,7 +520,7 @@ private fun SearchTvScreen(
 @Composable
 private fun SearchTouchScreen(
     state: SearchUiState,
-    years: List<Int>,
+    periods: List<DiscoverPeriod>,
     moviesHandle: FixedFocusRowHandle,
     showsHandle: FixedFocusRowHandle,
     peopleHandle: FixedFocusRowHandle,
@@ -442,7 +531,7 @@ private fun SearchTouchScreen(
     val focusManager = LocalFocusManager.current
     val listState = rememberLazyListState()
     val genreOptions = remember(state.genres) { listOf<Genre?>(null) + state.genres }
-    val yearOptions = remember(years) { listOf<Int?>(null) + years }
+    val serviceOptions = remember(state.services) { listOf<DiscoverService?>(null) + state.services }
 
     val movieItems: List<CatalogItem> = remember(state.movies.items) {
         state.movies.items.filterIsInstance<SearchResult.Title>().map { it.item }
@@ -505,6 +594,14 @@ private fun SearchTouchScreen(
                     ) {
                         Dropdown(
                             label = null,
+                            value = state.filters.sort,
+                            options = DiscoverSort.entries,
+                            optionLabel = { it.label },
+                            dialogTitle = "Ordinea",
+                            onSelect = { s -> viewModel.onSortChange(s) },
+                        )
+                        Dropdown(
+                            label = null,
                             value = genreOptions.firstOrNull { it?.id == state.filters.genreId },
                             options = genreOptions,
                             optionLabel = { "Gen: " + (it?.name ?: "Oricare") },
@@ -513,19 +610,52 @@ private fun SearchTouchScreen(
                         )
                         Dropdown(
                             label = null,
-                            value = state.filters.year,
-                            options = yearOptions,
-                            optionLabel = { "An: " + (it?.toString() ?: "Oricare") },
-                            onSelect = { y -> viewModel.onYearChange(y) },
-                            dialogTitle = "Anul",
+                            value = periods.firstOrNull { it == state.filters.period } ?: DiscoverPeriod.ANY,
+                            options = periods,
+                            optionLabel = { "Perioada: ${it.label}" },
+                            onSelect = { p -> viewModel.onPeriodChange(p) },
+                            dialogTitle = "Lansat în",
                         )
                         Dropdown(
                             label = null,
-                            value = state.minRating,
+                            value = serviceOptions.firstOrNull { it == state.filters.service },
+                            options = serviceOptions,
+                            optionLabel = { "Pe: " + (it?.label ?: "Oricare") },
+                            optionDetail = { s -> s?.let { if (it.owned) "Serviciul tău" else "Neinstalat" } },
+                            onSelect = { s -> viewModel.onServiceChange(s) },
+                            dialogTitle = "Disponibil pe (în biblioteca ta)",
+                        )
+                        Dropdown(
+                            label = null,
+                            value = state.filters.minRating,
                             options = SEARCH_RATINGS,
                             optionLabel = { "Nota: " + (it?.let { r -> "≥ $r" } ?: "Oricare") },
                             onSelect = { r -> viewModel.onRatingChange(r) },
                             dialogTitle = "Nota minimă TMDb",
+                        )
+                        Dropdown(
+                            label = null,
+                            value = state.filters.minVotes,
+                            options = DiscoverQuery.minVotesOptions,
+                            optionLabel = { "Voturi: " + (it?.let { v -> "≥ $v" } ?: "Oricare") },
+                            onSelect = { v -> viewModel.onVotesChange(v) },
+                            dialogTitle = "Număr minim de voturi",
+                        )
+                        Dropdown(
+                            label = null,
+                            value = DiscoverQuery.countries.firstOrNull { it.first == state.filters.country } ?: DiscoverQuery.countries.first(),
+                            options = DiscoverQuery.countries,
+                            optionLabel = { "Țara: ${it.second}" },
+                            onSelect = { c -> viewModel.onCountryChange(c.first) },
+                            dialogTitle = "Țara de origine",
+                        )
+                        Dropdown(
+                            label = null,
+                            value = DiscoverQuery.languages.firstOrNull { it.first == state.filters.language } ?: DiscoverQuery.languages.first(),
+                            options = DiscoverQuery.languages,
+                            optionLabel = { "Limba: ${it.second}" },
+                            onSelect = { l -> viewModel.onLanguageChange(l.first) },
+                            dialogTitle = "Limba originală",
                         )
                         if (!state.isIdle) {
                             OutlinedButton(onClick = viewModel::reset) {
@@ -559,7 +689,7 @@ private fun SearchTouchScreen(
                 state.isIdle -> {
                     item(key = "hint", contentType = "status") {
                         Text(
-                            "Scrie un titlu sau un nume, ori alege un gen/an ca să răsfoiești catalogul.",
+                            "Scrie un titlu sau un nume, ori alege un gen, perioadă sau filtru ca să răsfoiești catalogul.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = spec.screenPadding, vertical = 8.dp),
                         )
@@ -663,14 +793,102 @@ private fun SearchPersonRow(
             handle = rowHandle,
         ) { row ->
             itemsIndexed(items, key = { _, r -> "person:${r.person.id}" }, contentType = { _, _ -> "person" }) { index, result ->
-                PersonCard(
-                    person = result.person.copy(role = result.knownFor),
+                SearchPersonCard(
+                    person = result.person,
+                    knownFor = result.knownFor,
                     rowKey = title,
-                    compactText = spec.isTv,
-                    showFocusBorder = false,
                     focusRequester = row.requester(index),
                     modifier = row.itemModifier(index),
                 )
+            }
+        }
+    }
+}
+
+private val PersonCardCornerShape = RoundedCornerShape(10.dp)
+
+private fun personInitials(name: String) =
+    name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }
+
+/**
+ * Card dedicat pentru persoană în rândul de Căutare.
+ * Afișează poza persoanei în interiorul FocusCard-ului de 112 × 168 dp (sau 84 × 126 dp pe touch),
+ * iar în partea inferioară, peste un gradient vertical negru semi-transparent (scrim),
+ * randează numele persoanei cu font semi-bold alb, 100% vizibil și protejat împotriva decupării.
+ */
+@Composable
+private fun SearchPersonCard(
+    person: PersonSummary,
+    knownFor: String?,
+    modifier: Modifier = Modifier,
+    rowKey: String = "Persoane",
+    focusRequester: FocusRequester = remember { FocusRequester() },
+) {
+    val actions = LocalCatalogActions.current
+    val spec = layoutSpec()
+    val w = if (spec.isTv) spec.posterWidth else 84.dp
+    val h = if (spec.isTv) spec.posterHeight else 84.dp * 1.5f
+
+    FocusCard(
+        onClick = { actions.openPerson(person.id) },
+        modifier = modifier.size(w, h),
+        shape = PersonCardCornerShape,
+        restoreKey = "$rowKey|${person.id}|${person.role ?: knownFor}",
+        focusScale = if (spec.isTv) 1f else 1.05f,
+        showFocusBorder = true,
+        focusRequester = focusRequester,
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .clearAndSetSemantics {
+                    contentDescription = listOfNotNull(person.name, (person.role ?: knownFor)?.takeIf { it.isNotBlank() }).joinToString(", ")
+                },
+        ) {
+            NetworkImage(
+                url = person.profileUrl,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                fallbackText = personInitials(person.name),
+                targetSize = w to h,
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.45f to Color(0x66000000),
+                            1.0f to Color(0xEE000000),
+                        ),
+                    )
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = person.name,
+                        color = Color.White,
+                        style = LogoText.copy(fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                    val sub = (person.role ?: knownFor)?.takeIf { it.isNotBlank() }
+                    if (sub != null) {
+                        Text(
+                            text = sub,
+                            color = Color(0xFFCCCCCC),
+                            style = LogoText.copy(fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Normal),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
             }
         }
     }

@@ -6,10 +6,15 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ro.ak.vodunify.core.catalog.CatalogItem
+import ro.ak.vodunify.core.catalog.DiscoverFilters
+import ro.ak.vodunify.core.catalog.DiscoverPeriod
+import ro.ak.vodunify.core.catalog.DiscoverService
+import ro.ak.vodunify.core.catalog.DiscoverSort
 import ro.ak.vodunify.core.catalog.PersonSummary
-import ro.ak.vodunify.core.catalog.SearchFilters
 import ro.ak.vodunify.core.catalog.SearchResult
 import ro.ak.vodunify.core.catalog.TitleKind
+import ro.ak.vodunify.core.prefs.Market
+import java.time.LocalDate
 
 class SearchUiStateTest {
 
@@ -58,6 +63,7 @@ class SearchUiStateTest {
         assertFalse(state.loading)
         assertNull(state.error)
         assertTrue(state.results.isEmpty())
+        assertNull(state.minRating)
 
         assertEquals(1, state.movies.page)
         assertEquals(1, state.movies.totalPages)
@@ -79,9 +85,20 @@ class SearchUiStateTest {
     @Test
     fun isIdleReturnsFalseWhenAnyFilterOrRatingOrQueryIsSet() {
         assertFalse(SearchUiState(query = "dune").isIdle)
-        assertFalse(SearchUiState(filters = SearchFilters(genreId = 28)).isIdle)
-        assertFalse(SearchUiState(filters = SearchFilters(year = 2024)).isIdle)
-        assertFalse(SearchUiState(minRating = 7).isIdle)
+        assertFalse(SearchUiState(filters = DiscoverFilters(genreId = 28)).isIdle)
+        assertFalse(SearchUiState(filters = DiscoverFilters(period = DiscoverPeriod("2024", LocalDate.of(2024, 1, 1), LocalDate.of(2024, 12, 31)))).isIdle)
+        assertFalse(SearchUiState(filters = DiscoverFilters(minRating = 7)).isIdle)
+        assertFalse(SearchUiState(filters = DiscoverFilters(minVotes = 500)).isIdle)
+        assertFalse(SearchUiState(filters = DiscoverFilters(sort = DiscoverSort.TOP_RATED)).isIdle)
+        assertFalse(SearchUiState(filters = DiscoverFilters(country = "RO")).isIdle)
+        assertFalse(SearchUiState(filters = DiscoverFilters(language = "ro")).isIdle)
+        assertFalse(SearchUiState(filters = DiscoverFilters(service = DiscoverService("Netflix", setOf(8), Market.RO, true))).isIdle)
+    }
+
+    @Test
+    fun minRatingPropertyDelegatesToFilters() {
+        val state = SearchUiState(filters = DiscoverFilters(minRating = 8))
+        assertEquals(8, state.minRating)
     }
 
     @Test
@@ -123,7 +140,7 @@ class SearchUiStateTest {
         assertFalse(state.shows.canLoadMore)
         assertFalse(state.people.canLoadMore)
 
-        // Rândurile goale sunt identificate pentru ascundere pe TV (R4)
+        // Rândurile goale sunt identificate pentru ascundere pe TV
         assertTrue("Rândul de persoane fără rezultate trebuie să fie empty pentru ascundere pe TV", state.people.items.isEmpty())
         assertEquals(1, state.movies.items.size)
         assertEquals(1, state.shows.items.size)

@@ -89,7 +89,10 @@ fun CalendarItemMenu(item: CalendarItem, actions: CalendarItemActions, onDismiss
     )
 }
 
-/** Azi și Zi: același format de rând ca la Săptămână (titlu + un rând de postere, fără tăiere). */
+/**
+ * Azi și Zi: același format de rând ca la Săptămână și Următoare (titlu + un rând de postere via [CalendarPosterRow]),
+ * respectând contractul unitar TV: cardul activ landscape (298x168dp) doar pe rândul focalizat, contractare/extindere animată.
+ */
 @Composable
 internal fun DayView(
     items: List<CalendarItem>,

@@ -1,5 +1,6 @@
 package ro.ak.vodunify.ui.components
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -112,5 +113,164 @@ class BadgeAndImageCacheTest {
         assertEquals(BadgeShapeKind.STANDARD, badgeShapeForPackage("com.amazon.amazonvideo.livingroom"))
         assertEquals(BadgeShapeKind.STANDARD, badgeShapeForPackage("com.disney.disneyplus"))
         assertEquals(BadgeShapeKind.STANDARD, badgeShapeForPackage(null))
+    }
+
+    @Test
+    fun prefetchLandscapeIndicesReturnsTargetAndNeighborsForFirstElement() {
+        // La index 0: I=0, dreapta I+1=1, I+2=2; nu există I-1
+        assertEquals(listOf(0, 1, 2), prefetchLandscapeIndices(focusedIndex = 0, itemsCount = 10))
+    }
+
+    @Test
+    fun prefetchLandscapeIndicesReturnsTargetAndNeighborsForSecondElement() {
+        // La index 1: I=1, dreapta I+1=2, I+2=3, stânga I-1=0
+        assertEquals(listOf(1, 2, 3, 0), prefetchLandscapeIndices(focusedIndex = 1, itemsCount = 10))
+    }
+
+    @Test
+    fun prefetchLandscapeIndicesReturnsTargetAndNeighborsForMiddleElement() {
+        // La index 5: I=5, dreapta I+1=6, I+2=7, stânga I-1=4
+        assertEquals(listOf(5, 6, 7, 4), prefetchLandscapeIndices(focusedIndex = 5, itemsCount = 10))
+    }
+
+    @Test
+    fun prefetchLandscapeIndicesReturnsTargetAndNeighborsForLastElement() {
+        // La finalul listei (index 9 din 10): I=9, nu există dreapta, stânga I-1=8
+        assertEquals(listOf(9, 8), prefetchLandscapeIndices(focusedIndex = 9, itemsCount = 10))
+    }
+
+    @Test
+    fun prefetchLandscapeIndicesHandlesEdgeCountsSafely() {
+        // Listă cu 1 singur element
+        assertEquals(listOf(0), prefetchLandscapeIndices(focusedIndex = 0, itemsCount = 1))
+        // Listă goală
+        assertEquals(emptyList<Int>(), prefetchLandscapeIndices(focusedIndex = 0, itemsCount = 0))
+        // Index negativ
+        assertEquals(emptyList<Int>(), prefetchLandscapeIndices(focusedIndex = -1, itemsCount = 5))
+        // Index dincolo de capăt
+        assertEquals(emptyList<Int>(), prefetchLandscapeIndices(focusedIndex = 10, itemsCount = 10))
+    }
+
+    @Test
+    fun resolveActiveUnderlaySuppressesUnderlayWhenTargetIsLandscapeAndLoading() {
+        // În modul landscape pe durata încărcării (!currentSuccess), underlay-ul trebuie să fie null
+        // pentru a elimina afișarea posterului portrait trunchiat dedesubt.
+        val underlay = resolveActiveUnderlay(
+            isTargetLandscape = true,
+            currentSuccess = false,
+            lastSuccessModel = "https://image.tmdb.org/t/p/w500/old_portrait.jpg",
+            underlayUrl = "https://image.tmdb.org/t/p/w500/old_portrait.jpg",
+        )
+        assertNull(underlay)
+    }
+
+    @Test
+    fun resolveActiveUnderlaySuppressesUnderlayWhenTargetIsLandscapeAndSuccess() {
+        val underlay = resolveActiveUnderlay(
+            isTargetLandscape = true,
+            currentSuccess = true,
+            lastSuccessModel = "https://image.tmdb.org/t/p/w780/landscape.jpg",
+            underlayUrl = null,
+        )
+        assertNull(underlay)
+    }
+
+    @Test
+    fun resolveActiveUnderlayRetainsUnderlayWhenTargetIsPortraitAndLoading() {
+        // În modul portrait normal, underlay-ul este păstrat pentru tranziție lină
+        val underlay = resolveActiveUnderlay(
+            isTargetLandscape = false,
+            currentSuccess = false,
+            lastSuccessModel = "https://image.tmdb.org/t/p/w500/portrait.jpg",
+            underlayUrl = null,
+        )
+        assertEquals("https://image.tmdb.org/t/p/w500/portrait.jpg", underlay)
+    }
+
+    @Test
+    fun resolveNetworkImagePlaceholderReturnsNeutralGrayWhenLandscapeAndLoading() {
+        val bg = resolveNetworkImagePlaceholder(
+            isFailed = false,
+            hasFallbackText = false,
+            isTargetLandscape = true,
+            currentSuccess = false,
+            placeholderColor = Color.Transparent,
+            fallbackColor = Color(0xFF202C3D),
+        )
+        assertEquals(LandscapeNeutralPlaceholderColor, bg)
+        assertEquals(Color(0xFF242428), bg)
+    }
+
+    @Test
+    fun resolveNetworkImagePlaceholderReturnsTransparentWhenLandscapeAndSuccess() {
+        val bg = resolveNetworkImagePlaceholder(
+            isFailed = false,
+            hasFallbackText = false,
+            isTargetLandscape = true,
+            currentSuccess = true,
+            placeholderColor = Color.Transparent,
+            fallbackColor = Color(0xFF202C3D),
+        )
+        assertEquals(Color.Transparent, bg)
+    }
+
+    @Test
+    fun resolveNetworkImagePlaceholderReturnsFallbackColorWhenFailedWithText() {
+        val fallback = Color(0xFF202C3D)
+        val bg = resolveNetworkImagePlaceholder(
+            isFailed = true,
+            hasFallbackText = true,
+            isTargetLandscape = false,
+            currentSuccess = false,
+            placeholderColor = Color.Transparent,
+            fallbackColor = fallback,
+        )
+        assertEquals(fallback, bg)
+    }
+
+    @Test
+    fun lruCacheEvictionMaintainsStrictMemoryBoundaryUnderHighVolumeScrolling() {
+        // Simulează setul LRU `seen` din PrefetchLandscapeNeighbors și PrefetchRowImages
+        val seen = LinkedHashSet<String>()
+        val maxEntries = 80
+
+        for (i in 0 until 150) {
+            val url = "https://image.tmdb.org/t/p/w780/poster_$i.jpg"
+            if (url in seen) continue
+            if (seen.size >= maxEntries) {
+                val eldest = seen.iterator()
+                if (eldest.hasNext()) {
+                    eldest.next()
+                    eldest.remove()
+                }
+            }
+            seen.add(url)
+        }
+
+        assertEquals("Capacitatea cache-ului de prefetch trebuie plafonată strict la 80 elemente pentru a preveni leak-ul de memorie", 80, seen.size)
+        // Primele 70 de elemente (0..69) au fost evacuate
+        assertFalse(seen.contains("https://image.tmdb.org/t/p/w780/poster_0.jpg"))
+        assertFalse(seen.contains("https://image.tmdb.org/t/p/w780/poster_69.jpg"))
+        // Ultimele 80 de elemente (70..149) sunt păstrate
+        assertTrue(seen.contains("https://image.tmdb.org/t/p/w780/poster_70.jpg"))
+        assertTrue(seen.contains("https://image.tmdb.org/t/p/w780/poster_149.jpg"))
+    }
+
+    @Test
+    fun prefetchRowIndicesBoundaryAndFlingResilience() {
+        // Rând gol sau index invalid
+        assertEquals(IntRange.EMPTY, prefetchRowIndices(lastVisibleIndex = -1, totalCount = 10, ahead = 2))
+        assertEquals(IntRange.EMPTY, prefetchRowIndices(lastVisibleIndex = 0, totalCount = 0, ahead = 2))
+        assertEquals(IntRange.EMPTY, prefetchRowIndices(lastVisibleIndex = 5, totalCount = 6, ahead = 2)) // Ultimul index vizibil este capătul listei
+
+        // Ahead 0 sau negativ
+        assertEquals(IntRange.EMPTY, prefetchRowIndices(lastVisibleIndex = 2, totalCount = 10, ahead = 0))
+        assertEquals(IntRange.EMPTY, prefetchRowIndices(lastVisibleIndex = 2, totalCount = 10, ahead = -1))
+
+        // Caz normal: la index 2 din 10, preîncarcă următoarele 2 elemente (3..4)
+        assertEquals(3..4, prefetchRowIndices(lastVisibleIndex = 2, totalCount = 10, ahead = 2))
+
+        // Caz aproape de final: la index 8 din 10, preîncarcă doar elementul 9 (nu depășește totalCount - 1)
+        assertEquals(9..9, prefetchRowIndices(lastVisibleIndex = 8, totalCount = 10, ahead = 3))
     }
 }

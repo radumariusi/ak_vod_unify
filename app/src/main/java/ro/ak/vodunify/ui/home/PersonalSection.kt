@@ -1,6 +1,7 @@
 package ro.ak.vodunify.ui.home
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import ro.ak.vodunify.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,6 +64,7 @@ import ro.ak.vodunify.ui.components.LocalBackdrop
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.components.NetworkImage
 import ro.ak.vodunify.ui.components.PlaceholderRow
+import ro.ak.vodunify.ui.components.PrefetchLandscapeNeighbors
 import ro.ak.vodunify.ui.components.PrefetchRowImages
 import ro.ak.vodunify.ui.components.SectionTitle
 import ro.ak.vodunify.ui.components.layoutSpec
@@ -216,6 +219,19 @@ private fun WideRow(title: String, items: List<PersonalItem>) {
         PrefetchRowImages(state, items.size, spec.cardWidth, spec.cardHeight) {
             items.getOrNull(it)?.let { item -> item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl }
         }
+        var currentFocusedIndex by remember { mutableIntStateOf(0) }
+        if (spec.isTv) {
+            PrefetchLandscapeNeighbors(
+                focusedIndex = currentFocusedIndex,
+                itemsCount = items.size,
+                cardWidth = spec.cardWidth,
+                cardHeight = spec.cardHeight,
+            ) { index ->
+                items.getOrNull(index)?.let { item ->
+                    item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl
+                }
+            }
+        }
         FixedFocusRow(
             state = state,
             itemCount = items.size,
@@ -226,6 +242,7 @@ private fun WideRow(title: String, items: List<PersonalItem>) {
             bottomPadding = 12.dp,
             isReturningTarget = returningIndex != null,
             returningIndex = returningIndex,
+            onFocusedIndexChanged = { currentFocusedIndex = it },
             handle = rowHandle,
         ) { row ->
             itemsIndexed(items, key = { _, it -> it.key }, contentType = { _, _ -> "wide" }) { index, item ->
@@ -338,6 +355,19 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
         PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) {
             items.getOrNull(it)?.posterUrl
         }
+        var currentFocusedIndex by remember { mutableIntStateOf(0) }
+        if (spec.isTv) {
+            PrefetchLandscapeNeighbors(
+                focusedIndex = currentFocusedIndex,
+                itemsCount = items.size,
+                cardWidth = spec.cardWidth,
+                cardHeight = spec.cardHeight,
+            ) { index ->
+                items.getOrNull(index)?.let { item ->
+                    item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl
+                }
+            }
+        }
         FixedFocusRow(
             state = state,
             itemCount = items.size,
@@ -349,6 +379,7 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
             bottomPadding = 12.dp,
             isReturningTarget = returningIndex != null,
             returningIndex = returningIndex,
+            onFocusedIndexChanged = { currentFocusedIndex = it },
             handle = rowHandle,
         ) { row ->
             itemsIndexed(items, key = { _, it -> it.key }, contentType = { _, _ -> "personal_poster" }) { index, item ->
@@ -360,6 +391,7 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
                     modifier = row.itemModifier(index),
                     isTargetSlot = row.isSlotActive(index),
                     rowHasFocus = row.rowHasFocus,
+                    isEnteringRow = row.isEntering,
                 )
             }
         }
@@ -375,15 +407,17 @@ private fun PersonalPoster(
     focusRequester: FocusRequester = remember { FocusRequester() },
     isTargetSlot: Boolean = false,
     rowHasFocus: Boolean? = null,
+    isEnteringRow: Boolean = false,
 ) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
     val backdrop = LocalBackdrop.current
     var isFocused by remember { mutableStateOf(false) }
-    val isLandscape = spec.isTv && (isFocused || isTargetSlot)
+    val effectiveRowHasFocus = ((rowHasFocus ?: isFocused) || isEnteringRow)
+    val isLandscape = spec.isTv && effectiveRowHasFocus && (isFocused || isTargetSlot)
     val cardWidth by animateDpAsState(
         targetValue = if (isLandscape) spec.cardWidth else spec.posterWidth,
-        animationSpec = tween(150),
+        animationSpec = if (isEnteringRow) snap() else tween(150),
         label = "personalPosterWidth",
     )
     val backdropImage = remember(item.backdropUrl, item.posterUrl) {
@@ -419,7 +453,7 @@ private fun PersonalPoster(
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
                 targetSize = targetSize,
-                underlayUrl = if (isLandscape) item.posterUrl else null,
+                underlayUrl = if (isLandscape) null else item.posterUrl,
             )
             PosterRatings(item.kind, item.tmdbId, item.rating, Modifier.align(Alignment.TopStart).padding(4.dp))
             PosterViewingStatus(item.kind, item.tmdbId, Modifier.align(Alignment.TopEnd).padding(4.dp))

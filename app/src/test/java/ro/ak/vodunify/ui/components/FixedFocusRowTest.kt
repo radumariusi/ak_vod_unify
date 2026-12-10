@@ -231,4 +231,101 @@ class FixedFocusRowTest {
         assertTrue(scope.rowHasFocus)
         assertTrue(scope.isSlotActive(2))
     }
+
+    @Test
+    fun unitaryCardLandscapeResolutionBetweenTwoVisibleRows() {
+        val tv = layoutSpecFor(isTv = true, widthDp = 960)
+        val cardWidth = tv.cardWidth // 298.dp
+        val posterWidth = tv.posterWidth // 112.dp
+
+        // Cazul 1: Două rânduri vizibile simultan (niciunul nu e entrant, isEnteringRow = false)
+        // Rândul A are focus (rowHasFocus = true)
+        val rowAFocusedCard = resolveCardLandscape(
+            canExpand = true,
+            rowHasFocus = true,
+            isFocused = false,
+            isTargetSlot = true,
+            isEnteringRow = false,
+        )
+        assertTrue("Rândul care deține focusul trebuie să aibă cardul activ mărit în landscape", rowAFocusedCard)
+        assertEquals(cardWidth, resolveCardTargetWidth(rowAFocusedCard, cardWidth, posterWidth))
+
+        val rowANonTargetCard = resolveCardLandscape(
+            canExpand = true,
+            rowHasFocus = true,
+            isFocused = false,
+            isTargetSlot = false,
+            isEnteringRow = false,
+        )
+        assertFalse("Cardurile ne-focalizate din rândul activ rămân portrait", rowANonTargetCard)
+        assertEquals(posterWidth, resolveCardTargetWidth(rowANonTargetCard, cardWidth, posterWidth))
+
+        // Rândul B este vizibil dar NU deține focusul (rowHasFocus = false)
+        val rowBTargetCard = resolveCardLandscape(
+            canExpand = true,
+            rowHasFocus = false,
+            isFocused = false,
+            isTargetSlot = true,
+            isEnteringRow = false,
+        )
+        assertFalse("Rândul ne-focalizat NU trebuie să-și mărească cardurile nici la targetSlot", rowBTargetCard)
+        assertEquals(posterWidth, resolveCardTargetWidth(rowBTargetCard, cardWidth, posterWidth))
+
+        val rowBNonTargetCard = resolveCardLandscape(
+            canExpand = true,
+            rowHasFocus = false,
+            isFocused = false,
+            isTargetSlot = false,
+            isEnteringRow = false,
+        )
+        assertFalse("Toate cardurile rândului ne-focalizat rămân portrait", rowBNonTargetCard)
+        assertEquals(posterWidth, resolveCardTargetWidth(rowBNonTargetCard, cardWidth, posterWidth))
+
+        // Tranziția între cele 2 rânduri vizibile se face animat cu durata normală de 150ms
+        assertEquals(150, resolveCardAnimationDurationMs(isEnteringRow = false))
+    }
+
+    @Test
+    fun enteringRowFromOffscreenPresizesTargetCardDirectlyInLandscapeWithoutAnimation() {
+        val tv = layoutSpecFor(isTv = true, widthDp = 960)
+        val cardWidth = tv.cardWidth // 298.dp
+        val posterWidth = tv.posterWidth // 112.dp
+
+        // Rândul intră din exterior (isEnteringRow = true), chiar dacă nu are încă focusul pe primul cadru
+        val enteringTargetCard = resolveCardLandscape(
+            canExpand = true,
+            rowHasFocus = false,
+            isFocused = false,
+            isTargetSlot = true,
+            isEnteringRow = true,
+        )
+        assertTrue("Rândul entrant trebuie să aibă cardul țintă deja extins landscape la intrarea pe ecran", enteringTargetCard)
+        assertEquals(cardWidth, resolveCardTargetWidth(enteringTargetCard, cardWidth, posterWidth))
+
+        // Durata animației pentru rând entrant este 0ms (snap direct, fără lățire ulterioară pe ecran)
+        assertEquals(0, resolveCardAnimationDurationMs(isEnteringRow = true))
+
+        // Cardurile non-țintă din rândul entrant rămân portrait
+        val enteringNonTargetCard = resolveCardLandscape(
+            canExpand = true,
+            rowHasFocus = false,
+            isFocused = false,
+            isTargetSlot = false,
+            isEnteringRow = true,
+        )
+        assertFalse(enteringNonTargetCard)
+        assertEquals(posterWidth, resolveCardTargetWidth(enteringNonTargetCard, cardWidth, posterWidth))
+    }
+
+    @Test
+    fun nonTvDevicesNeverExpandToLandscapeRegardlessOfFocusState() {
+        val nonTvTargetCard = resolveCardLandscape(
+            canExpand = false,
+            rowHasFocus = true,
+            isFocused = true,
+            isTargetSlot = true,
+            isEnteringRow = true,
+        )
+        assertFalse("Pe dispozitive non-TV sau grile fără canExpand, cardul nu devine landscape", nonTvTargetCard)
+    }
 }

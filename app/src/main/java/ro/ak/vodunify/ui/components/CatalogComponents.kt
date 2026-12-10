@@ -1,6 +1,7 @@
 package ro.ak.vodunify.ui.components
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -30,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -123,6 +125,40 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, compact: Boolean =
     }
 }
 
+/** Culoare de fundal gri neutru elegant pentru cardurile landscape pe durata încărcării. */
+val LandscapeNeutralPlaceholderColor = Color(0xFF242428)
+
+/**
+ * Rezolvă underlay-ul activ pentru NetworkImage.
+ * În modul landscape (targetSize landscape) când imaginea nouă nu s-a încărcat încă cu succes,
+ * returnează null pentru a preveni afișarea posterului portrait trunchiat dedesubt.
+ */
+internal fun resolveActiveUnderlay(
+    isTargetLandscape: Boolean,
+    currentSuccess: Boolean,
+    lastSuccessModel: Any?,
+    underlayUrl: String?,
+): Any? = if (!currentSuccess && !isTargetLandscape) (lastSuccessModel ?: underlayUrl) else null
+
+/**
+ * Rezolvă fundalul pentru NetworkImage.
+ * Când cardul este în modul landscape și imaginea nu a finalizat încă descărcarea,
+ * afișează fundalul gri neutru elegant (Color(0xFF242428)).
+ */
+internal fun resolveNetworkImagePlaceholder(
+    isFailed: Boolean,
+    hasFallbackText: Boolean,
+    isTargetLandscape: Boolean,
+    currentSuccess: Boolean,
+    placeholderColor: Color,
+    fallbackColor: Color,
+    neutralLandscapeColor: Color = LandscapeNeutralPlaceholderColor,
+): Color = when {
+    isFailed && hasFallbackText -> fallbackColor
+    isTargetLandscape && !currentSuccess -> if (placeholderColor != Color.Transparent) placeholderColor else neutralLandscapeColor
+    else -> placeholderColor
+}
+
 /** Imagine de rețea cu fundal neutru și text de rezervă când lipsește imaginea sau eșuează descărcarea. */
 @Composable
 fun NetworkImage(
@@ -139,7 +175,17 @@ fun NetworkImage(
 ) {
     var failed by remember(url) { mutableStateOf(false) }
     val isFailed = url == null || failed
-    val bg = if (isFailed && fallbackText != null) MaterialTheme.colorScheme.surfaceVariant else placeholderColor
+    val isTargetLandscape = targetSize != null && targetSize.first > targetSize.second
+    var currentSuccess by remember(url) { mutableStateOf(false) }
+    val fallbackBg = MaterialTheme.colorScheme.surfaceVariant
+    val bg = resolveNetworkImagePlaceholder(
+        isFailed = isFailed,
+        hasFallbackText = fallbackText != null,
+        isTargetLandscape = isTargetLandscape,
+        currentSuccess = currentSuccess,
+        placeholderColor = placeholderColor,
+        fallbackColor = fallbackBg,
+    )
     Box(modifier.background(bg), contentAlignment = Alignment.Center) {
         if (isFailed) {
             if (fallbackText != null) {
@@ -172,11 +218,16 @@ fun NetworkImage(
                 }
             }
 
-            var currentSuccess by remember(url) { mutableStateOf(false) }
-            var lastSuccessModel by remember { mutableStateOf<Any?>(underlayUrl) }
-            val activeUnderlay = if (!currentSuccess) (lastSuccessModel ?: underlayUrl) else null
+            var lastSuccessModel by remember(isTargetLandscape) { mutableStateOf<Any?>(if (isTargetLandscape) null else underlayUrl) }
+            val activeUnderlay = resolveActiveUnderlay(
+                isTargetLandscape = isTargetLandscape,
+                currentSuccess = currentSuccess,
+                lastSuccessModel = lastSuccessModel,
+                underlayUrl = underlayUrl,
+            )
 
-            // Menține imaginea anterioară (sau underlay) dedesubt până când noua imagine este descărcată și decodată.
+            // Menține imaginea anterioară (sau underlay) dedesubt până când noua imagine este descărcată și decodată,
+            // dar niciodată în modul landscape pentru a preveni afișarea posterului portrait trunchiat.
             if (activeUnderlay != null) {
                 AsyncImage(
                     model = activeUnderlay,
@@ -219,7 +270,7 @@ fun ImdbChip(rating: Double, modifier: Modifier = Modifier) {
 }
 
 /** Textul siglelor mici: fără spațiu în plus deasupra / dedesubt, ca literele să stea în pătrat. */
-private val LogoText = TextStyle(
+internal val LogoText = TextStyle(
     platformStyle = PlatformTextStyle(includeFontPadding = false),
     lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
 )
@@ -313,6 +364,7 @@ fun PosterCard(
     focusRequester: FocusRequester = remember { FocusRequester() },
     isTargetSlot: Boolean = false,
     rowHasFocus: Boolean? = null,
+    isEnteringRow: Boolean = false,
 ) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
@@ -320,12 +372,12 @@ fun PosterCard(
     val longPress = LocalPosterLongPress.current
     val canExpand = spec.isTv && !fillCell
     var isFocused by remember { mutableStateOf(false) }
-    val isLandscape = canExpand && (isFocused || isTargetSlot)
-    val effectiveRowHasFocus = rowHasFocus ?: isFocused
+    val effectiveRowHasFocus = ((rowHasFocus ?: isFocused) || isEnteringRow)
+    val isLandscape = canExpand && effectiveRowHasFocus && (isFocused || isTargetSlot)
     val activeFocus = isFocused && (!spec.isTv || effectiveRowHasFocus)
     val cardWidth by animateDpAsState(
         targetValue = if (isLandscape) spec.cardWidth else spec.posterWidth,
-        animationSpec = tween(150),
+        animationSpec = if (isEnteringRow) snap() else tween(150),
         label = "posterWidth",
     )
     val backdropImage = remember(item.backdropUrl, item.posterUrl) {
@@ -361,7 +413,7 @@ fun PosterCard(
                 Modifier.fillMaxSize(),
                 fallbackText = item.title,
                 targetSize = resolvedTargetSize,
-                underlayUrl = if (isLandscape) item.posterUrl else null,
+                underlayUrl = if (isLandscape) null else item.posterUrl,
             )
             if (activeFocus && showTitleLogoOnFocus) {
                 Box(Modifier.fillMaxSize().background(PosterFocusScrim))
@@ -456,6 +508,19 @@ fun TitleRow(
             InfiniteRowEffect(state, hasMore = hasMore, loading = loadingMore, onLoadMore = onLoadMore)
         }
         PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) { items.getOrNull(it)?.posterUrl }
+        var currentFocusedIndex by remember { mutableIntStateOf(0) }
+        if (spec.isTv) {
+            PrefetchLandscapeNeighbors(
+                focusedIndex = currentFocusedIndex,
+                itemsCount = items.size,
+                cardWidth = spec.cardWidth,
+                cardHeight = spec.cardHeight,
+            ) { index ->
+                items.getOrNull(index)?.let { item ->
+                    item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl
+                }
+            }
+        }
         FixedFocusRow(
             state = state,
             itemCount = items.size,
@@ -467,6 +532,7 @@ fun TitleRow(
             bottomPadding = bottomPadding,
             isReturningTarget = returningIndex != null,
             returningIndex = returningIndex,
+            onFocusedIndexChanged = { currentFocusedIndex = it },
             handle = rowHandle,
         ) { row ->
             itemsIndexed(items, key = { _, it -> it.mediaKey }, contentType = { _, _ -> "poster" }) { index, item ->
@@ -480,6 +546,7 @@ fun TitleRow(
                     modifier = row.itemModifier(index),
                     isTargetSlot = row.isSlotActive(index),
                     rowHasFocus = row.rowHasFocus,
+                    isEnteringRow = row.isEntering,
                 )
             }
             if (loadingMore) {
@@ -717,6 +784,66 @@ internal fun prefetchImageUrls(
                 .build(),
         )
         queued++
+    }
+}
+
+/**
+ * Calculează indicii cardurilor vecine pentru prefetch landscape:
+ * indexul curent I, vecinii din dreapta (I + 1, I + 2) și vecinul din stânga (I - 1).
+ */
+internal fun prefetchLandscapeIndices(focusedIndex: Int, itemsCount: Int): List<Int> {
+    if (itemsCount <= 0 || focusedIndex < 0 || focusedIndex >= itemsCount) return emptyList()
+    val result = ArrayList<Int>(4)
+    result.add(focusedIndex)
+    if (focusedIndex + 1 < itemsCount) result.add(focusedIndex + 1)
+    if (focusedIndex + 2 < itemsCount) result.add(focusedIndex + 2)
+    if (focusedIndex - 1 >= 0) result.add(focusedIndex - 1)
+    return result
+}
+
+/**
+ * Preîncarcă instantaneu imaginile landscape (backdrop 16:9 la 298×168 dp / w780)
+ * în cache-ul Coil pentru cardul focalizat și vecinii imediați (I, I + 1, I + 2, I - 1).
+ * Fără delay lung la focus change, asigurând disponibilitatea imaginii la navigarea cu D-pad.
+ */
+@Composable
+fun PrefetchLandscapeNeighbors(
+    focusedIndex: Int,
+    itemsCount: Int,
+    cardWidth: Dp,
+    cardHeight: Dp,
+    urlAt: (Int) -> String?,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val currentUrlAt by rememberUpdatedState(urlAt)
+    val wPx = with(density) { cardWidth.roundToPx() }.coerceAtLeast(1)
+    val hPx = with(density) { cardHeight.roundToPx() }.coerceAtLeast(1)
+    val seen = remember(wPx, hPx) { LinkedHashSet<String>() }
+
+    LaunchedEffect(focusedIndex, itemsCount, wPx, hPx) {
+        val indices = prefetchLandscapeIndices(focusedIndex, itemsCount)
+        for (i in indices) {
+            val rawUrl = currentUrlAt(i)?.takeIf { it.isNotBlank() } ?: continue
+            val landscapeUrl = rawUrl.replace("/w1280/", "/w780/")
+            if (landscapeUrl in seen) continue
+            if (seen.size >= 80) {
+                val eldest = seen.iterator()
+                if (eldest.hasNext()) {
+                    eldest.next()
+                    eldest.remove()
+                }
+            }
+            seen.add(landscapeUrl)
+            context.imageLoader.enqueue(
+                ImageRequest.Builder(context)
+                    .data(landscapeUrl)
+                    .size(wPx, hPx)
+                    .precision(Precision.INEXACT)
+                    .scale(Scale.FILL)
+                    .build(),
+            )
+        }
     }
 }
 

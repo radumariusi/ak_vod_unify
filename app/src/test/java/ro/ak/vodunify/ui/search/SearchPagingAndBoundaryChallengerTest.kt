@@ -2,13 +2,18 @@ package ro.ak.vodunify.ui.search
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ro.ak.vodunify.core.catalog.CatalogItem
+import ro.ak.vodunify.core.catalog.DiscoverFilters
+import ro.ak.vodunify.core.catalog.DiscoverPeriod
 import ro.ak.vodunify.core.catalog.PersonSummary
-import ro.ak.vodunify.core.catalog.SearchFilters
 import ro.ak.vodunify.core.catalog.SearchResult
 import ro.ak.vodunify.core.catalog.TitleKind
+import ro.ak.vodunify.core.prefs.Market
+import ro.ak.vodunify.ui.components.CatalogError
+import java.time.LocalDate
 
 class SearchPagingAndBoundaryChallengerTest {
 
@@ -50,7 +55,7 @@ class SearchPagingAndBoundaryChallengerTest {
 
     @Test
     fun queryBoundaryValuesCorrectlyTriggerOrBypassIdleState() {
-        // Query gol sau doar spații albe trebuie considerat Idle (R4)
+        // Query gol sau doar spații albe trebuie considerat Idle
         assertTrue(SearchUiState(query = "").isIdle)
         assertTrue(SearchUiState(query = "   ").isIdle)
         assertTrue(SearchUiState(query = "\t\n  \r").isIdle)
@@ -64,12 +69,12 @@ class SearchPagingAndBoundaryChallengerTest {
         assertFalse(SearchUiState(query = "a").isIdle)
 
         // Limite minRating
-        assertFalse(SearchUiState(minRating = 0).isIdle)
-        assertFalse(SearchUiState(minRating = 10).isIdle)
+        assertFalse(SearchUiState(filters = DiscoverFilters(minRating = 0)).isIdle)
+        assertFalse(SearchUiState(filters = DiscoverFilters(minRating = 10)).isIdle)
 
-        // Filtre de an la limite extreme
-        assertFalse(SearchUiState(filters = SearchFilters(year = 1895)).isIdle)
-        assertFalse(SearchUiState(filters = SearchFilters(year = 2099)).isIdle)
+        // Filtre de perioadă la limite extreme
+        assertFalse(SearchUiState(filters = DiscoverFilters(period = DiscoverPeriod("1895", LocalDate.of(1895, 1, 1), LocalDate.of(1895, 12, 31)))).isIdle)
+        assertFalse(SearchUiState(filters = DiscoverFilters(period = DiscoverPeriod("2099", LocalDate.of(2099, 1, 1), LocalDate.of(2099, 12, 31)))).isIdle)
     }
 
     @Test
@@ -136,9 +141,9 @@ class SearchPagingAndBoundaryChallengerTest {
         assertFalse(state.isIdle)
         assertFalse(state.canLoadMore)
         assertTrue(state.results.isEmpty())
-        assertTrue("Rândul Filme are 0 elemente (ascuns pe TV conform R4)", state.movies.items.isEmpty())
-        assertTrue("Rândul Seriale are 0 elemente (ascuns pe TV conform R4)", state.shows.items.isEmpty())
-        assertTrue("Rândul Persoane are 0 elemente (ascuns pe TV conform R4)", state.people.items.isEmpty())
+        assertTrue("Rândul Filme are 0 elemente (ascuns pe TV)", state.movies.items.isEmpty())
+        assertTrue("Rândul Seriale are 0 elemente (ascuns pe TV)", state.shows.items.isEmpty())
+        assertTrue("Rândul Persoane are 0 elemente (ascuns pe TV)", state.people.items.isEmpty())
     }
 
     @Test
@@ -159,5 +164,161 @@ class SearchPagingAndBoundaryChallengerTest {
 
         assertEquals(3, deduplicated.size)
         assertEquals(listOf(m1, m2, p1), deduplicated)
+    }
+
+    @Test
+    fun multiFilterSimultaneousApplicationAndResetAtomicWipe() {
+        val initialFilters = DiscoverFilters(
+            sort = ro.ak.vodunify.core.catalog.DiscoverSort.TOP_RATED,
+            genreId = 28,
+            period = DiscoverPeriod("2024", LocalDate.of(2024, 1, 1), LocalDate.of(2024, 12, 31)),
+            minRating = 7,
+            minVotes = 300,
+            country = "RO",
+            language = "ro",
+        )
+        val activeState = SearchUiState(
+            query = "aventura",
+            filters = initialFilters,
+            movies = SearchRowState(items = listOf(sampleMovie(1, "Aventură 1")), page = 1, totalPages = 2, canLoadMore = true),
+            shows = SearchRowState(items = listOf(sampleShow(2, "Serial A")), page = 1, totalPages = 3, canLoadMore = true),
+            people = SearchRowState(items = listOf(samplePerson(3, "Actor")), page = 1, totalPages = 1, canLoadMore = false),
+            loading = false,
+            error = null,
+        )
+
+        assertFalse("Starea cu filtre multiple active nu trebuie să fie idle", activeState.isIdle)
+        assertEquals(7, activeState.minRating)
+        assertEquals(3, activeState.results.size)
+        assertTrue(activeState.canLoadMore)
+
+        // Simulare apel viewModel.reset()
+        val resetState = activeState.copy(
+            query = "",
+            filters = DiscoverFilters(),
+            movies = SearchRowState(),
+            shows = SearchRowState(),
+            people = SearchRowState(),
+            loading = false,
+            error = null,
+        )
+
+        assertTrue("După reset(), starea trebuie să revină instantaneu în isIdle = true", resetState.isIdle)
+        assertEquals("", resetState.query)
+        assertEquals(DiscoverFilters(), resetState.filters)
+        assertNull(resetState.minRating)
+        assertTrue(resetState.movies.items.isEmpty())
+        assertTrue(resetState.shows.items.isEmpty())
+        assertTrue(resetState.people.items.isEmpty())
+        assertFalse(resetState.canLoadMore)
+        assertNull(resetState.error)
+    }
+
+    @Test
+    fun rapidPaginationGuardAndErrorRecoveryOnRowState() {
+        val initial = SearchRowState(
+            items = listOf(sampleMovie(1, "Film 1")),
+            page = 1,
+            totalPages = 4,
+            loading = false,
+            canLoadMore = true,
+        )
+
+        // La start loadMore: loading = true, canLoadMore = false
+        val loadingState = initial.copy(loading = true, canLoadMore = false)
+        assertTrue(loadingState.loading)
+        assertFalse(loadingState.canLoadMore)
+
+        // Garda `if (loading || !canLoadMore) return` blochează orice cerere concurentă redundantă
+        val shouldBlock = loadingState.loading || !loadingState.canLoadMore
+        assertTrue("Cererea duplicată în timpul încărcării trebuie blocată de gardă", shouldBlock)
+
+        // Simulare eroare TMDb (ex. timeout) la încărcarea paginii 2
+        val errorState = loadingState.copy(
+            loading = false,
+            canLoadMore = true, // Permite reîncercarea la următorul D-pad
+            error = CatalogError.Other("TMDb socket timeout"),
+        )
+        assertFalse(errorState.loading)
+        assertTrue("La eroare de paginare, canLoadMore rămâne true pentru a permite retry", errorState.canLoadMore)
+        assertEquals("TMDb socket timeout", (errorState.error as CatalogError.Other).message)
+        assertEquals("Elementele deja descărcate nu trebuie pierdute la eroare", 1, errorState.items.size)
+    }
+
+    @Test
+    fun partialAndCompleteTmdbErrorBehaviorInSearchState() {
+        val moviesError = SearchRowState(
+            items = emptyList(),
+            loading = false,
+            canLoadMore = true,
+            error = CatalogError.Other("TMDb 500 pe Filme"),
+        )
+        val showsSuccess = SearchRowState(
+            items = listOf(sampleShow(1, "Serial 1")),
+            page = 1,
+            totalPages = 2,
+            loading = false,
+            canLoadMore = true,
+            error = null,
+        )
+        val peopleEmpty = SearchRowState(
+            items = emptyList(),
+            page = 1,
+            totalPages = 1,
+            loading = false,
+            canLoadMore = false,
+            error = null,
+        )
+
+        // Eroare parțială: Filmele au eșuat, dar serialele au succes
+        val partialErrorState = SearchUiState(
+            query = "breaking",
+            movies = moviesError,
+            shows = showsSuccess,
+            people = peopleEmpty,
+            loading = false,
+            error = null, // Eroarea globală este null dacă măcar o categorie are rezultate
+        )
+
+        assertNull("La eroare parțială pe un singur rând, eroarea globală trebuie să rămână null", partialErrorState.error)
+        assertEquals(1, partialErrorState.results.size)
+        assertTrue(partialErrorState.shows.items.isNotEmpty())
+        assertTrue(partialErrorState.movies.items.isEmpty())
+
+        // Eroare completă: Toate categoriile au eșuat
+        val allFailedState = partialErrorState.copy(
+            shows = SearchRowState(items = emptyList(), loading = false, error = CatalogError.Other("TMDb 500 pe Seriale")),
+            people = SearchRowState(items = emptyList(), loading = false, error = CatalogError.Other("TMDb 500 pe Persoane")),
+            error = CatalogError.Other("TMDb indisponibil"),
+        )
+        assertTrue("La eșecul tuturor endpoint-urilor, results este gol", allFailedState.results.isEmpty())
+        assertEquals("TMDb indisponibil", (allFailedState.error as CatalogError.Other).message)
+    }
+
+    @Test
+    fun personInitialsAndMissingProfileFallbackEdgeCases() {
+        fun extractInitials(name: String) =
+            name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }
+
+        // Cazuri extreme de nume
+        assertEquals("", extractInitials(""))
+        assertEquals("", extractInitials("   \t  \n "))
+        assertEquals("C", extractInitials("Cher"))
+        assertEquals("BC", extractInitials("Bryan Cranston"))
+        assertEquals("RD", extractInitials("Robert Downey Jr."))
+        assertEquals("Șc", extractInitials("Ștefan cel Mare"))
+        assertEquals("14", extractInitials("123 456"))
+
+        // Persoană fără poster/profil și fără nume normal
+        val personNoProfile = samplePerson(999, "Bryan Cranston").copy(
+            person = PersonSummary(id = 999, name = "Bryan Cranston", profileUrl = null, role = null),
+        )
+        assertNull("Profile URL null trebuie suportat nativ", personNoProfile.person.profileUrl)
+        assertEquals("BC", extractInitials(personNoProfile.person.name))
+
+        val personEmptyName = samplePerson(888, "").copy(
+            person = PersonSummary(id = 888, name = "", profileUrl = null, role = null),
+        )
+        assertEquals("", extractInitials(personEmptyName.person.name))
     }
 }

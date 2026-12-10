@@ -188,12 +188,48 @@ class FixedFocusRowHandle {
 @Composable
 fun rememberFixedFocusRowHandle(): FixedFocusRowHandle = remember { FixedFocusRowHandle() }
 
+/**
+ * Determină dacă un card trebuie afișat în format landscape (extins) conform contractului unitar TV:
+ * 1. Pe TV și când cardul poate fi extins ([canExpand] == true).
+ * 2. Rândul deține focusul ([rowHasFocus] == true) sau intră din afara ecranului ([isEnteringRow] == true).
+ * 3. Cardul este cel focalizat ([isFocused] == true) sau ocupă slotul activ al rândului ([isTargetSlot] == true).
+ */
+internal fun resolveCardLandscape(
+    canExpand: Boolean,
+    rowHasFocus: Boolean,
+    isFocused: Boolean,
+    isTargetSlot: Boolean,
+    isEnteringRow: Boolean = false,
+): Boolean {
+    val effectiveRowHasFocus = rowHasFocus || isEnteringRow
+    return canExpand && effectiveRowHasFocus && (isFocused || isTargetSlot)
+}
+
+/**
+ * Lățimea țintă a cardului în funcție de starea [isLandscape].
+ */
+internal fun resolveCardTargetWidth(
+    isLandscape: Boolean,
+    cardWidth: Dp,
+    posterWidth: Dp,
+): Dp = if (isLandscape) cardWidth else posterWidth
+
+/**
+ * Durata animației de lățime: 0ms (fără animație intermediară) pentru rând entrant,
+ * respectiv 150ms pentru tranziția între rânduri deja vizibile.
+ */
+internal fun resolveCardAnimationDurationMs(
+    isEnteringRow: Boolean,
+    normalDurationMs: Int = 150,
+): Int = if (isEnteringRow) 0 else normalDurationMs
+
 @Stable
 class FixedFocusRowScope internal constructor(
     private val requesterLookup: (Int) -> FocusRequester,
     private val onItemFocused: (Int) -> Unit,
     private val getFocusedIndex: () -> Int = { 0 },
     private val getRowHasFocus: () -> Boolean = { false },
+    private val getIsEntering: () -> Boolean = { false },
 ) {
     fun requester(index: Int): FocusRequester = requesterLookup(index)
 
@@ -202,6 +238,12 @@ class FixedFocusRowScope internal constructor(
 
     val rowHasFocus: Boolean
         get() = getRowHasFocus()
+
+    val isEntering: Boolean
+        get() = getIsEntering()
+
+    val isEnteringRow: Boolean
+        get() = getIsEntering()
 
     fun isSlotActive(index: Int): Boolean = index == getFocusedIndex()
 
@@ -235,6 +277,7 @@ fun FixedFocusRow(
     resetOnBlur: Boolean = false,
     isReturningTarget: Boolean = false,
     returningIndex: Int? = null,
+    isEnteringRow: Boolean = LocalEnteringRowKey.current != null,
     requesterAt: ((Int) -> FocusRequester)? = null,
     onFocusedIndexChanged: ((Int) -> Unit)? = null,
     handle: FixedFocusRowHandle? = null,
@@ -248,6 +291,8 @@ fun FixedFocusRow(
     val currentRequesterAt by rememberUpdatedState(requesterAt)
     val currentOnFocusedIndexChanged by rememberUpdatedState(onFocusedIndexChanged)
     val currentItemCount by rememberUpdatedState(itemCount)
+    val currentIsEnteringRow by rememberUpdatedState(isEnteringRow)
+    val currentIsReturningTarget by rememberUpdatedState(isReturningTarget)
 
     val requesterFor = remember {
         { index: Int ->
@@ -421,6 +466,7 @@ fun FixedFocusRow(
             },
             getFocusedIndex = { focusedIndex },
             getRowHasFocus = { rowHasFocus },
+            getIsEntering = { currentIsEnteringRow || (currentIsReturningTarget && !rowHasFocus) },
         )
     }
 
@@ -533,7 +579,8 @@ fun FixedFocusRow(
             CompositionLocalProvider(LocalBringIntoViewSpec provides NoOpBringIntoViewSpec) {
                 renderLazyRow()
             }
-            if (rowHasFocus && itemCount > 0) {
+            val showBorder = (rowHasFocus || isEnteringRow || (isReturningTarget && !rowHasFocus)) && itemCount > 0
+            if (showBorder) {
                 Box(
                     Modifier
                         .padding(start = leadPad, top = topPadding)
