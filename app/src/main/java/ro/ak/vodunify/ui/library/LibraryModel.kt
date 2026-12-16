@@ -3,13 +3,17 @@ package ro.ak.vodunify.ui.library
 import kotlinx.serialization.Serializable
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.connector.ExternalTrackers
+import ro.ak.vodunify.core.db.AvailabilityEntity
 import ro.ak.vodunify.core.db.TrackedRef
-import ro.ak.vodunify.core.publish.LOCAL_SOURCE
 import ro.ak.vodunify.core.playback.PosterStage
-import ro.ak.vodunify.core.tracking.SeriesSummary
+import ro.ak.vodunify.core.playback.StreamingService
+import ro.ak.vodunify.core.prefs.Market
+import ro.ak.vodunify.core.publish.LOCAL_SOURCE
 import ro.ak.vodunify.core.reconcile.LibraryEntry
 import ro.ak.vodunify.core.reconcile.LibraryStatus
+import ro.ak.vodunify.core.tracking.SeriesSummary
 import ro.ak.vodunify.ui.home.PersonalMapper
+import kotlin.random.Random
 
 /** Filele din Lista mea. */
 enum class LibraryTab(val label: String, val status: LibraryStatus?) {
@@ -51,6 +55,8 @@ data class LibraryFilter(
     val source: String? = null,
     val sort: LibrarySort = LibrarySort.RECENT,
     val kind: LibraryKindFilter = LibraryKindFilter.ALL,
+    val onlyOnMyServices: Boolean = false,
+    val query: String = "",
 )
 
 /** Card din bibliotecă. */
@@ -126,20 +132,88 @@ object LibraryLogic {
         else -> PosterStage.UNWATCHED
     }
 
-    fun filter(entries: List<LibraryEntry>, f: LibraryFilter): List<LibraryEntry> = entries.filter { e ->
-        when (f.kind) {
-            LibraryKindFilter.ALL -> Unit
-            LibraryKindFilter.MOVIE -> if (e.ref.type != "MOVIE") return@filter false
-            LibraryKindFilter.TV -> if (e.ref.type == "MOVIE") return@filter false
+    fun filter(entries: List<LibraryEntry>, f: LibraryFilter): List<LibraryEntry> =
+        filter(entries, f, availableKeys = null, titleOf = { it.ref.title })
+
+    fun filter(
+        entries: List<LibraryEntry>,
+        f: LibraryFilter,
+        availableKeys: Set<String>?,
+        titleOf: (LibraryEntry) -> String = { it.ref.title },
+    ): List<LibraryEntry> {
+        val q = f.query.trim()
+        return entries.filter { e ->
+            when (f.kind) {
+                LibraryKindFilter.ALL -> Unit
+                LibraryKindFilter.MOVIE -> if (e.ref.type != "MOVIE") return@filter false
+                LibraryKindFilter.TV -> if (e.ref.type == "MOVIE") return@filter false
+            }
+            val status = f.tab.status
+            if (status != null && status != e.currentStatus) return@filter false
+            val sourceMatch = when {
+                status == null && f.source == null -> true
+                status == null -> f.source in e.sources
+                f.source == null -> true
+                else -> f.source in e.sourcesByStatus[status].orEmpty()
+            }
+            if (!sourceMatch) return@filter false
+            if (f.onlyOnMyServices && availableKeys != null && e.titleKey !in availableKeys) return@filter false
+            if (q.isNotEmpty()) {
+                val localized = titleOf(e)
+                if (!localized.contains(q, ignoreCase = true) && !e.ref.title.contains(q, ignoreCase = true)) {
+                    return@filter false
+                }
+            }
+            true
         }
-        val status = f.tab.status
-        if (status != null && status != e.currentStatus) return@filter false
-        when {
-            status == null && f.source == null -> true
-            status == null -> f.source in e.sources
-            f.source == null -> true
-            else -> f.source in e.sourcesByStatus[status].orEmpty()
+    }
+
+    fun availableMediaKeys(
+        rows: List<AvailabilityEntity>,
+        ownedServices: List<StreamingService>,
+        marketOf: (StreamingService) -> Market,
+    ): Set<String> {
+        if (rows.isEmpty() || ownedServices.isEmpty()) return emptySet()
+        val expectedByMarket = ownedServices.groupBy { marketOf(it).code }
+        val result = HashSet<String>()
+        for (entity in rows) {
+            val servicesInMarket = expectedByMarket[entity.market] ?: continue
+            val providers = decodeProviders(entity.flatrate) + decodeProviders(entity.free)
+            if (providers.isEmpty()) continue
+            val matched = servicesInMarket.any { svc ->
+                providers.any { (id, name) ->
+                    id in svc.tmdbProviderIds || StreamingService.fromProvider(id, name) == svc
+                }
+            }
+            if (matched) result += entity.mediaKey
         }
+        return result
+    }
+
+    private fun decodeProviders(encoded: String): List<Pair<Int, String>> {
+        if (encoded.isBlank()) return emptyList()
+        return encoded.split('|').mapNotNull { token ->
+            val sep = token.indexOf(':')
+            if (sep <= 0 || sep >= token.lastIndex) return@mapNotNull null
+            val id = token.substring(0, sep).trim().toIntOrNull() ?: return@mapNotNull null
+            val name = token.substring(sep + 1).trim()
+            if (name.isEmpty()) return@mapNotNull null
+            id to name
+        }
+    }
+
+    fun pickSurpriseItem(
+        items: List<LibraryItem>,
+        excludeKey: String? = null,
+        random: Random = Random.Default,
+    ): LibraryItem? {
+        if (items.isEmpty()) return null
+        val pool = if (excludeKey != null && items.size > 1) {
+            items.filter { it.key != excludeKey }
+        } else {
+            items
+        }
+        return pool[random.nextInt(pool.size)]
     }
 
     fun sort(

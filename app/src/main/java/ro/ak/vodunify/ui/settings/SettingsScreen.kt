@@ -346,8 +346,17 @@ private fun CatalogCategory(viewModel: SettingsViewModel) {
 }
 
 @Composable
-private fun InterfaceCategory() {
+private fun InterfaceCategory(playback: PlaybackSettingsViewModel = hiltViewModel()) {
     val animation by ro.ak.vodunify.core.prefs.UiPrefs.rowAnimation.collectAsStateWithLifecycle()
+    val watchNextEnabled by ro.ak.vodunify.core.prefs.UiPrefs.watchNextEnabled.collectAsStateWithLifecycle()
+    val homeRows by ro.ak.vodunify.core.prefs.UiPrefs.homeRows.collectAsStateWithLifecycle()
+    val installed by playback.installed.collectAsStateWithLifecycle()
+    val registryVersion by playback.registryVersion.collectAsStateWithLifecycle()
+    val installedServices = remember(installed, registryVersion) {
+        ro.ak.vodunify.core.playback.StreamingService.owned(installed.keys)
+    }
+    var showHomeRowsDialog by remember { mutableStateOf(false) }
+
     SettingsCard("Interfață") {
         OnOffDropdown(
             label = "Animație la schimbarea rândului (TV)",
@@ -357,6 +366,31 @@ private fun InterfaceCategory() {
             off = "Oprită: rândul apare pe loc",
         )
         SettingHint("Se aplică în Acasă, Calendar și Lista mea.")
+        Spacer(Modifier.height(4.dp))
+        OnOffDropdown(
+            label = "Rândul „Următorul” pe Android TV",
+            value = watchNextEnabled,
+            onSelect = ro.ak.vodunify.core.prefs.UiPrefs::setWatchNextEnabled,
+            on = "Pornit: apare pe ecranul principal TV",
+            off = "Oprit",
+        )
+        Spacer(Modifier.height(4.dp))
+        OutlinedButton(onClick = { showHomeRowsDialog = true }) {
+            Text("Personalizează rândurile de pe Acasă")
+        }
+    }
+
+    if (showHomeRowsDialog) {
+        HomeRowsDialog(
+            config = homeRows,
+            installedServices = installedServices,
+            onToggle = ro.ak.vodunify.core.prefs.UiPrefs::setHomeRowVisible,
+            onMove = { groupId, delta ->
+                ro.ak.vodunify.core.prefs.UiPrefs.moveHomeRow(groupId, delta, installedServices)
+            },
+            onReset = ro.ak.vodunify.core.prefs.UiPrefs::resetHomeRows,
+            onDismiss = { showHomeRowsDialog = false },
+        )
     }
 }
 

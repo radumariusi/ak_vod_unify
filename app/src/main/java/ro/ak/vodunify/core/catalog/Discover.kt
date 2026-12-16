@@ -30,7 +30,13 @@ data class DiscoverPeriod(val label: String, val from: LocalDate?, val to: Local
 }
 
 /** Serviciul de streaming filtrat, în biblioteca (piața) în care îl folosești. */
-data class DiscoverService(val name: String, val providerIds: Set<Int>, val market: Market, val owned: Boolean) {
+data class DiscoverService(
+    val name: String,
+    val providerIds: Set<Int>,
+    val market: Market,
+    val owned: Boolean,
+    val serviceId: String? = null,
+) {
     val label: String get() = "$name (${market.code})"
 }
 

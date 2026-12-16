@@ -40,6 +40,7 @@ data class CatalogItem(
     /** Numărul de episoade (doar la seriale, din pagina titlului). */
     val episodeCount: Int? = null,
     val origin: TitleOrigin = TitleOrigin(),
+    val voteCount: Int? = null,
 ) {
     /** Cheie stabilă comună cu tabela `media` (ex. "movie:tmdb:603"). */
     val mediaKey: String get() = mediaKey(kind, id)
@@ -146,6 +147,19 @@ data class Episode(
 
 data class Season(val number: Int, val name: String, val overview: String, val episodes: List<Episode>)
 
+data class TitleVideo(
+    val key: String,
+    val name: String,
+    val type: String,
+    val official: Boolean = false,
+)
+
+data class TitleCollection(
+    val id: Long,
+    val name: String,
+    val parts: List<CatalogItem>,
+)
+
 data class TitleDetails(
     val item: CatalogItem,
     val originalTitle: String?,
@@ -170,6 +184,11 @@ data class TitleDetails(
     val logoUrl: String? = null,
     val lastAiredEpisode: EpisodeAir? = null,
     val recommendationsHasMore: Boolean = false,
+    val genreItems: List<Genre> = emptyList(),
+    val videos: List<TitleVideo> = emptyList(),
+    val collectionId: Long? = null,
+    val collectionName: String? = null,
+    val collection: TitleCollection? = null,
 )
 
 /** Biblioteca unui serviciu, independent de aplicațiile instalate. */

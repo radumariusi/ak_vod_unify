@@ -1,7 +1,9 @@
 package ro.ak.vodunify.ui.library
 
+import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,18 +12,28 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -37,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -44,13 +57,19 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import ro.ak.vodunify.core.library.LibraryStats
 import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.core.tracking.SyncStatus
 import ro.ak.vodunify.ui.components.Button
@@ -93,9 +112,56 @@ fun LibraryScreen(viewModel: LibraryViewModel = hiltViewModel()) {
     val driveBusy by viewModel.driveSyncBusy.collectAsStateWithLifecycle()
     val localBusy by viewModel.localSyncBusy.collectAsStateWithLifecycle()
     val syncMessage by viewModel.syncMessage.collectAsStateWithLifecycle()
+    val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
+    val surprise by viewModel.surprise.collectAsStateWithLifecycle()
+    val stats by viewModel.stats.collectAsStateWithLifecycle()
     val syncRunning = status is SyncStatus.Running || driveBusy || localBusy
+    val context = LocalContext.current
+    val actions = LocalCatalogActions.current
+    var showSearchDialog by remember { mutableStateOf(false) }
 
-    LibraryRows(state, status, syncRunning, syncMessage, viewModel)
+    LaunchedEffect(uiMessage) {
+        uiMessage?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            viewModel.consumeUiMessage()
+        }
+    }
+
+    LibraryRows(
+        state = state,
+        status = status,
+        syncRunning = syncRunning,
+        syncMessage = syncMessage,
+        onOpenSearch = { showSearchDialog = true },
+        viewModel = viewModel,
+    )
+
+    if (showSearchDialog) {
+        LibrarySearchDialog(
+            query = state.filter.query,
+            onQueryChange = viewModel::setQuery,
+            onDismiss = { showSearchDialog = false },
+        )
+    }
+
+    surprise?.let { s ->
+        SurpriseDialog(
+            surprise = s,
+            onOpen = {
+                viewModel.dismissSurprise()
+                s.item.tmdbId?.let { id -> actions.openTitle(s.item.kind, id) }
+            },
+            onAnother = viewModel::pickSurprise,
+            onDismiss = viewModel::dismissSurprise,
+        )
+    }
+
+    stats?.let { st ->
+        StatsDialog(
+            stats = st,
+            onDismiss = viewModel::dismissStats,
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -104,16 +170,13 @@ private fun LibraryHeaderActions(
     state: LibraryUiState,
     syncRunning: Boolean,
     compact: Boolean,
+    onOpenSearch: () -> Unit,
     viewModel: LibraryViewModel,
     syncFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     val gap = if (compact) 6.dp else 8.dp
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(gap),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp),
-    ) {
+    val actionsContent: @Composable () -> Unit = {
         OutlinedButton(
             onClick = viewModel::syncNow,
             enabled = !syncRunning,
@@ -122,7 +185,7 @@ private fun LibraryHeaderActions(
         ) { Text("Sincronizează") }
         if (syncRunning) {
             CircularProgressIndicator(
-                Modifier.size(if (compact) 18.dp else 20.dp).align(Alignment.CenterVertically),
+                Modifier.size(if (compact) 18.dp else 20.dp),
                 strokeWidth = 2.dp,
             )
         }
@@ -135,11 +198,55 @@ private fun LibraryHeaderActions(
             dialogTitle = "Ordonează după",
             compact = compact,
         )
-        if (state.filter.sort != LibrarySort.RECENT) {
+        OutlinedButton(
+            onClick = viewModel::toggleOnlyOnMyServices,
+            active = state.filter.onlyOnMyServices,
+            compact = compact,
+        ) { Text("Pe serviciile mele", maxLines = 1, softWrap = false) }
+        OutlinedButton(
+            onClick = onOpenSearch,
+            active = state.filter.query.isNotBlank(),
+            compact = compact,
+            modifier = Modifier.widthIn(max = 180.dp),
+        ) {
+            Text(
+                text = if (state.filter.query.isBlank()) "Caută" else "Caută: ${state.filter.query}",
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        OutlinedButton(
+            onClick = viewModel::pickSurprise,
+            compact = compact,
+        ) { Text("Surprinde-mă", maxLines = 1, softWrap = false) }
+        OutlinedButton(
+            onClick = viewModel::loadStats,
+            compact = compact,
+        ) { Text("Statistici", maxLines = 1, softWrap = false) }
+        if (state.filter != LibraryFilter()) {
             OutlinedButton(
-                onClick = { viewModel.selectSort(LibrarySort.RECENT) },
+                onClick = viewModel::resetFilters,
                 compact = compact,
             ) { Text("Șterge") }
+        }
+    }
+
+    if (compact) {
+        Row(
+            modifier = modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            actionsContent()
+        }
+    } else {
+        FlowRow(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            actionsContent()
         }
     }
 }
@@ -151,6 +258,7 @@ private fun LibraryTvHeader(
     syncRunning: Boolean,
     syncMessage: String?,
     syncFocusRequester: FocusRequester,
+    onOpenSearch: () -> Unit,
     viewModel: LibraryViewModel,
 ) {
     val spec = layoutSpec()
@@ -164,6 +272,7 @@ private fun LibraryTvHeader(
                 state = state,
                 syncRunning = syncRunning,
                 compact = true,
+                onOpenSearch = onOpenSearch,
                 viewModel = viewModel,
                 syncFocusRequester = syncFocusRequester,
                 modifier = Modifier.weight(1f),
@@ -193,6 +302,7 @@ private fun LibraryRows(
     status: SyncStatus,
     syncRunning: Boolean,
     syncMessage: String?,
+    onOpenSearch: () -> Unit,
     viewModel: LibraryViewModel,
 ) {
     val spec = layoutSpec()
@@ -253,7 +363,7 @@ private fun LibraryRows(
     Column(Modifier.fillMaxSize()) {
         // Fără titlul „Lista mea” deasupra primului rând (e deja fila curentă din meniu).
         if (spec.isTv) {
-            LibraryTvHeader(state, status, syncRunning, syncMessage, headerFocus, viewModel)
+            LibraryTvHeader(state, status, syncRunning, syncMessage, headerFocus, onOpenSearch, viewModel)
         } else {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 4.dp),
@@ -263,6 +373,7 @@ private fun LibraryRows(
                     state = state,
                     syncRunning = syncRunning,
                     compact = false,
+                    onOpenSearch = onOpenSearch,
                     viewModel = viewModel,
                 )
                 (status as? SyncStatus.Failed)?.let {
@@ -438,6 +549,20 @@ private fun LibraryCard(
     } else {
         modifier.size(spec.posterWidth, spec.posterHeight)
     }
+    val asCatalogItem = remember(item) {
+        item.tmdbId?.let { id ->
+            ro.ak.vodunify.core.catalog.CatalogItem(
+                id = id,
+                kind = item.kind,
+                title = item.title,
+                year = null,
+                overview = "",
+                posterUrl = item.posterUrl,
+                backdropUrl = item.backdropUrl,
+                rating = item.rating,
+            )
+        }
+    }
     // Fără text sub poster (ca peste tot): episodul / progresul stă pe poster.
     FocusCard(
         onClick = { item.tmdbId?.let { actions.openTitle(item.kind, it) } },
@@ -447,22 +572,8 @@ private fun LibraryCard(
         showFocusBorder = showFocusBorder,
         focusRequester = focusRequester,
         // OK ținut apăsat: meniul titlului (scoate din Lista mea, văzut / nevăzut, Continuă vizionarea).
-        onLongClick = {
-            item.tmdbId?.let { id ->
-                actions.titleMenu(
-                    ro.ak.vodunify.core.catalog.CatalogItem(
-                        id = id,
-                        kind = item.kind,
-                        title = item.title,
-                        year = null,
-                        overview = "",
-                        posterUrl = item.posterUrl,
-                        backdropUrl = item.backdropUrl,
-                        rating = item.rating,
-                    ),
-                )
-            }
-        },
+        onLongClick = { asCatalogItem?.let(actions.titleMenu) },
+        onPlay = { asCatalogItem?.let(actions.playTitle) },
     ) {
         Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = listOf(item.title, item.subtitle).filter { it.isNotBlank() }.joinToString(", ") }) {
             NetworkImage(
@@ -536,5 +647,176 @@ private fun LibraryCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LibrarySearchDialog(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val close = {
+        keyboard?.hide()
+        onDismiss()
+    }
+    Dialog(onDismissRequest = close) {
+        LaunchedEffect(Unit) {
+            runCatching { focus.requestFocus() }
+            keyboard?.show()
+        }
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.widthIn(max = 540.dp).fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Caută în Lista mea", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    placeholder = { Text("Titlu film sau serial") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onAny = { close() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = close) { Text("Gata") }
+                    OutlinedButton(onClick = { onQueryChange("") }) { Text("Șterge") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SurpriseDialog(
+    surprise: SurpriseState,
+    onOpen: () -> Unit,
+    onAnother: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val openFocus = remember { FocusRequester() }
+    val item = surprise.item
+    Dialog(onDismissRequest = onDismiss) {
+        LaunchedEffect(item.key) {
+            runCatching { openFocus.requestFocus() }
+        }
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("Surprinde-mă", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Top) {
+                    NetworkImage(
+                        url = item.posterUrl,
+                        contentDescription = item.title,
+                        fallbackText = item.title,
+                        targetSize = 112.dp to 168.dp,
+                        modifier = Modifier.size(112.dp, 168.dp).clip(RoundedCornerShape(10.dp)),
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val titleLine = listOfNotNull(item.title, surprise.year?.toString()).joinToString(" · ")
+                        Text(
+                            titleLine,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val meta = listOfNotNull(
+                            item.kind.label,
+                            item.rating?.let { "★ %.1f".format(it) },
+                        ).joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        when {
+                            surprise.loadingOverview -> Text(
+                                "Se încarcă descrierea…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            surprise.overview.isNotBlank() -> Text(
+                                surprise.overview,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 5,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = onOpen, modifier = Modifier.focusRequester(openFocus)) { Text("Deschide") }
+                    OutlinedButton(onClick = onAnother) { Text("Altul") }
+                    OutlinedButton(onClick = onDismiss) { Text("Închide") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatsDialog(
+    stats: LibraryStats,
+    onDismiss: () -> Unit,
+) {
+    val closeFocus = remember { FocusRequester() }
+    Dialog(onDismissRequest = onDismiss) {
+        LaunchedEffect(Unit) {
+            runCatching { closeFocus.requestFocus() }
+        }
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.padding(20.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Statistici vizionare", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                StatLine("Luna aceasta", "${stats.moviesThisMonth} filme · ${stats.episodesThisMonth} episoade")
+                StatLine("Anul acesta", "${stats.moviesThisYear} filme · ${stats.episodesThisYear} episoade")
+                StatLine("Total în istoric", "${stats.totalMovies} filme · ${stats.totalEpisodes} episoade")
+                HorizontalDivider()
+                Text("Top aplicații", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                if (stats.topApps.isEmpty()) {
+                    Text(
+                        "Nicio aplicație înregistrată încă.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    stats.topApps.forEachIndexed { idx, app ->
+                        val unit = if (app.count == 1) "vizionare" else "vizionări"
+                        StatLine("${idx + 1}. ${app.label}", "${app.count} $unit")
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(onClick = onDismiss, modifier = Modifier.focusRequester(closeFocus)) { Text("Închide") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(12.dp))
+        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
     }
 }

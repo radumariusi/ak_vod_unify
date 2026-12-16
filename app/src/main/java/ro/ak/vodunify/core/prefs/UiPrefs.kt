@@ -5,16 +5,23 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import ro.ak.vodunify.core.playback.BadgePriority
 import ro.ak.vodunify.core.playback.PosterBadgeMode
 import ro.ak.vodunify.core.playback.PosterBadgePolicy
 import ro.ak.vodunify.core.playback.PosterBadgeSettings
 import ro.ak.vodunify.core.playback.PosterStage
+import ro.ak.vodunify.core.playback.StreamingService
 
 /**
  * Setările de interfață (Setări → Interfață), citite sincron de ecrane, păstrate în SharedPreferences.
  */
 object UiPrefs {
+    private const val MAX_SEARCH_HISTORY = 10
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val historySerializer = ListSerializer(String.serializer())
     private var prefs: SharedPreferences? = null
 
     private val _rowAnimation = MutableStateFlow(true)
@@ -27,6 +34,15 @@ object UiPrefs {
 
     private val _posterBadges = MutableStateFlow(PosterBadgeSettings())
     val posterBadges = _posterBadges.asStateFlow()
+
+    private val _homeRows = MutableStateFlow(HomeRowsConfig())
+    val homeRows: StateFlow<HomeRowsConfig> = _homeRows.asStateFlow()
+
+    private val _watchNextEnabled = MutableStateFlow(true)
+    val watchNextEnabled: StateFlow<Boolean> = _watchNextEnabled.asStateFlow()
+
+    private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
 
     fun init(context: Context) {
         if (prefs != null) return
@@ -48,6 +64,13 @@ object UiPrefs {
             serviceOrder = p.getString("badge_service_order", null)?.let { tokens(it).distinct() }
                 ?: PosterBadgeSettings.defaultServiceOrder,
         )
+        _homeRows.value = p.getString("home_rows_json", null)?.let { raw ->
+            runCatching { json.decodeFromString(HomeRowsConfig.serializer(), raw) }.getOrNull()
+        } ?: HomeRowsConfig()
+        _watchNextEnabled.value = p.getBoolean("watch_next_enabled", true)
+        _searchHistory.value = p.getString("search_history_json", null)?.let { raw ->
+            runCatching { json.decodeFromString(historySerializer, raw) }.getOrNull()
+        }?.take(MAX_SEARCH_HISTORY).orEmpty()
     }
 
     fun setRowAnimation(value: Boolean) {
@@ -92,6 +115,95 @@ object UiPrefs {
         }
         edit.putString("badge_service_order", settings.serviceOrder.joinToString(","))
         edit.apply()
+    }
+
+    @Synchronized
+    fun setHomeRowVisible(groupId: String, visible: Boolean) {
+        val current = _homeRows.value
+        val nextHidden = if (visible) current.hidden - groupId else current.hidden + groupId
+        if (nextHidden == current.hidden) return
+        val updated = current.copy(hidden = nextHidden, updatedAt = System.currentTimeMillis())
+        _homeRows.value = updated
+        saveHomeRows(updated)
+    }
+
+    @Synchronized
+    fun moveHomeRow(groupId: String, delta: Int, installedServices: List<StreamingService>) {
+        if (delta == 0) return
+        val current = _homeRows.value
+        val list = current.resolvedOrder(installedServices).toMutableList()
+        val idx = list.indexOf(groupId)
+        if (idx < 0) return
+
+        val installedGroupIds = installedServices.mapTo(HashSet()) { HomeRowsConfig.serviceGroupId(it.id) }
+        fun isShown(id: String): Boolean = !id.startsWith("service_") || id in installedGroupIds
+
+        val targetIdx = if (!isShown(groupId)) {
+            (idx + delta).coerceIn(0, list.lastIndex)
+        } else {
+            var cursor = idx
+            var remaining = kotlin.math.abs(delta)
+            val step = if (delta < 0) -1 else 1
+            while (remaining > 0) {
+                var next = cursor + step
+                while (next in list.indices && !isShown(list[next])) {
+                    next += step
+                }
+                if (next !in list.indices) break
+                cursor = next
+                remaining--
+            }
+            cursor
+        }
+        if (targetIdx == idx) return
+        list.removeAt(idx)
+        list.add(targetIdx, groupId)
+
+        val updated = current.copy(order = list, updatedAt = System.currentTimeMillis())
+        _homeRows.value = updated
+        saveHomeRows(updated)
+    }
+
+    @Synchronized
+    fun resetHomeRows() {
+        val updated = HomeRowsConfig(updatedAt = System.currentTimeMillis())
+        _homeRows.value = updated
+        saveHomeRows(updated)
+    }
+
+    @Synchronized
+    fun applyHomeRows(config: HomeRowsConfig) {
+        if (_homeRows.value == config) return
+        _homeRows.value = config
+        saveHomeRows(config)
+    }
+
+    private fun saveHomeRows(config: HomeRowsConfig) {
+        prefs?.edit()?.putString("home_rows_json", json.encodeToString(HomeRowsConfig.serializer(), config))?.apply()
+    }
+
+    fun setWatchNextEnabled(value: Boolean) {
+        if (_watchNextEnabled.value == value) return
+        _watchNextEnabled.value = value
+        prefs?.edit()?.putBoolean("watch_next_enabled", value)?.apply()
+    }
+
+    @Synchronized
+    fun addSearchHistory(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return
+        val updated = (listOf(trimmed) + _searchHistory.value.filterNot { it.equals(trimmed, ignoreCase = true) })
+            .take(MAX_SEARCH_HISTORY)
+        if (updated == _searchHistory.value) return
+        _searchHistory.value = updated
+        prefs?.edit()?.putString("search_history_json", json.encodeToString(historySerializer, updated))?.apply()
+    }
+
+    @Synchronized
+    fun clearSearchHistory() {
+        if (_searchHistory.value.isEmpty()) return
+        _searchHistory.value = emptyList()
+        prefs?.edit()?.remove("search_history_json")?.apply()
     }
 
     private fun tokens(value: String?): List<String> = value.orEmpty().split(',').filter { it.isNotEmpty() }

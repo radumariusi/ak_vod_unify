@@ -2,6 +2,7 @@ package ro.ak.vodunify.core.sync
 
 import ro.ak.vodunify.core.connector.MediaType
 import ro.ak.vodunify.core.connector.seasonTrackingKey
+import ro.ak.vodunify.core.prefs.HomeRowsConfig
 import java.util.concurrent.TimeUnit
 
 data class SyncMergeOutcome(
@@ -132,6 +133,9 @@ object SyncMerge {
         // 6. Profil servicii / etichete (TV -> Telefon, LWW preferând TV la egalitate).
         val mergedProfile = pickProfile(local.serviceProfile, remote.serviceProfile)
 
+        // 7. Personalizarea rândurilor de pe Acasă (bidirecțional, LWW pe updatedAt).
+        val mergedHomeRows = mergeHomeRows(local.homeRows, remote.homeRows)
+
         val mergedContent = SyncSnapshot(
             version = SyncSnapshot.CURRENT_VERSION,
             updatedAt = 0L,
@@ -146,6 +150,7 @@ object SyncMerge {
             watchlistDeletions = watchlistDeletions,
             calendar = mergedCalendar,
             serviceProfile = mergedProfile,
+            homeRows = mergedHomeRows,
         )
 
         val localComparable = local.copy(updatedAt = 0L)
@@ -212,6 +217,19 @@ object SyncMerge {
         preferredApps = p.preferredApps.toSortedMap(),
     )
 
+    private fun mergeHomeRows(a: HomeRowsConfig?, b: HomeRowsConfig?): HomeRowsConfig? {
+        if (a == null && b == null) return null
+        if (a == null) return normalizeHomeRows(b!!)
+        if (b == null) return normalizeHomeRows(a)
+        val picked = if (b.updatedAt > a.updatedAt) b else a
+        return normalizeHomeRows(picked)
+    }
+
+    private fun normalizeHomeRows(c: HomeRowsConfig) = c.copy(
+        order = c.order.distinct(),
+        hidden = c.hidden.toSortedSet(),
+    )
+
     fun normalize(s: SyncSnapshot): SyncSnapshot = s.copy(
         history = s.history.sortedWith(compareByDescending<SyncedWatchEvent> { it.watchedAt }.thenBy { it.id }),
         watchedTitles = s.watchedTitles.sortedWith(compareByDescending<SyncedWatchedTitle> { it.lastWatchedAt }.thenBy { it.id }),
@@ -224,5 +242,6 @@ object SyncMerge {
         watchlistDeletions = s.watchlistDeletions.toSortedMap(),
         calendar = s.calendar?.let(::normalizeCalendar),
         serviceProfile = s.serviceProfile?.let(::normalizeProfile),
+        homeRows = s.homeRows?.let(::normalizeHomeRows),
     )
 }

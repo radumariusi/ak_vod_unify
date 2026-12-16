@@ -3,6 +3,7 @@ package ro.ak.vodunify.ui.home
 import kotlinx.serialization.Serializable
 import ro.ak.vodunify.core.calendar.filter.ContentClassifier
 import ro.ak.vodunify.core.calendar.model.ContentFilter
+import ro.ak.vodunify.core.catalog.CatalogRow
 import ro.ak.vodunify.core.catalog.HomeCatalog
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.catalog.TitleOrigin
@@ -46,11 +47,16 @@ internal data class HomeContentFilter(
         return catalog.copy(
             hero = catalog.hero.filter(::allowed),
             rows = catalog.rows.mapNotNull { row ->
-                if (row.id !in recommendations) return@mapNotNull row
+                if (row.id !in recommendations && !row.id.startsWith("because_")) return@mapNotNull row
                 val items = row.items.filter(::allowed)
                 row.copy(items = items).takeIf { items.isNotEmpty() }
             },
         )
+    }
+
+    fun rows(list: List<CatalogRow>): List<CatalogRow> = list.mapNotNull { row ->
+        val items = row.items.filter { allows(it.kind, it.title, it.origin, it.genreIds) }
+        row.copy(items = items).takeIf { items.isNotEmpty() }
     }
 
     fun personal(rows: PersonalRows): PersonalRows {

@@ -26,11 +26,30 @@ interface ImdbRatings {
 }
 
 @Serializable
+internal data class OmdbRatingEntry(
+    @SerialName("Source") val source: String = "",
+    @SerialName("Value") val value: String = "",
+)
+
+@Serializable
 internal data class OmdbResponse(
     @SerialName("Response") val response: String = "False",
     @SerialName("Error") val error: String? = null,
     val imdbRating: String? = null,
     val imdbVotes: String? = null,
+    @SerialName("Ratings") val ratings: List<OmdbRatingEntry> = emptyList(),
+    @SerialName("Metascore") val metascore: String? = null,
+    @SerialName("Rated") val rated: String? = null,
+    @SerialName("Awards") val awards: String? = null,
+)
+
+data class OmdbExtras(
+    val imdbRating: Double? = null,
+    val imdbVotes: Int = 0,
+    val rottenTomatoes: Int? = null,
+    val metacritic: Int? = null,
+    val rated: String? = null,
+    val awards: String? = null,
 )
 
 @Serializable
@@ -63,11 +82,13 @@ class OmdbClient(
         lateinit var job: Deferred<T>
     }
 
+    private data class OmdbEntry(val rating: ImdbRating?, val extras: OmdbExtras?)
+
     private val base: HttpUrl = baseUrl.toHttpUrl()
     private val inFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val inFlightRating = ConcurrentHashMap<String, InFlightEntry<ImdbRating?>>()
+    private val inFlightRating = ConcurrentHashMap<String, InFlightEntry<OmdbEntry?>>()
     private val inFlightSeason = ConcurrentHashMap<String, InFlightEntry<Map<Int, Double>>>()
-    private val cache = ConcurrentHashMap<String, Pair<Long, ImdbRating?>>()
+    private val cache = ConcurrentHashMap<String, Pair<Long, OmdbEntry?>>()
     /** Cheia oprită (cheie greșită / limita zilnică) și până când; după o oră încercăm din nou. */
     @Volatile private var blockedKey: String? = null
     @Volatile private var blockedAt: Long = 0L
@@ -122,7 +143,14 @@ class OmdbClient(
         }
     }
 
-    override suspend fun rating(imdbId: String, apiKey: String): ImdbRating? {
+    override suspend fun rating(imdbId: String, apiKey: String): ImdbRating? =
+        fetchEntry(imdbId, apiKey)?.rating
+
+    /** Note IMDb, Rotten Tomatoes, Metacritic, clasificare vârstă și premii dintr-un singur apel OMDb partajat cu [rating]. */
+    suspend fun extras(imdbId: String, apiKey: String): OmdbExtras? =
+        fetchEntry(imdbId, apiKey)?.extras
+
+    private suspend fun fetchEntry(imdbId: String, apiKey: String): OmdbEntry? {
         if (apiKey.isBlank() || imdbId.isBlank() || blocked(apiKey)) return null
         cache[imdbId]?.let { (at, value) -> if (now() - at < ttlMillis) return value }
 
@@ -158,7 +186,7 @@ class OmdbClient(
                 // Doar „nu există” e un răspuns de păstrat; erorile trecătoare („Error getting data.”) se reîncearcă.
                 if (!error.contains("not found", ignoreCase = true) && !error.contains("incorrect", ignoreCase = true)) return@coalesce null
             }
-            val parsed = parse(response)
+            val parsed = OmdbEntry(parse(response), parseExtras(response))
             cache[imdbId] = now() to parsed
             parsed
         }
@@ -227,7 +255,64 @@ class OmdbClient(
             val rating = response.imdbRating?.toDoubleOrNull() ?: return null
             // Unele titluri au notă dar voturile „N/A”: nota contează oricum.
             val votes = response.imdbVotes?.replace(",", "")?.toIntOrNull() ?: 0
-            return ImdbRating(rating, votes)
+            return ImdbRating(
+                rating = rating,
+                votes = votes,
+                rottenTomatoes = parseRottenTomatoes(response),
+                metacritic = parseMetacritic(response),
+                rated = parseRated(response.rated),
+                awards = parseAwards(response.awards),
+            )
         }
+
+        internal fun parseExtras(response: OmdbResponse): OmdbExtras? {
+            if (response.response != "True") return null
+            val rating = response.imdbRating?.toDoubleOrNull()
+            val votes = response.imdbVotes?.replace(",", "")?.toIntOrNull() ?: 0
+            val rt = parseRottenTomatoes(response)
+            val mc = parseMetacritic(response)
+            val rated = parseRated(response.rated)
+            val awards = parseAwards(response.awards)
+            if (rating == null && rt == null && mc == null && rated == null && awards == null) return null
+            return OmdbExtras(
+                imdbRating = rating,
+                imdbVotes = votes,
+                rottenTomatoes = rt,
+                metacritic = mc,
+                rated = rated,
+                awards = awards,
+            )
+        }
+
+        private fun parseRottenTomatoes(response: OmdbResponse): Int? =
+            response.ratings
+                .firstOrNull { it.source.equals("Rotten Tomatoes", ignoreCase = true) }
+                ?.value
+                ?.trim()
+                ?.removeSuffix("%")
+                ?.trim()
+                ?.toIntOrNull()
+                ?.takeIf { it in 0..100 }
+
+        private fun parseMetacritic(response: OmdbResponse): Int? =
+            response.metascore?.trim()?.toIntOrNull()?.takeIf { it in 0..100 }
+                ?: response.ratings
+                    .firstOrNull { it.source.equals("Metacritic", ignoreCase = true) }
+                    ?.value
+                    ?.substringBefore('/')
+                    ?.trim()
+                    ?.toIntOrNull()
+                    ?.takeIf { it in 0..100 }
+
+        private fun parseRated(raw: String?): String? =
+            raw?.trim()?.takeIf {
+                it.isNotBlank() &&
+                    !it.equals("N/A", ignoreCase = true) &&
+                    !it.equals("Not Rated", ignoreCase = true) &&
+                    !it.equals("Unrated", ignoreCase = true)
+            }
+
+        private fun parseAwards(raw: String?): String? =
+            raw?.trim()?.takeIf { it.isNotBlank() && !it.equals("N/A", ignoreCase = true) }
     }
 }

@@ -1,13 +1,16 @@
 package ro.ak.vodunify.sync
 
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ro.ak.vodunify.core.calendar.model.ContentFilter
 import ro.ak.vodunify.core.playback.BadgePriority
 import ro.ak.vodunify.core.playback.PosterBadgeMode
 import ro.ak.vodunify.core.playback.PosterStage
+import ro.ak.vodunify.core.prefs.HomeRowsConfig
 import ro.ak.vodunify.core.prefs.Market
 import ro.ak.vodunify.core.sync.CalendarMarkState
 import ro.ak.vodunify.core.sync.SyncMerge
@@ -105,5 +108,40 @@ class SyncMergeTest {
         assertEquals(CalendarMarkState.HIDDEN, merged.showMarks[1]?.state)
         assertEquals(CalendarMarkState.FOLLOWED, merged.showMarks[2]?.state)
         assertTrue(ContentFilter.REALITY in merged.hiddenCategories)
+    }
+
+    @Test
+    fun `merges homeRows bidirectionally using LWW and deserializes legacy snapshot without homeRows`() {
+        val oldJson = """{"version":1,"updatedAt":1700000000000}"""
+        val legacy = Json { ignoreUnknownKeys = true }.decodeFromString(SyncSnapshot.serializer(), oldJson)
+        assertNull(legacy.homeRows)
+
+        val tv = SyncSnapshot(
+            updatedAt = now - 5_000,
+            homeRows = HomeRowsConfig(
+                order = listOf(HomeRowsConfig.ROW_CONTINUE_MOVIES, HomeRowsConfig.ROW_POPULAR),
+                hidden = setOf(HomeRowsConfig.ROW_SOON),
+                updatedAt = now - 5_000,
+            ),
+        )
+        val phone = SyncSnapshot(
+            updatedAt = now - 1_000,
+            homeRows = HomeRowsConfig(
+                order = listOf(HomeRowsConfig.ROW_UP_NEXT, HomeRowsConfig.ROW_CONTINUE_MOVIES),
+                hidden = setOf(HomeRowsConfig.ROW_TRENDING),
+                updatedAt = now - 1_000,
+            ),
+        )
+
+        val outcome = SyncMerge.merge(tv, phone, now)
+        assertEquals(phone.homeRows?.order, outcome.merged.homeRows?.order)
+        assertEquals(phone.homeRows?.hidden, outcome.merged.homeRows?.hidden)
+        assertTrue(outcome.localNeedsUpdate)
+
+        // When one side is null (legacy remote), non-null homeRows is preserved and pushed.
+        val legacyMerge = SyncMerge.merge(phone, legacy, now)
+        assertEquals(phone.homeRows?.order, legacyMerge.merged.homeRows?.order)
+        assertTrue(legacyMerge.remoteNeedsUpload)
+        assertFalse(legacyMerge.localNeedsUpdate)
     }
 }

@@ -114,6 +114,7 @@ fun PersonalSection(rows: PersonalRows, status: SyncStatus, onSync: () -> Unit) 
             }
             WideRow("Continuă vizionarea · Filme", rows.continueMovies)
             WideRow("Continuă vizionarea · Seriale", rows.continueShows)
+            WideRow("Următorul episod", rows.upNextShows)
             PosterRow("Noutăți din Lista mea · Filme", rows.newMovies)
             PosterRow("Noutăți din Lista mea · Episoade noi", rows.newEpisodes)
             PosterRow("În curând · Filme", rows.soonMovies)
@@ -167,6 +168,7 @@ internal fun personalHomeRows(rows: PersonalRows, status: SyncStatus, onSync: ()
     }
     if (rows.continueMovies.isNotEmpty()) add(HomeRow("p_continue_movies", data = rows.continueMovies) { WideRow("Continuă vizionarea · Filme", rows.continueMovies) })
     if (rows.continueShows.isNotEmpty()) add(HomeRow("p_continue_shows", data = rows.continueShows) { WideRow("Continuă vizionarea · Seriale", rows.continueShows) })
+    if (rows.upNextShows.isNotEmpty()) add(HomeRow("p_up_next", data = rows.upNextShows) { WideRow("Următorul episod", rows.upNextShows) })
     if (rows.newMovies.isNotEmpty()) add(HomeRow("p_new_movies", data = rows.newMovies) { PosterRow("Noutăți din Lista mea · Filme", rows.newMovies) })
     if (rows.newEpisodes.isNotEmpty()) add(HomeRow("p_new_episodes", data = rows.newEpisodes) { PosterRow("Noutăți din Lista mea · Episoade noi", rows.newEpisodes) })
     if (rows.soonMovies.isNotEmpty()) add(HomeRow("p_soon_movies", data = rows.soonMovies) { PosterRow("În curând · Filme", rows.soonMovies) })
@@ -300,6 +302,15 @@ private fun WideCard(
         focusRequester = focusRequester,
         // OK ținut apăsat: meniul titlului (Lista mea, văzut, scoate din Continuă vizionarea…).
         onLongClick = { item.asCatalogItem()?.let(actions.titleMenu) },
+        onPlay = {
+            item.asCatalogItem()?.let { catalogItem ->
+                if (item.season != null && item.episode != null) {
+                    actions.playEpisode(catalogItem, item.season, item.episode, item.episodeTitle)
+                } else {
+                    actions.playTitle(catalogItem)
+                }
+            }
+        },
     ) {
         Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = listOfNotNull(item.title, item.subtitle).joinToString(", ") }) {
             // Cardul e mic: imaginea panoramică la 780 px, nu la 1280 (mai puțin de descărcat și decodat).
@@ -459,6 +470,7 @@ private fun PersonalPoster(
         showFocusBorder = showFocusBorder,
         focusRequester = focusRequester,
         onLongClick = { item.asCatalogItem()?.let(actions.titleMenu) },
+        onPlay = { item.asCatalogItem()?.let(actions.playTitle) },
     ) {
         Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = listOfNotNull(item.title, item.subtitle).joinToString(", ") }) {
             NetworkImage(

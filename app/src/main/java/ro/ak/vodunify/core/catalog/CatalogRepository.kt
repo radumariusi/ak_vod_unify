@@ -16,6 +16,7 @@ import ro.ak.vodunify.core.prefs.CatalogSettings
 import ro.ak.vodunify.core.prefs.ContentLanguage
 import ro.ak.vodunify.core.tmdb.CachedValue
 import ro.ak.vodunify.core.tmdb.TmdbClient
+import ro.ak.vodunify.core.tmdb.TmdbCollectionDetails
 import ro.ak.vodunify.core.tmdb.TmdbGenreList
 import ro.ak.vodunify.core.tmdb.TmdbImages
 import ro.ak.vodunify.core.tmdb.TmdbListItem
@@ -267,6 +268,7 @@ class CatalogRepository @Inject constructor(
             genreIds = dto.genres.map { it.id },
             episodeCount = if (isMovie) null else totalEpisodeCount(dto),
             origin = TmdbMappers.origin(dto, kind),
+            voteCount = dto.voteCount,
         )
     }
 
@@ -345,6 +347,7 @@ class CatalogRepository @Inject constructor(
             genreIds = dto.genres.map { it.id },
             episodeCount = dto.numberOfEpisodes,
             origin = TmdbMappers.origin(dto, kind),
+            voteCount = dto.voteCount,
         )
         fun air(e: ro.ak.vodunify.core.tmdb.TmdbEpisodeRef?) = e?.let { EpisodeAir(it.seasonNumber, it.episodeNumber, it.name, it.airDate) }
         return TitleReleases(
@@ -433,6 +436,7 @@ class CatalogRepository @Inject constructor(
             backdropUrl = TmdbImages.backdrop(dto.backdropPath),
             rating = dto.voteAverage?.takeIf { it > 0 },
             genreIds = dto.genres.map { it.id },
+            voteCount = dto.voteCount,
         )
         val credits = dto.credits
         val crew = mapTitleCrew(credits, dto.createdBy)
@@ -442,10 +446,23 @@ class CatalogRepository @Inject constructor(
             dto.productionCompanies.forEach { add(StudioRef(it.id, StudioKind.COMPANY, it.name, TmdbImages.logo(it.logoPath))) }
         }
 
-        val trailer = dto.videos?.results.orEmpty()
-            .filter { it.site == "YouTube" && (it.type == "Trailer" || it.type == "Teaser") }
-            .sortedWith(compareBy({ it.type != "Trailer" }, { !it.official }))
-            .firstOrNull()?.key
+        val videos = dto.videos?.results.orEmpty()
+            .filter {
+                it.site.equals("YouTube", ignoreCase = true) &&
+                    it.key.isNotBlank() &&
+                    it.type in ALLOWED_VIDEO_TYPES
+            }
+            .sortedWith(compareBy({ videoTypePriority(it.type) }, { !it.official }))
+            .distinctBy { it.key }
+            .map { v ->
+                TitleVideo(
+                    key = v.key,
+                    name = v.name?.takeIf { n -> n.isNotBlank() } ?: videoTypeLabel(v.type),
+                    type = v.type,
+                    official = v.official,
+                )
+            }
+        val trailer = videos.firstOrNull()?.key
 
         return TitleDetails(
             item = item,
@@ -472,8 +489,28 @@ class CatalogRepository @Inject constructor(
             logoUrl = TmdbImages.titleLogo(TmdbMappers.logoPath(dto.images?.logos.orEmpty(), settings.logoLanguage)),
             lastAiredEpisode = dto.lastEpisodeToAir?.let { EpisodeAir(it.seasonNumber, it.episodeNumber, it.name, it.airDate) },
             recommendationsHasMore = (dto.recommendations?.page ?: 1) < minOf(dto.recommendations?.totalPages ?: 1, 20),
+            genreItems = dto.genres.map { Genre(it.id, it.name.replaceFirstChar { c -> c.uppercase() }) },
+            videos = videos,
+            collectionId = dto.belongsToCollection?.id,
+            collectionName = dto.belongsToCollection?.name,
         )
     }
+
+    suspend fun collection(id: Long, settings: CatalogSettings): TitleCollection {
+        val dto = tmdb.get(
+            "collection/$id",
+            mapOf("language" to settings.apiLanguage),
+            TmdbCollectionDetails.serializer(),
+            TmdbClient.LONG_TTL,
+        )
+        val sorted = dto.parts.sortedWith(
+            compareBy<TmdbListItem> { it.releaseDate.isNullOrBlank() }.thenBy { it.releaseDate },
+        )
+        val parts = TmdbMappers.items(sorted, settings.language, TitleKind.MOVIE)
+        return TitleCollection(dto.id, dto.name, parts)
+    }
+
+    suspend fun voyoIds(kind: TitleKind, page: Int = 1): List<Long> = voyo.ids(kind, page)
 
     /** Încarcă pagina următoare de recomandări pentru pagina Detalii (infinite scroll). */
     suspend fun recommendations(kind: TitleKind, id: Long, settings: CatalogSettings, page: Int): CatalogRowPage {
@@ -726,6 +763,7 @@ class CatalogRepository @Inject constructor(
         page: Int,
         knownGenres: Map<TitleKind, List<Genre>> = emptyMap(),
     ): CachedValue<SearchPage>? {
+        if (filters.service.isVoyo()) return null
         val genreIdOverride = if (filters.genreId != null) {
             val movieGenres = knownGenres[TitleKind.MOVIE]?.takeIf { it.isNotEmpty() }
                 ?: cachedGenresFor(TitleKind.MOVIE, settings)
@@ -762,6 +800,9 @@ class CatalogRepository @Inject constructor(
 
     /** Descoperă: /discover pentru un singur tip ([TitleKind.MOVIE] sau [TitleKind.TV]), o pagină. */
     suspend fun discoverKind(kind: TitleKind, filters: DiscoverFilters, settings: CatalogSettings, page: Int): SearchPage {
+        if (filters.service.isVoyo() && filters.service?.market != Market.RO) {
+            return SearchPage(emptyList(), page, 1)
+        }
         val genreIdOverride = if (filters.genreId != null) {
             val genreMap = coroutineScope {
                 suspend fun safeGenres(tk: TitleKind): List<Genre> = try {
@@ -789,6 +830,9 @@ class CatalogRepository @Inject constructor(
         } else {
             null
         }
+        if (filters.service.isVoyo()) {
+            return discoverVoyoKind(kind, filters, genreIdOverride, settings, page)
+        }
         val r = list(
             "discover/${kind.path}",
             DiscoverQuery.params(filters, page, settings.apiLanguage, targetKind = kind, genreIdOverride = genreIdOverride),
@@ -796,6 +840,63 @@ class CatalogRepository @Inject constructor(
         val items = TmdbMappers.items(r.results, settings.language, kind)
         return SearchPage(items.map { SearchResult.Title(it) }, r.page, minOf(r.totalPages, 500))
     }
+
+    private suspend fun discoverVoyoKind(
+        kind: TitleKind,
+        filters: DiscoverFilters,
+        resolvedGenreId: Int?,
+        settings: CatalogSettings,
+        page: Int,
+    ): SearchPage {
+        val ids = voyo.ids(kind, page)
+        if (ids.isEmpty()) return SearchPage(emptyList(), page, page)
+        val gate = Semaphore(6)
+        val firstError = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+        val hydrated = coroutineScope {
+            ids.map { id ->
+                async {
+                    try {
+                        gate.withPermit { basic(kind, id, settings) }
+                    } catch (e: TmdbNotConfiguredException) {
+                        throw e
+                    } catch (e: TmdbUnauthorizedException) {
+                        throw e
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        firstError.compareAndSet(null, e)
+                        null
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+        if (hydrated.isEmpty()) firstError.get()?.let { throw it }
+        val filtered = hydrated.filter { item ->
+            if (resolvedGenreId != null && resolvedGenreId !in item.genreIds) return@filter false
+            val y = item.year
+            if (filters.period.from != null && (y == null || y < filters.period.from.year)) return@filter false
+            if (filters.period.to != null && (y == null || y > filters.period.to.year)) return@filter false
+            if (filters.minRating != null && (item.rating == null || item.rating < filters.minRating)) return@filter false
+            if (filters.minVotes != null && (item.voteCount == null || item.voteCount < filters.minVotes)) return@filter false
+            if (filters.country != null && filters.country !in item.origin.countries) return@filter false
+            if (filters.language != null && !item.origin.language.equals(filters.language, ignoreCase = true)) return@filter false
+            true
+        }
+        val sorted = when (filters.sort) {
+            DiscoverSort.POPULAR -> filtered
+            DiscoverSort.TOP_RATED -> filtered.sortedByDescending { it.rating ?: 0.0 }
+            DiscoverSort.NEWEST -> filtered.sortedByDescending { it.year ?: 0 }
+            DiscoverSort.MOST_VOTED -> filtered.sortedByDescending { it.voteCount ?: 0 }
+        }
+        val totalPages = if (ids.isNotEmpty() && page < MAX_ROW_PAGES) page + 1 else page
+        return SearchPage(sorted.map { SearchResult.Title(it) }, page, totalPages)
+    }
+
+    private fun DiscoverService?.isVoyo(): Boolean =
+        this != null && (
+            serviceId == StreamingService.VOYO.id ||
+                (name.equals("VOYO", ignoreCase = true) && providerIds == StreamingService.VOYO.tmdbProviderIds)
+            )
 
     suspend fun genres(settings: CatalogSettings): List<Genre> = coroutineScope {
         val params = mapOf("language" to settings.apiLanguage)
@@ -1080,6 +1181,25 @@ class CatalogRepository @Inject constructor(
 
     private companion object {
         const val MAX_ROW_PAGES = 50
+        val ALLOWED_VIDEO_TYPES = setOf("Trailer", "Teaser", "Clip", "Featurette", "Behind the Scenes")
+
+        fun videoTypePriority(type: String): Int = when (type) {
+            "Trailer" -> 0
+            "Teaser" -> 1
+            "Clip" -> 2
+            "Featurette" -> 3
+            "Behind the Scenes" -> 4
+            else -> 5
+        }
+
+        fun videoTypeLabel(type: String): String = when (type) {
+            "Trailer" -> "Trailer"
+            "Teaser" -> "Teaser"
+            "Clip" -> "Clip"
+            "Featurette" -> "Featurette"
+            "Behind the Scenes" -> "În culise"
+            else -> type
+        }
     }
 
 }

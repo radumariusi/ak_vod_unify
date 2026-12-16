@@ -1,5 +1,11 @@
 package ro.ak.vodunify.ui.search
 
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -55,7 +61,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -132,31 +142,100 @@ import ro.ak.vodunify.ui.theme.PillShape
 
 private val SEARCH_RATINGS = listOf<Int?>(null, 5, 6, 7, 8)
 
+private val MicIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "Microphone",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(12f, 14f)
+            curveTo(13.66f, 14f, 15f, 12.66f, 15f, 11f)
+            verticalLineTo(5f)
+            curveTo(15f, 3.34f, 13.66f, 2f, 12f, 2f)
+            reflectiveCurveTo(9f, 3.34f, 9f, 5f)
+            verticalLineTo(11f)
+            curveTo(9f, 12.66f, 10.34f, 14f, 12f, 14f)
+            close()
+            moveTo(17.91f, 11f)
+            curveTo(17.42f, 11f, 17.01f, 11.36f, 16.93f, 11.85f)
+            curveTo(16.52f, 14.2f, 14.47f, 16f, 12f, 16f)
+            reflectiveCurveTo(7.48f, 14.2f, 7.07f, 11.85f)
+            curveTo(6.99f, 11.36f, 6.58f, 11f, 6.09f, 11f)
+            curveTo(5.48f, 11f, 5f, 11.54f, 5.09f, 12.14f)
+            curveTo(5.58f, 15.14f, 7.98f, 17.49f, 11f, 17.92f)
+            verticalLineTo(20f)
+            curveTo(11f, 20.55f, 11.45f, 21f, 12f, 21f)
+            reflectiveCurveTo(13f, 20.55f, 13f, 20f)
+            verticalLineTo(17.92f)
+            curveTo(16.02f, 17.49f, 18.42f, 15.14f, 18.91f, 12.14f)
+            curveTo(19f, 11.54f, 18.52f, 11f, 17.91f, 11f)
+            close()
+        }
+    }.build()
+}
+
 @Composable
 fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val history by viewModel.history.collectAsStateWithLifecycle()
     val spec = layoutSpec()
+    val context = LocalContext.current
     val periods = remember { DiscoverPeriod.options() }
     val moviesHandle = rememberFixedFocusRowHandle()
     val showsHandle = rememberFixedFocusRowHandle()
     val peopleHandle = rememberFixedFocusRowHandle()
 
+    val speechAvailable = remember(context) {
+        runCatching {
+            context.packageManager.resolveActivity(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0) != null
+        }.getOrDefault(false)
+    }
+    val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+            if (!spoken.isNullOrBlank()) {
+                viewModel.selectHistoryQuery(spoken)
+            }
+        }
+    }
+    val onVoiceSearch: (() -> Unit)? = if (speechAvailable) {
+        {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ro-RO")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Spune un titlu sau un nume")
+            }
+            runCatching { speechLauncher.launch(intent) }.onFailure {
+                Toast.makeText(context, "Căutarea vocală nu este disponibilă.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    } else {
+        null
+    }
+
     if (spec.isTv) {
         SearchTvScreen(
             state = state,
+            history = history,
             periods = periods,
             moviesHandle = moviesHandle,
             showsHandle = showsHandle,
             peopleHandle = peopleHandle,
+            onVoiceSearch = onVoiceSearch,
             viewModel = viewModel,
         )
     } else {
         SearchTouchScreen(
             state = state,
+            history = history,
             periods = periods,
             moviesHandle = moviesHandle,
             showsHandle = showsHandle,
             peopleHandle = peopleHandle,
+            onVoiceSearch = onVoiceSearch,
             viewModel = viewModel,
         )
     }
@@ -172,10 +251,12 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
 @Composable
 private fun SearchTvScreen(
     state: SearchUiState,
+    history: List<String>,
     periods: List<DiscoverPeriod>,
     moviesHandle: FixedFocusRowHandle,
     showsHandle: FixedFocusRowHandle,
     peopleHandle: FixedFocusRowHandle,
+    onVoiceSearch: (() -> Unit)?,
     viewModel: SearchViewModel,
 ) {
     val spec = layoutSpec()
@@ -277,6 +358,11 @@ private fun SearchTvScreen(
                         .widthIn(min = 180.dp, max = 240.dp)
                         .focusRequester(searchFocus),
                 )
+                if (onVoiceSearch != null) {
+                    IconButton(onClick = onVoiceSearch, compact = true) {
+                        Icon(MicIcon, contentDescription = "Căutare vocală")
+                    }
+                }
                 Dropdown(
                     label = null,
                     value = state.filters.sort,
@@ -413,11 +499,22 @@ private fun SearchTvScreen(
                 }
             }
             state.isIdle -> {
-                Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 16.dp)) {
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Text(
                         "Scrie un titlu sau un nume, ori alege un gen, perioadă sau filtru ca să răsfoiești catalogul.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (history.isNotEmpty()) {
+                        SearchHistorySection(
+                            history = history,
+                            compact = true,
+                            onSelect = viewModel::selectHistoryQuery,
+                            onClear = viewModel::clearHistory,
+                        )
+                    }
                 }
             }
             activeRowKeys.isEmpty() -> {
@@ -541,10 +638,12 @@ private fun SearchTvScreen(
 @Composable
 private fun SearchTouchScreen(
     state: SearchUiState,
+    history: List<String>,
     periods: List<DiscoverPeriod>,
     moviesHandle: FixedFocusRowHandle,
     showsHandle: FixedFocusRowHandle,
     peopleHandle: FixedFocusRowHandle,
+    onVoiceSearch: (() -> Unit)?,
     viewModel: SearchViewModel,
 ) {
     val spec = layoutSpec()
@@ -596,11 +695,15 @@ private fun SearchTouchScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "query", contentType = "query") {
-                Box(Modifier.fillMaxWidth().padding(horizontal = spec.screenPadding)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = spec.screenPadding),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     OutlinedTextField(
                         value = state.query,
                         onValueChange = viewModel::onQueryChange,
-                        modifier = Modifier.fillMaxWidth().widthIn(max = 900.dp),
+                        modifier = Modifier.weight(1f).widthIn(max = 900.dp),
                         singleLine = true,
                         placeholder = { Text("Caută un film, un serial sau o persoană") },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
@@ -618,6 +721,11 @@ private fun SearchTouchScreen(
                             viewModel.submit()
                         }),
                     )
+                    if (onVoiceSearch != null) {
+                        IconButton(onClick = onVoiceSearch) {
+                            Icon(MicIcon, contentDescription = "Căutare vocală")
+                        }
+                    }
                 }
             }
 
@@ -728,6 +836,18 @@ private fun SearchTouchScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = spec.screenPadding, vertical = 8.dp),
                         )
+                    }
+                    if (history.isNotEmpty()) {
+                        item(key = "history", contentType = "history") {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = spec.screenPadding, vertical = 4.dp)) {
+                                SearchHistorySection(
+                                    history = history,
+                                    compact = false,
+                                    onSelect = viewModel::selectHistoryQuery,
+                                    onClear = viewModel::clearHistory,
+                                )
+                            }
+                        }
                     }
                 }
                 movieItems.isEmpty() && showItems.isEmpty() && peopleItems.isEmpty() && !state.loading -> {
@@ -1026,6 +1146,44 @@ private fun SearchBoxPill(
                         }) { Text("Caută") }
                         OutlinedButton(onClick = { onQueryChange("") }) { Text("Șterge") }
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchHistorySection(
+    history: List<String>,
+    compact: Boolean,
+    onSelect: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                "Căutări recente",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            OutlinedButton(onClick = onClear, compact = compact) {
+                Text("Șterge istoricul")
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            history.forEach { entry ->
+                OutlinedButton(
+                    onClick = { onSelect(entry) },
+                    compact = compact,
+                ) {
+                    Text(entry, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

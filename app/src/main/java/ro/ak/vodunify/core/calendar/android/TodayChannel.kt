@@ -20,6 +20,7 @@ import ro.ak.vodunify.core.calendar.format.movieKindLabel
 import ro.ak.vodunify.core.calendar.format.movieWhere
 import ro.ak.vodunify.core.calendar.format.timeLabel
 import ro.ak.vodunify.core.calendar.format.whereToWatch
+import ro.ak.vodunify.core.catalog.TitleKind
 
 /**
  * The "Azi apare" channel on the Android TV home screen: today's episodes and movies,
@@ -146,4 +147,29 @@ object TodayChannel {
     }
 
     const val EXTRA_ITEM = "ro.ak.vodunify.CALENDAR_TODAY_ITEM"
+
+    /** Parsează cheia elementului din canalul TV / Watch Next (`movie-<id>`, `episode-<showId>-<s>-<e>`, `tv-<id>`). */
+    fun parseItemTarget(raw: String?): Pair<TitleKind, Long>? {
+        val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return when {
+            value.startsWith("movie-") -> {
+                val id = value.removePrefix("movie-").toLongOrNull()?.takeIf { it > 0L } ?: return null
+                TitleKind.MOVIE to id
+            }
+            value.startsWith("tv-") -> {
+                val id = value.removePrefix("tv-").toLongOrNull()?.takeIf { it > 0L } ?: return null
+                TitleKind.TV to id
+            }
+            value.startsWith("episode-") -> {
+                val parts = value.removePrefix("episode-").split('-')
+                if (parts.size < 3) return null
+                val showId = parts[0].toLongOrNull()?.takeIf { it > 0L } ?: return null
+                val season = parts[1].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+                val episode = parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+                if (season == 0 && episode == 0) return null
+                TitleKind.TV to showId
+            }
+            else -> null
+        }
+    }
 }

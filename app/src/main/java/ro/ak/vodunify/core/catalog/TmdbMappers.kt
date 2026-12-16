@@ -53,6 +53,7 @@ object TmdbMappers {
             genreIds = dto.genreIds,
             note = dto.character ?: dto.job,
             origin = TitleOrigin(dto.originalLanguage, dto.originCountry, if (isMovie) dto.originalTitle else dto.originalName),
+            voteCount = dto.voteCount,
         )
     }
 

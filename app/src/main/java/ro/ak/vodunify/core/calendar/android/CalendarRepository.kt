@@ -69,7 +69,14 @@ internal val CALENDAR_TO_SERVICE = mapOf(
 )
 
 /** Răspunsul OMDb pentru o notă IMDb: [rating] null = fără notă (dacă [answered]) sau necunoscut. */
-data class OmdbAnswer(val rating: Double?, val answered: Boolean)
+data class OmdbAnswer(
+    val rating: Double?,
+    val answered: Boolean,
+    val rottenTomatoes: Int? = null,
+    val metacritic: Int? = null,
+    val rated: String? = null,
+    val awards: String? = null,
+)
 
 /** Ce ai văzut deja, după trackere: episoade ("showId-sezon-episod") și filme (id TMDb). */
 data class WatchedSet(val episodes: Set<String> = emptySet(), val movies: Set<Int> = emptySet())
@@ -259,8 +266,15 @@ class CalendarRepository @Inject constructor(
     suspend fun imdbRating(imdbId: String): OmdbAnswer {
         val key = omdbKey(prefs.settings.first())
         if (key.isBlank()) return OmdbAnswer(null, answered = false)
-        val r = omdb.rating(imdbId, key)
-        return OmdbAnswer(r?.rating, answered = r != null || omdb.answered(imdbId))
+        val ext = omdb.extras(imdbId, key)
+        return OmdbAnswer(
+            rating = ext?.imdbRating,
+            answered = ext != null || omdb.answered(imdbId),
+            rottenTomatoes = ext?.rottenTomatoes,
+            metacritic = ext?.metacritic,
+            rated = ext?.rated,
+            awards = ext?.awards,
+        )
     }
 
     class MovieReleaseSession internal constructor(

@@ -39,6 +39,7 @@ class CalendarItemActions(
     val list: (CalendarItem) -> Unit,
     val follow: (CalendarItem) -> Unit,
     val hide: (CalendarItem) -> Unit,
+    val play: (CalendarItem) -> Unit = watch,
 )
 
 /** Meniul unui titlu din calendar, ca meniul rapid din Acasă: o listă, nu un șir de butoane. */
@@ -118,10 +119,10 @@ internal fun DayView(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            CalendarPosterRow(items, "calendar-poster", actions, onFocus, onLongClick = { menu = it }, state = rowState)
+            CalendarPosterRow(items, "calendar-poster", actions, onFocus, onLongClick = { menu = it }, onMenu = { menu = it }, state = rowState)
         }
     } else {
-        CalendarPosterRow(items, "calendar-poster", actions, onFocus, onLongClick = { menu = it }, state = rowState)
+        CalendarPosterRow(items, "calendar-poster", actions, onFocus, onLongClick = { menu = it }, onMenu = { menu = it }, state = rowState)
     }
     menu?.let { item -> CalendarItemMenu(item, actions) { menu = null } }
 }
