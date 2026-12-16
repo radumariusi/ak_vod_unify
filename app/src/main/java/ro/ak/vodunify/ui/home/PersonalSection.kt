@@ -24,8 +24,8 @@ import androidx.compose.material3.Text
 import ro.ak.vodunify.ui.components.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,6 +67,7 @@ import ro.ak.vodunify.ui.components.PlaceholderRow
 import ro.ak.vodunify.ui.components.PrefetchLandscapeNeighbors
 import ro.ak.vodunify.ui.components.PrefetchRowImages
 import ro.ak.vodunify.ui.components.SectionTitle
+import ro.ak.vodunify.ui.components.animatedWidth
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
 
@@ -138,23 +139,39 @@ private fun SyncFailedRow(status: SyncStatus.Failed, onSync: () -> Unit) {
     }
 }
 
-internal class HomeRow(val key: String, val focusable: Boolean = true, val content: @Composable () -> Unit)
+@Immutable
+internal class HomeRow(
+    val key: String,
+    val focusable: Boolean = true,
+    val data: Any? = null,
+    val content: @Composable () -> Unit,
+) {
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is HomeRow && key == other.key && focusable == other.focusable && data == other.data)
+
+    override fun hashCode(): Int {
+        var result = key.hashCode()
+        result = 31 * result + focusable.hashCode()
+        result = 31 * result + (data?.hashCode() ?: 0)
+        return result
+    }
+}
 
 internal fun personalHomeRows(rows: PersonalRows, status: SyncStatus, onSync: () -> Unit): List<HomeRow> = buildList {
     if (rows.state != PersonalState.CONNECTED) {
-        add(HomeRow("personal", focusable = rows.state == PersonalState.DISCONNECTED) { PersonalSection(rows, status, onSync) })
+        add(HomeRow("personal", focusable = rows.state == PersonalState.DISCONNECTED, data = rows to status) { PersonalSection(rows, status, onSync) })
         return@buildList
     }
     if (rows.continueEmpty) {
-        add(HomeRow("p_empty", focusable = status is SyncStatus.Failed) { PersonalSection(PersonalRows(PersonalState.CONNECTED), status, onSync) })
+        add(HomeRow("p_empty", focusable = status is SyncStatus.Failed, data = status) { PersonalSection(PersonalRows(PersonalState.CONNECTED), status, onSync) })
     }
-    if (rows.continueMovies.isNotEmpty()) add(HomeRow("p_continue_movies") { WideRow("Continuă vizionarea · Filme", rows.continueMovies) })
-    if (rows.continueShows.isNotEmpty()) add(HomeRow("p_continue_shows") { WideRow("Continuă vizionarea · Seriale", rows.continueShows) })
-    if (rows.newMovies.isNotEmpty()) add(HomeRow("p_new_movies") { PosterRow("Noutăți din Lista mea · Filme", rows.newMovies) })
-    if (rows.newEpisodes.isNotEmpty()) add(HomeRow("p_new_episodes") { PosterRow("Noutăți din Lista mea · Episoade noi", rows.newEpisodes) })
-    if (rows.soonMovies.isNotEmpty()) add(HomeRow("p_soon_movies") { PosterRow("În curând · Filme", rows.soonMovies) })
-    if (rows.soonEpisodes.isNotEmpty()) add(HomeRow("p_soon_episodes") { PosterRow("În curând · Episoade", rows.soonEpisodes) })
-    if (status is SyncStatus.Failed && !rows.continueEmpty) add(HomeRow("p_sync_failed") { SyncFailedRow(status, onSync) })
+    if (rows.continueMovies.isNotEmpty()) add(HomeRow("p_continue_movies", data = rows.continueMovies) { WideRow("Continuă vizionarea · Filme", rows.continueMovies) })
+    if (rows.continueShows.isNotEmpty()) add(HomeRow("p_continue_shows", data = rows.continueShows) { WideRow("Continuă vizionarea · Seriale", rows.continueShows) })
+    if (rows.newMovies.isNotEmpty()) add(HomeRow("p_new_movies", data = rows.newMovies) { PosterRow("Noutăți din Lista mea · Filme", rows.newMovies) })
+    if (rows.newEpisodes.isNotEmpty()) add(HomeRow("p_new_episodes", data = rows.newEpisodes) { PosterRow("Noutăți din Lista mea · Episoade noi", rows.newEpisodes) })
+    if (rows.soonMovies.isNotEmpty()) add(HomeRow("p_soon_movies", data = rows.soonMovies) { PosterRow("În curând · Filme", rows.soonMovies) })
+    if (rows.soonEpisodes.isNotEmpty()) add(HomeRow("p_soon_episodes", data = rows.soonEpisodes) { PosterRow("În curând · Episoade", rows.soonEpisodes) })
+    if (status is SyncStatus.Failed && !rows.continueEmpty) add(HomeRow("p_sync_failed", data = status) { SyncFailedRow(status, onSync) })
 }
 
 @Composable
@@ -219,10 +236,9 @@ private fun WideRow(title: String, items: List<PersonalItem>) {
         PrefetchRowImages(state, items.size, spec.cardWidth, spec.cardHeight) {
             items.getOrNull(it)?.let { item -> item.backdropUrl?.replace("/w1280/", "/w780/") ?: item.posterUrl }
         }
-        var currentFocusedIndex by remember { mutableIntStateOf(0) }
         if (spec.isTv) {
             PrefetchLandscapeNeighbors(
-                focusedIndex = currentFocusedIndex,
+                focusedIndex = { rowHandle.focusedIndex },
                 itemsCount = items.size,
                 cardWidth = spec.cardWidth,
                 cardHeight = spec.cardHeight,
@@ -242,7 +258,6 @@ private fun WideRow(title: String, items: List<PersonalItem>) {
             bottomPadding = 12.dp,
             isReturningTarget = returningIndex != null,
             returningIndex = returningIndex,
-            onFocusedIndexChanged = { currentFocusedIndex = it },
             handle = rowHandle,
         ) { row ->
             itemsIndexed(items, key = { _, it -> it.key }, contentType = { _, _ -> "wide" }) { index, item ->
@@ -355,10 +370,9 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
         PrefetchRowImages(state, items.size, spec.posterWidth, spec.posterHeight) {
             items.getOrNull(it)?.posterUrl
         }
-        var currentFocusedIndex by remember { mutableIntStateOf(0) }
         if (spec.isTv) {
             PrefetchLandscapeNeighbors(
-                focusedIndex = currentFocusedIndex,
+                focusedIndex = { rowHandle.focusedIndex },
                 itemsCount = items.size,
                 cardWidth = spec.cardWidth,
                 cardHeight = spec.cardHeight,
@@ -379,7 +393,6 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
             bottomPadding = 12.dp,
             isReturningTarget = returningIndex != null,
             returningIndex = returningIndex,
-            onFocusedIndexChanged = { currentFocusedIndex = it },
             handle = rowHandle,
         ) { row ->
             itemsIndexed(items, key = { _, it -> it.key }, contentType = { _, _ -> "personal_poster" }) { index, item ->
@@ -389,7 +402,7 @@ private fun PosterRow(title: String, items: List<PersonalItem>) {
                     showFocusBorder = false,
                     focusRequester = row.requester(index),
                     modifier = row.itemModifier(index),
-                    isTargetSlot = row.isSlotActive(index),
+                    isTargetSlot = row.rememberIsSlotActive(index),
                     rowHasFocus = row.rowHasFocus,
                     isEnteringRow = row.isEntering,
                 )
@@ -415,7 +428,7 @@ private fun PersonalPoster(
     var isFocused by remember { mutableStateOf(false) }
     val effectiveRowHasFocus = ((rowHasFocus ?: isFocused) || isEnteringRow)
     val isLandscape = spec.isTv && effectiveRowHasFocus && (isFocused || isTargetSlot)
-    val cardWidth by animateDpAsState(
+    val widthState = animateDpAsState(
         targetValue = if (isLandscape) spec.cardWidth else spec.posterWidth,
         animationSpec = if (isEnteringRow) snap() else tween(150),
         label = "personalPosterWidth",
@@ -432,7 +445,8 @@ private fun PersonalPoster(
     val cardModifier = if (spec.isTv) {
         modifier
             .onFocusChanged { isFocused = it.hasFocus }
-            .size(cardWidth, spec.posterHeight)
+            .height(spec.posterHeight)
+            .animatedWidth(widthState)
     } else {
         modifier.size(spec.posterWidth, spec.posterHeight)
     }

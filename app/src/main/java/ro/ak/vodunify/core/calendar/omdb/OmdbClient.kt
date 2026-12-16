@@ -2,8 +2,12 @@ package ro.ak.vodunify.core.calendar.omdb
 
 import ro.ak.vodunify.core.calendar.model.ImdbRating
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -13,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import ro.ak.vodunify.core.net.readResponse
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Source of IMDb ratings. */
 interface ImdbRatings {
@@ -54,7 +59,14 @@ class OmdbClient(
     private val now: () -> Long = System::currentTimeMillis,
 ) : ImdbRatings {
 
+    private class InFlightEntry<T>(val waiters: AtomicInteger = AtomicInteger(0)) {
+        lateinit var job: Deferred<T>
+    }
+
     private val base: HttpUrl = baseUrl.toHttpUrl()
+    private val inFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightRating = ConcurrentHashMap<String, InFlightEntry<ImdbRating?>>()
+    private val inFlightSeason = ConcurrentHashMap<String, InFlightEntry<Map<Int, Double>>>()
     private val cache = ConcurrentHashMap<String, Pair<Long, ImdbRating?>>()
     /** Cheia oprită (cheie greșită / limita zilnică) și până când; după o oră încercăm din nou. */
     @Volatile private var blockedKey: String? = null
@@ -68,16 +80,61 @@ class OmdbClient(
 
     private fun block(apiKey: String) { blockedKey = apiKey; blockedAt = now() }
 
+    private suspend fun <T> coalesce(
+        map: ConcurrentHashMap<String, InFlightEntry<T>>,
+        key: String,
+        block: suspend () -> T,
+    ): T {
+        val entry = synchronized(map) {
+            val existing = map[key]?.takeIf { !it.job.isCancelled }
+            if (existing != null) {
+                existing.waiters.incrementAndGet()
+                existing
+            } else {
+                val created = InFlightEntry<T>()
+                created.waiters.incrementAndGet()
+                created.job = inFlightScope.async(start = CoroutineStart.LAZY) {
+                    try {
+                        block()
+                    } finally {
+                        synchronized(map) { map.remove(key, created) }
+                    }
+                }
+                map[key] = created
+                created
+            }
+        }
+        entry.job.start()
+        return try {
+            entry.job.await()
+        } catch (e: CancellationException) {
+            throw e
+        } finally {
+            val shouldCancel = synchronized(map) {
+                if (entry.waiters.decrementAndGet() <= 0 && !entry.job.isCompleted) {
+                    map.remove(key, entry)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldCancel) entry.job.cancel()
+        }
+    }
+
     override suspend fun rating(imdbId: String, apiKey: String): ImdbRating? {
         if (apiKey.isBlank() || imdbId.isBlank() || blocked(apiKey)) return null
         cache[imdbId]?.let { (at, value) -> if (now() - at < ttlMillis) return value }
 
-        val url = base.newBuilder()
-            .addQueryParameter("i", imdbId)
-            .addQueryParameter("apikey", apiKey)
-            .build()
-        val response = try {
-            withContext(Dispatchers.IO) {
+        return coalesce(inFlightRating, "$apiKey|$imdbId") {
+            if (blocked(apiKey)) return@coalesce null
+            cache[imdbId]?.let { (at, value) -> if (now() - at < ttlMillis) return@coalesce value }
+
+            val url = base.newBuilder()
+                .addQueryParameter("i", imdbId)
+                .addQueryParameter("apikey", apiKey)
+                .build()
+            val response = try {
                 http.newCall(Request.Builder().url(url).get().build()).readResponse { r ->
                     if (r.code == 401) {
                         block(apiKey)
@@ -86,25 +143,25 @@ class OmdbClient(
                     if (!r.isSuccessful) return@readResponse null
                     json.decodeFromString(OmdbResponse.serializer(), r.body?.string().orEmpty())
                 }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            null
-        } ?: return null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return@coalesce null
 
-        if (response.response != "True") {
-            val error = response.error.orEmpty()
-            if (error.contains("limit", ignoreCase = true) || error.contains("key", ignoreCase = true)) {
-                block(apiKey)
-                return null
+            if (response.response != "True") {
+                val error = response.error.orEmpty()
+                if (error.contains("limit", ignoreCase = true) || error.contains("key", ignoreCase = true)) {
+                    block(apiKey)
+                    return@coalesce null
+                }
+                // Doar „nu există” e un răspuns de păstrat; erorile trecătoare („Error getting data.”) se reîncearcă.
+                if (!error.contains("not found", ignoreCase = true) && !error.contains("incorrect", ignoreCase = true)) return@coalesce null
             }
-            // Doar „nu există” e un răspuns de păstrat; erorile trecătoare („Error getting data.”) se reîncearcă.
-            if (!error.contains("not found", ignoreCase = true) && !error.contains("incorrect", ignoreCase = true)) return null
+            val parsed = parse(response)
+            cache[imdbId] = now() to parsed
+            parsed
         }
-        val parsed = parse(response)
-        cache[imdbId] = now() to parsed
-        return parsed
     }
 
     /** True după un răspuns OMDb pentru [imdbId] (chiar fără notă); false după o eroare de rețea sau cheie. */
@@ -120,13 +177,15 @@ class OmdbClient(
         if (apiKey.isBlank() || seriesImdbId.isBlank() || blocked(apiKey)) return emptyMap()
         val key = "$seriesImdbId:$season"
         seasonCache[key]?.let { (at, value) -> if (now() - at < ttlMillis) return value }
-        val url = base.newBuilder()
-            .addQueryParameter("i", seriesImdbId)
-            .addQueryParameter("Season", season.toString())
-            .addQueryParameter("apikey", apiKey)
-            .build()
-        val response = try {
-            withContext(Dispatchers.IO) {
+        return coalesce(inFlightSeason, "$apiKey|$key") {
+            if (blocked(apiKey)) return@coalesce emptyMap()
+            seasonCache[key]?.let { (at, value) -> if (now() - at < ttlMillis) return@coalesce value }
+            val url = base.newBuilder()
+                .addQueryParameter("i", seriesImdbId)
+                .addQueryParameter("Season", season.toString())
+                .addQueryParameter("apikey", apiKey)
+                .build()
+            val response = try {
                 http.newCall(Request.Builder().url(url).get().build()).readResponse { r ->
                     if (r.code == 401) {
                         block(apiKey)
@@ -135,20 +194,20 @@ class OmdbClient(
                     if (!r.isSuccessful) return@readResponse null
                     json.decodeFromString(OmdbSeasonResponse.serializer(), r.body?.string().orEmpty())
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return@coalesce emptyMap()
+            if (response.response != "True") {
+                val error = response.error.orEmpty()
+                if (error.contains("limit", ignoreCase = true) || error.contains("key", ignoreCase = true)) block(apiKey)
+                return@coalesce emptyMap()
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            null
-        } ?: return emptyMap()
-        if (response.response != "True") {
-            val error = response.error.orEmpty()
-            if (error.contains("limit", ignoreCase = true) || error.contains("key", ignoreCase = true)) block(apiKey)
-            return emptyMap()
+            val parsed = parseSeason(response)
+            seasonCache[key] = now() to parsed
+            parsed
         }
-        val parsed = parseSeason(response)
-        seasonCache[key] = now() to parsed
-        return parsed
     }
 
     companion object {

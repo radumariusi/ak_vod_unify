@@ -1,6 +1,8 @@
 package ro.ak.vodunify.ui.home
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -135,8 +138,8 @@ fun HomeScreen(
             ?: catalog.rows.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()?.let { FocusedTitle.of(it) }
     }
     val statusRow = when (val current = state) {
-        LoadState.Loading -> HomeRow("home-loading", false) { LoadingPanel() }
-        is LoadState.Failed -> HomeRow("home-error", true) { ErrorPanel(current.error, onRetry = viewModel::retry) }
+        LoadState.Loading -> HomeRow("home-loading", false, data = current) { LoadingPanel() }
+        is LoadState.Failed -> HomeRow("home-error", true, data = current) { ErrorPanel(current.error, onRetry = viewModel::retry) }
         is LoadState.Data -> null
     }
     HomeContent(catalog, personal, personalRows, statusRow, paging, viewModel, personalReady = personal.state != PersonalState.LOADING, splashVisible = splashVisible, firstHeroTarget = firstHeroTarget)
@@ -157,6 +160,7 @@ private fun homeRowPreviewMedia(rowKey: String, personal: PersonalRows, catalog:
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeContent(
     catalog: HomeCatalog,
@@ -172,7 +176,12 @@ private fun HomeContent(
     val spec = layoutSpec()
     val listFocus = remember { FocusRequester() }
     val returning = returningFocus()
-    val listState = rememberLazyListState()
+    val listState = if (spec.isTv) {
+        val prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) }
+        rememberLazyListState(prefetchStrategy = prefetchStrategy)
+    } else {
+        rememberLazyListState()
+    }
     val scope = rememberCoroutineScope()
     val backdrop = LocalBackdrop.current
     val context = LocalContext.current
@@ -184,7 +193,7 @@ private fun HomeContent(
     val pagingState = rememberUpdatedState(paging)
     val allRows = remember(personalRows, catalog.rows, statusRow, viewModel) {
         personalRows + catalog.rows.map { row ->
-            HomeRow(row.id, row.items.isNotEmpty() || row.serviceFallback != null) {
+            HomeRow(row.id, row.items.isNotEmpty() || row.serviceFallback != null, data = row) {
                 CatalogHomeRow(row, pagingState.value[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
             }
         } + listOfNotNull(statusRow)
@@ -267,8 +276,10 @@ private fun HomeContent(
             runCatching { listFocus.requestFocus() }
         }
     } else {
-        LaunchedEffect(listState.isScrollInProgress) {
-            if (listState.isScrollInProgress && listState.firstVisibleItemIndex > 0) userMoved = true
+        LaunchedEffect(listState) {
+            snapshotFlow { listState.isScrollInProgress && listState.firstVisibleItemIndex > 0 }
+                .distinctUntilChanged()
+                .collect { if (it) userMoved = true }
         }
         LaunchedEffect(personalRows.firstOrNull()?.key, userMoved) {
             if (!userMoved && (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)) {
@@ -278,22 +289,34 @@ private fun HomeContent(
     }
     // Lanț Back în 3 pași: element din rând -> începutul rândului -> începutul primului rând -> dialog ieșire.
     val rowHandles = remember { mutableStateMapOf<String, FixedFocusRowHandle>() }
-    val activeEntry = rowHandles.entries.firstOrNull { it.value.hasFocus }
-    val activeRow = activeEntry?.value
-    val activeRowIndex = activeEntry?.key?.let { keys.indexOf(it) } ?: -1
-    val scrolledRow = rowHandles.values.firstOrNull { it.isHorizontallyScrolled }
-    val step1 = if (spec.isTv) activeRow != null && !activeRow.isAtStart else scrolledRow != null
-    val step2 = if (spec.isTv) {
-        listState.firstVisibleItemIndex > 0 ||
-            listState.firstVisibleItemScrollOffset > 0 ||
-            (activeRowIndex >= 0 && firstFocusableIndex != null && activeRowIndex > firstFocusableIndex)
-    } else {
-        listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
-    }
+    val currentKeys by rememberUpdatedState(keys)
+    val currentFirstFocusableIndex by rememberUpdatedState(firstFocusableIndex)
+    val currentFirstFocusableKey by rememberUpdatedState(firstFocusableKey)
     MainTabBackHandler(
-        step1CanMoveToRowStart = step1,
-        onStep1RowStart = { (activeRow ?: scrolledRow)?.scrollToStartAndFocus() },
-        step2CanMoveToTop = step2,
+        step1CanMoveToRowStart = {
+            if (spec.isTv) {
+                rowHandles.values.firstOrNull { it.hasFocus }?.let { !it.isAtStart } == true
+            } else {
+                rowHandles.values.any { it.isHorizontallyScrolled }
+            }
+        },
+        onStep1RowStart = {
+            val target = rowHandles.values.firstOrNull { it.hasFocus }
+                ?: rowHandles.values.firstOrNull { it.isHorizontallyScrolled }
+            target?.scrollToStartAndFocus()
+        },
+        step2CanMoveToTop = {
+            if (spec.isTv) {
+                val activeEntry = rowHandles.entries.firstOrNull { it.value.hasFocus }
+                val activeRowIndex = activeEntry?.key?.let { currentKeys.indexOf(it) } ?: -1
+                val firstIdx = currentFirstFocusableIndex
+                listState.firstVisibleItemIndex > 0 ||
+                    listState.firstVisibleItemScrollOffset > 0 ||
+                    (activeRowIndex >= 0 && firstIdx != null && activeRowIndex > firstIdx)
+            } else {
+                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+            }
+        },
         onStep2Top = {
             userMoved = false
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
@@ -301,17 +324,18 @@ private fun HomeContent(
                 if (spec.isTv) withFrameNanos { }
             }
             if (spec.isTv) {
-                var firstHandle = firstFocusableKey?.let { rowHandles[it] }
-                if (firstHandle == null && firstFocusableKey != null &&
-                    firstFocusableKey != "personal" &&
-                    !firstFocusableKey.startsWith("home-") &&
-                    firstFocusableKey != "p_empty" &&
-                    firstFocusableKey != "p_sync_failed"
+                val firstKey = currentFirstFocusableKey
+                var firstHandle = firstKey?.let { rowHandles[it] }
+                if (firstHandle == null && firstKey != null &&
+                    firstKey != "personal" &&
+                    !firstKey.startsWith("home-") &&
+                    firstKey != "p_empty" &&
+                    firstKey != "p_sync_failed"
                 ) {
                     repeat(3) {
                         if (firstHandle == null) {
                             withFrameNanos { }
-                            firstHandle = rowHandles[firstFocusableKey]
+                            firstHandle = rowHandles[firstKey]
                         }
                     }
                 }
@@ -340,7 +364,6 @@ private fun HomeContent(
             val canScrollOnEnter by rememberUpdatedState { index: Int ->
                 started && (userMoved || firstFocusableIndex == null || index != firstFocusableIndex || listState.firstVisibleItemIndex != 0)
             }
-            val currentKeys by rememberUpdatedState(keys)
             val nonStandardHeight = 168.dp
             val rows = remember(slot, listState, scope) {
                 HomeRows(

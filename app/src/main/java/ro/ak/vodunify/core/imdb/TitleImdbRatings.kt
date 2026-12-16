@@ -1,7 +1,9 @@
 package ro.ak.vodunify.core.imdb
 
 import android.content.Context
+import android.content.SharedPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -14,7 +16,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import ro.ak.vodunify.core.calendar.android.CalendarRepository
+import ro.ak.vodunify.core.calendar.android.OmdbAnswer
 import ro.ak.vodunify.core.catalog.TitleKind
+import ro.ak.vodunify.core.catalog.mediaKey
+import ro.ak.vodunify.core.db.MediaDao
 import ro.ak.vodunify.core.tmdb.TmdbClient
 import ro.ak.vodunify.core.tmdb.TmdbExternalIds
 import java.io.File
@@ -30,14 +35,29 @@ import javax.inject.Singleton
  * limita zilnică OMDb (1.000 de cereri pe zi la cheia gratuită) la fiecare pornire a aplicației.
  */
 @Singleton
-class TitleImdbRatings @Inject constructor(
-    @ApplicationContext context: Context,
+class TitleImdbRatings internal constructor(
+    private val filesDir: File,
+    private val legacyPrefsProvider: () -> SharedPreferences?,
     private val tmdb: TmdbClient,
-    private val calendar: CalendarRepository,
+    private val fetchImdbRating: suspend (String) -> OmdbAnswer,
+    private val mediaDao: MediaDao,
 ) {
-    private val appContext = context.applicationContext
-    private val diskFile = File(appContext.filesDir, "omdb_ratings.tsv")
-    private val diskTmp = File(appContext.filesDir, "omdb_ratings.tsv.tmp")
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        tmdb: TmdbClient,
+        calendar: CalendarRepository,
+        mediaDao: MediaDao,
+    ) : this(
+        filesDir = context.applicationContext.filesDir,
+        legacyPrefsProvider = { context.applicationContext.getSharedPreferences("omdb_ratings", Context.MODE_PRIVATE) },
+        tmdb = tmdb,
+        fetchImdbRating = { imdb -> calendar.imdbRating(imdb) },
+        mediaDao = mediaDao,
+    )
+
+    private val diskFile = File(filesDir, "omdb_ratings.tsv")
+    private val diskTmp = File(filesDir, "omdb_ratings.tsv.tmp")
     private val storeLock = Any()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -96,18 +116,37 @@ class TitleImdbRatings @Inject constructor(
     /** Nota (0 = OMDb nu are notă) sau null = nu se știe încă (fără cheie, fără rețea). */
     private suspend fun lookup(kind: TitleKind, id: Long, key: String): Double? {
         if (!tmdb.isConfigured) return null
-        val cachedId = ids[key]
-        val imdb = cachedId ?: gate.withPermit {
-            runCatching {
-                tmdb.get("${kind.path}/$id/external_ids", emptyMap(), TmdbExternalIds.serializer(), TmdbClient.LONG_TTL).imdbId
-            }.getOrNull()
-        }?.takeIf { it.isNotBlank() }?.also { ids[key] = it } ?: return null
+        val imdb = resolveImdbId(kind, id, key) ?: return null
         cached(imdb, tmdbKey = key)?.let { return it }
-        val answer = gate.withPermit { runCatching { calendar.imdbRating(imdb) }.getOrNull() } ?: return null
+        val answer = gate.withPermit { runCatching { fetchImdbRating(imdb) }.getOrNull() } ?: return null
         if (!answer.answered) return null
         val rating = answer.rating ?: 0.0
         putCached(imdb, rating, System.currentTimeMillis(), tmdbKey = key)
         return rating
+    }
+
+    private suspend fun resolveImdbId(kind: TitleKind, id: Long, key: String): String? {
+        ids[key]?.let { return it }
+        val fromDb = try {
+            mediaDao.imdbId(mediaKey(kind, id))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }?.takeIf { it.isNotBlank() }
+        if (fromDb != null) {
+            ids[key] = fromDb
+            return fromDb
+        }
+        val fromTmdb = gate.withPermit {
+            runCatching {
+                tmdb.get("${kind.path}/$id/external_ids", emptyMap(), TmdbExternalIds.serializer(), TmdbClient.LONG_TTL).imdbId
+            }.getOrNull()
+        }?.takeIf { it.isNotBlank() }
+        if (fromTmdb != null) {
+            ids[key] = fromTmdb
+        }
+        return fromTmdb
     }
 
     /** Nota păstrată (0 = OMDb a spus că nu are notă), dacă nu e prea veche. */
@@ -150,7 +189,7 @@ class TitleImdbRatings @Inject constructor(
         synchronized(storeLock) {
             if (loaded) return
             // Setul IMDb descărcat de versiunea anterioară nu mai e folosit.
-            runCatching { File(appContext.filesDir, "imdb_ratings.bin").delete() }
+            runCatching { File(filesDir, "imdb_ratings.bin").delete() }
             val now = System.currentTimeMillis()
             if (diskFile.exists()) {
                 runCatching {
@@ -166,9 +205,9 @@ class TitleImdbRatings @Inject constructor(
                 }
             } else {
                 // Migrare o singură dată din SharedPreferences-ul vechi (omdb_ratings.xml).
-                val prefs = appContext.getSharedPreferences("omdb_ratings", Context.MODE_PRIVATE)
-                val all = prefs.all
-                if (all.isNotEmpty()) {
+                val prefs = legacyPrefsProvider()
+                val all = prefs?.all.orEmpty()
+                if (prefs != null && all.isNotEmpty()) {
                     all.forEach { (imdb, raw) ->
                         val text = raw as? String ?: return@forEach
                         val r = text.substringBefore('|').toDoubleOrNull() ?: return@forEach

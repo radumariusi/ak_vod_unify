@@ -1,4 +1,4 @@
-# Pornire și trasee fierbinți (Compose UI, navigare, catalog, Room, playback, sync).
+# Pornire și trasee fierbinți (startup, navigare, Acasă/Catalog, Room, playback, TMDB/IMDb).
 Lro/ak/vodunify/VodUnifyApp;
 HSPLro/ak/vodunify/VodUnifyApp;->*(**)**
 Lro/ak/vodunify/VodUnifyApp$*;
@@ -13,24 +13,12 @@ HSPLro/ak/vodunify/ui/components/**;->*(**)**
 Lro/ak/vodunify/ui/components/**;
 HSPLro/ak/vodunify/ui/discover/**;->*(**)**
 Lro/ak/vodunify/ui/discover/**;
-HSPLro/ak/vodunify/ui/details/**;->*(**)**
-Lro/ak/vodunify/ui/details/**;
-HSPLro/ak/vodunify/ui/calendar/**;->*(**)**
-Lro/ak/vodunify/ui/calendar/**;
-HSPLro/ak/vodunify/ui/library/**;->*(**)**
-Lro/ak/vodunify/ui/library/**;
-HSPLro/ak/vodunify/ui/person/**;->*(**)**
-Lro/ak/vodunify/ui/person/**;
 HSPLro/ak/vodunify/ui/search/**;->*(**)**
 Lro/ak/vodunify/ui/search/**;
-HSPLro/ak/vodunify/ui/settings/**;->*(**)**
-Lro/ak/vodunify/ui/settings/**;
-HSPLro/ak/vodunify/ui/studio/**;->*(**)**
-Lro/ak/vodunify/ui/studio/**;
-HSPLro/ak/vodunify/ui/watch/**;->*(**)**
-Lro/ak/vodunify/ui/watch/**;
-HSPLro/ak/vodunify/ui/theme/**;->*(**)**
-Lro/ak/vodunify/ui/theme/**;
+HSPLro/ak/vodunify/ui/library/**;->*(**)**
+Lro/ak/vodunify/ui/library/**;
+HSPLro/ak/vodunify/ui/calendar/**;->*(**)**
+Lro/ak/vodunify/ui/calendar/**;
 HSPLro/ak/vodunify/core/catalog/**;->*(**)**
 Lro/ak/vodunify/core/catalog/**;
 HSPLro/ak/vodunify/core/playback/**;->*(**)**
@@ -41,7 +29,3 @@ HSPLro/ak/vodunify/core/tmdb/**;->*(**)**
 Lro/ak/vodunify/core/tmdb/**;
 HSPLro/ak/vodunify/core/imdb/**;->*(**)**
 Lro/ak/vodunify/core/imdb/**;
-HSPLro/ak/vodunify/core/scrobble/**;->*(**)**
-Lro/ak/vodunify/core/scrobble/**;
-HSPLro/ak/vodunify/core/sync/**;->*(**)**
-Lro/ak/vodunify/core/sync/**;

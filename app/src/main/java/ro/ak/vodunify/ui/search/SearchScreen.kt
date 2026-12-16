@@ -1,5 +1,6 @@
 package ro.ak.vodunify.ui.search
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -166,6 +168,7 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
  * Dedesubt sunt rânduri orizontale independente (Filme, Seriale, Persoane) cu derulare infinită.
  * Rândurile cu 0 rezultate sunt ascunse complet pentru a preveni blocarea navigării verticale D-pad.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SearchTvScreen(
     state: SearchUiState,
@@ -177,7 +180,8 @@ private fun SearchTvScreen(
 ) {
     val spec = layoutSpec()
     val searchFocus = remember { FocusRequester() }
-    val listState = rememberLazyListState()
+    val prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) }
+    val listState = rememberLazyListState(prefetchStrategy = prefetchStrategy)
     val returning = returningFocus()
     val genreOptions = remember(state.genres) { listOf<Genre?>(null) + state.genres }
     val serviceOptions = remember(state.services) { listOf<DiscoverService?>(null) + state.services }
@@ -213,22 +217,39 @@ private fun SearchTvScreen(
         }
     }
 
-    val activeRowHandle = when {
-        moviesHandle.hasFocus -> moviesHandle
-        showsHandle.hasFocus -> showsHandle
-        peopleHandle.hasFocus -> peopleHandle
-        else -> null
-    }
-    val step1 = activeRowHandle != null && !activeRowHandle.isAtStart
-    val step2 = !step1 && (
-        activeRowHandle != null ||
-            listState.firstVisibleItemIndex > 0 ||
-            listState.firstVisibleItemScrollOffset > 0
-    )
     MainTabBackHandler(
-        step1CanMoveToRowStart = step1,
-        onStep1RowStart = { activeRowHandle?.scrollToStartAndFocus() },
-        step2CanMoveToTop = step2,
+        step1CanMoveToRowStart = {
+            val activeRowHandle = when {
+                moviesHandle.hasFocus -> moviesHandle
+                showsHandle.hasFocus -> showsHandle
+                peopleHandle.hasFocus -> peopleHandle
+                else -> null
+            }
+            activeRowHandle != null && !activeRowHandle.isAtStart
+        },
+        onStep1RowStart = {
+            val activeRowHandle = when {
+                moviesHandle.hasFocus -> moviesHandle
+                showsHandle.hasFocus -> showsHandle
+                peopleHandle.hasFocus -> peopleHandle
+                else -> null
+            }
+            activeRowHandle?.scrollToStartAndFocus()
+        },
+        step2CanMoveToTop = {
+            val activeRowHandle = when {
+                moviesHandle.hasFocus -> moviesHandle
+                showsHandle.hasFocus -> showsHandle
+                peopleHandle.hasFocus -> peopleHandle
+                else -> null
+            }
+            val step1 = activeRowHandle != null && !activeRowHandle.isAtStart
+            !step1 && (
+                activeRowHandle != null ||
+                    listState.firstVisibleItemIndex > 0 ||
+                    listState.firstVisibleItemScrollOffset > 0
+                )
+        },
         onStep2Top = {
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
                 listState.scrollToItem(0)
@@ -543,13 +564,27 @@ private fun SearchTouchScreen(
         state.people.items.filterIsInstance<SearchResult.Person>()
     }
 
-    val scrolledHandle = listOf(moviesHandle, showsHandle, peopleHandle).firstOrNull { it.isHorizontallyScrolled }
-    val step1 = scrolledHandle != null
-    val step2 = !step1 && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
     MainTabBackHandler(
-        step1CanMoveToRowStart = step1,
-        onStep1RowStart = { scrolledHandle?.scrollToStartAndFocus() },
-        step2CanMoveToTop = step2,
+        step1CanMoveToRowStart = {
+            moviesHandle.isHorizontallyScrolled ||
+                showsHandle.isHorizontallyScrolled ||
+                peopleHandle.isHorizontallyScrolled
+        },
+        onStep1RowStart = {
+            val scrolledHandle = when {
+                moviesHandle.isHorizontallyScrolled -> moviesHandle
+                showsHandle.isHorizontallyScrolled -> showsHandle
+                peopleHandle.isHorizontallyScrolled -> peopleHandle
+                else -> null
+            }
+            scrolledHandle?.scrollToStartAndFocus()
+        },
+        step2CanMoveToTop = {
+            !moviesHandle.isHorizontallyScrolled &&
+                !showsHandle.isHorizontallyScrolled &&
+                !peopleHandle.isHorizontallyScrolled &&
+                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+        },
         onStep2Top = { listState.scrollToItem(0) },
     )
 
@@ -806,6 +841,13 @@ private fun SearchPersonRow(
 }
 
 private val PersonCardCornerShape = RoundedCornerShape(10.dp)
+private val PersonCardScrim = Brush.verticalGradient(
+    0.0f to Color.Transparent,
+    0.45f to Color(0x66000000),
+    1.0f to Color(0xEE000000),
+)
+private val PersonNameStyle = LogoText.copy(fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold)
+private val PersonSubStyle = LogoText.copy(fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Normal)
 
 private fun personInitials(name: String) =
     name.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }
@@ -856,13 +898,7 @@ private fun SearchPersonCard(
                 Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.45f to Color(0x66000000),
-                            1.0f to Color(0xEE000000),
-                        ),
-                    )
+                    .background(PersonCardScrim)
                     .padding(horizontal = 6.dp, vertical = 6.dp),
             ) {
                 Column(
@@ -872,7 +908,7 @@ private fun SearchPersonCard(
                     Text(
                         text = person.name,
                         color = Color.White,
-                        style = LogoText.copy(fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold),
+                        style = PersonNameStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
@@ -882,7 +918,7 @@ private fun SearchPersonCard(
                         Text(
                             text = sub,
                             color = Color(0xFFCCCCCC),
-                            style = LogoText.copy(fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Normal),
+                            style = PersonSubStyle,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,

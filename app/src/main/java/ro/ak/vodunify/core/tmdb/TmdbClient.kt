@@ -212,7 +212,7 @@ class TmdbClient @Inject constructor(
         const val BASE_URL = "https://api.themoviedb.org/3/"
         val DEFAULT_TTL: Long = TimeUnit.HOURS.toMillis(6)
         val LONG_TTL: Long = TimeUnit.DAYS.toMillis(7)
-        private const val MEM_CACHE_LIMIT = 128
+        private const val MEM_CACHE_LIMIT = 640
         private const val MAX_ATTEMPTS = 3
         private const val MIN_RETRY_MS = 250L
         private const val MAX_RETRY_MS = 5_000L

@@ -10,12 +10,14 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.serialization.json.Json
+import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import ro.ak.vodunify.core.db.DiskTmdbCacheDao
 import ro.ak.vodunify.core.db.TmdbCacheDao
 import ro.ak.vodunify.core.db.VodDatabase
+import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
@@ -25,7 +27,8 @@ object AppModule {
 
     @Provides
     @Singleton
-    fun okHttp(): OkHttpClient = OkHttpClient.Builder()
+    fun okHttp(@ApplicationContext context: Context): OkHttpClient = OkHttpClient.Builder()
+        .cache(Cache(File(context.cacheDir, "http_cache"), 12L * 1024L * 1024L))
         .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
         .dispatcher(Dispatcher().apply {
             maxRequests = 64
@@ -48,7 +51,7 @@ object AppModule {
             .addCallback(object : RoomDatabase.Callback() {
                 override fun onOpen(db: SupportSQLiteDatabase) {
                     super.onOpen(db)
-                    runCatching { db.query("PRAGMA cache_size = -512").use { it.moveToFirst() } }
+                    runCatching { db.query("PRAGMA cache_size = -1024").use { it.moveToFirst() } }
                     runCatching { db.query("PRAGMA wal_autocheckpoint = 200").use { it.moveToFirst() } }
                 }
             })

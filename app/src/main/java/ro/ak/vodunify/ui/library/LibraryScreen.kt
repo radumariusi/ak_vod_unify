@@ -1,5 +1,6 @@
 package ro.ak.vodunify.ui.library
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,6 +73,7 @@ import ro.ak.vodunify.ui.components.PosterRatings
 import ro.ak.vodunify.ui.components.PosterViewingStatus
 import ro.ak.vodunify.ui.components.SectionTitle
 import ro.ak.vodunify.ui.components.TitleLogo
+import ro.ak.vodunify.ui.components.animatedWidth
 import ro.ak.vodunify.ui.components.layoutSpec
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.components.returningFocus
@@ -183,6 +186,7 @@ private fun LibraryTvHeader(
 }
 
 /** Lista mea pe rânduri orizontale, câte unul pe categorie și tip (ca în Acasă). */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LibraryRows(
     state: LibraryUiState,
@@ -193,7 +197,12 @@ private fun LibraryRows(
 ) {
     val spec = layoutSpec()
     val actions = LocalCatalogActions.current
-    val list = rememberLazyListState()
+    val list = if (spec.isTv) {
+        val prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) }
+        rememberLazyListState(prefetchStrategy = prefetchStrategy)
+    } else {
+        rememberLazyListState()
+    }
     val headerFocus = remember { FocusRequester() }
     val rowHandles = remember { mutableStateMapOf<String, FixedFocusRowHandle>() }
     val scope = rememberCoroutineScope()
@@ -207,20 +216,29 @@ private fun LibraryRows(
         }
     }
 
-    val activeRow = rowHandles.values.firstOrNull { it.hasFocus }
-    val scrolledRow = rowHandles.values.firstOrNull { it.isHorizontallyScrolled }
-    val step1 = if (spec.isTv) activeRow != null && !activeRow.isAtStart else scrolledRow != null
-    val step2 = if (spec.isTv) {
-        (activeRow != null && activeRow.isAtStart) ||
-            list.firstVisibleItemIndex > 0 ||
-            list.firstVisibleItemScrollOffset > 0
-    } else {
-        list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0
-    }
     MainTabBackHandler(
-        step1CanMoveToRowStart = step1,
-        onStep1RowStart = { (activeRow ?: scrolledRow)?.scrollToStartAndFocus() },
-        step2CanMoveToTop = step2,
+        step1CanMoveToRowStart = {
+            if (spec.isTv) {
+                rowHandles.values.firstOrNull { it.hasFocus }?.let { !it.isAtStart } == true
+            } else {
+                rowHandles.values.any { it.isHorizontallyScrolled }
+            }
+        },
+        onStep1RowStart = {
+            val target = rowHandles.values.firstOrNull { it.hasFocus }
+                ?: rowHandles.values.firstOrNull { it.isHorizontallyScrolled }
+            target?.scrollToStartAndFocus()
+        },
+        step2CanMoveToTop = {
+            if (spec.isTv) {
+                val activeRow = rowHandles.values.firstOrNull { it.hasFocus }
+                (activeRow != null && activeRow.isAtStart) ||
+                    list.firstVisibleItemIndex > 0 ||
+                    list.firstVisibleItemScrollOffset > 0
+            } else {
+                list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0
+            }
+        },
         onStep2Top = {
             if (list.firstVisibleItemIndex != 0 || list.firstVisibleItemScrollOffset != 0) {
                 list.scrollToItem(0)
@@ -356,7 +374,7 @@ private fun LibraryRows(
                                                     showFocusBorder = false,
                                                     focusRequester = focusRow.requester(idx),
                                                     modifier = focusRow.itemModifier(idx),
-                                                    isTargetSlot = focusRow.isSlotActive(idx),
+                                                    isTargetSlot = focusRow.rememberIsSlotActive(idx),
                                                     rowHasFocus = focusRow.rowHasFocus,
                                                     isEnteringRow = focusRow.isEntering,
                                                 )
@@ -398,7 +416,7 @@ private fun LibraryCard(
     var isFocused by remember { mutableStateOf(false) }
     val effectiveRowHasFocus = (rowHasFocus ?: isFocused) || isEnteringRow
     val expanded = canExpand && effectiveRowHasFocus && (isFocused || isTargetSlot)
-    val cardWidth by androidx.compose.animation.core.animateDpAsState(
+    val widthState = androidx.compose.animation.core.animateDpAsState(
         targetValue = if (expanded) spec.cardWidth else spec.posterWidth,
         animationSpec = if (isEnteringRow) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(150),
         label = "libraryCardWidth",
@@ -415,7 +433,8 @@ private fun LibraryCard(
     val cardModifier = if (spec.isTv) {
         modifier
             .onFocusChanged { isFocused = it.hasFocus }
-            .size(cardWidth, spec.posterHeight)
+            .height(spec.posterHeight)
+            .animatedWidth(widthState)
     } else {
         modifier.size(spec.posterWidth, spec.posterHeight)
     }

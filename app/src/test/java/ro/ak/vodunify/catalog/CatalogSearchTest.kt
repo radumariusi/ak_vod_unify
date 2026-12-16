@@ -48,12 +48,14 @@ class CatalogSearchTest {
     private val mediaDao = object : MediaDao {
         override suspend fun upsert(items: List<MediaEntity>) = Unit
         override suspend fun get(key: String): MediaEntity? = null
+        override suspend fun imdbId(key: String): String? = null
         override fun count(): Flow<Int> = flowOf(0)
     }
 
     private val availabilityDao = object : AvailabilityDao {
         override suspend fun upsert(items: List<AvailabilityEntity>) = Unit
         override suspend fun forMedia(mediaKey: String): List<AvailabilityEntity> = emptyList()
+        override suspend fun recent(limit: Int): List<AvailabilityEntity> = emptyList()
     }
 
     private fun newRepo(): CatalogRepository {

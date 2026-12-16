@@ -97,6 +97,7 @@ import coil.compose.AsyncImage
 import ro.ak.vodunify.core.calendar.format.dayLabel
 import ro.ak.vodunify.core.calendar.time.RomaniaTime
 import ro.ak.vodunify.ui.components.layoutSpec
+import ro.ak.vodunify.ui.components.animatedWidth
 import ro.ak.vodunify.ui.components.DefaultScroll
 import ro.ak.vodunify.ui.components.FixedRowsScroll
 import ro.ak.vodunify.ui.components.HomeRowFocus
@@ -353,11 +354,27 @@ internal fun CalendarPosterCard(
     var isFocused by remember { mutableStateOf(false) }
     val effectiveRowHasFocus = (rowHasFocus ?: isFocused) || isEnteringRow
     val expanded = canExpand && effectiveRowHasFocus && (isFocused || isTargetSlot)
-    val cardWidth by animateDpAsState(
+    val widthState = animateDpAsState(
         targetValue = if (expanded) spec.cardWidth else spec.posterWidth,
         animationSpec = if (isEnteringRow) snap() else tween(150),
         label = "calendarPosterWidth",
     )
+    val cardModifier = if (spec.isTv) {
+        modifier
+            .height(spec.posterHeight)
+            .animatedWidth(widthState)
+            .onFocusChanged {
+                isFocused = it.hasFocus
+                if (it.isFocused) onFocus(item)
+            }
+    } else {
+        modifier
+            .size(spec.posterWidth, spec.posterHeight)
+            .onFocusChanged {
+                isFocused = it.hasFocus
+                if (it.isFocused) onFocus(item)
+            }
+    }
     PressableCard(
         onClick = {
             onFocus(item)
@@ -371,12 +388,7 @@ internal fun CalendarPosterCard(
         restoreKey = restoreKey,
         showFocusBorder = showFocusBorder,
         focusRequester = focusRequester,
-        modifier = modifier
-            .size(if (spec.isTv) cardWidth else spec.posterWidth, spec.posterHeight)
-            .onFocusChanged {
-                isFocused = it.hasFocus
-                if (it.isFocused) onFocus(item)
-            },
+        modifier = cardModifier,
     ) {
         Poster(
             item,
@@ -441,7 +453,7 @@ internal fun CalendarPosterRow(
                 showFocusBorder = false,
                 focusRequester = row.requester(index),
                 modifier = row.itemModifier(index),
-                isTargetSlot = row.isSlotActive(index),
+                isTargetSlot = row.rememberIsSlotActive(index),
                 rowHasFocus = row.rowHasFocus,
                 isEnteringRow = row.isEntering,
             )

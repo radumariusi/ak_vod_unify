@@ -36,7 +36,7 @@ class DiskTmdbCacheDao(
         }
         runCatching { db.execPragma("PRAGMA auto_vacuum = INCREMENTAL") }
         runCatching { db.enableWriteAheadLogging() }
-        runCatching { db.execPragma("PRAGMA cache_size = -256") }
+        runCatching { db.execPragma("PRAGMA cache_size = -2048") }
         runCatching { db.execPragma("PRAGMA wal_autocheckpoint = 200") }
         runCatching { db.execPragma("PRAGMA journal_size_limit = 2097152") }
     }

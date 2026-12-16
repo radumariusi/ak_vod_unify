@@ -101,6 +101,10 @@ ksp {
 
 composeCompiler {
     stabilityConfigurationFile.set(layout.projectDirectory.file("compose-stability.conf"))
+    if (providers.gradleProperty("composeMetrics").orNull?.toBoolean() == true) {
+        reportsDestination.set(layout.buildDirectory.dir("compose_compiler"))
+        metricsDestination.set(layout.buildDirectory.dir("compose_compiler"))
+    }
 }
 
 dependencies {

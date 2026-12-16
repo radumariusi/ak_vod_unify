@@ -132,38 +132,45 @@ fun CalendarScreen(
             }
         }
     }
-    val activeRow = rowHandles.values.firstOrNull { it.hasFocus }
-    val scrolledRow = rowHandles.values.firstOrNull { it.isHorizontallyScrolled }
-    val step1 = !state.canBackToMonth && if (inMonth) {
-        spec.isTv && monthBackHandle.isFocusedOnDay
-    } else if (spec.isTv) {
-        activeRow != null && !activeRow.isAtStart
-    } else {
-        scrolledRow != null
-    }
-    val step2 = !state.canBackToMonth && if (inMonth) {
-        (spec.isTv && monthBackHandle.isFocusedOnWeek) ||
-            monthList.firstVisibleItemIndex > 0 ||
-            monthList.firstVisibleItemScrollOffset > 0
-    } else if (spec.isTv) {
-        (activeRow != null && activeRow.isAtStart) ||
-            weekList.firstVisibleItemIndex > 0 ||
-            weekList.firstVisibleItemScrollOffset > 0 ||
-            dayRow.firstVisibleItemIndex > 0 ||
-            dayRow.firstVisibleItemScrollOffset > 0
-    } else {
-        weekList.firstVisibleItemIndex > 0 || weekList.firstVisibleItemScrollOffset > 0
-    }
     MainTabBackHandler(
-        step1CanMoveToRowStart = step1,
+        step1CanMoveToRowStart = {
+            if (state.canBackToMonth) {
+                false
+            } else if (inMonth) {
+                spec.isTv && monthBackHandle.isFocusedOnDay
+            } else if (spec.isTv) {
+                rowHandles.values.firstOrNull { it.hasFocus }?.let { !it.isAtStart } == true
+            } else {
+                rowHandles.values.any { it.isHorizontallyScrolled }
+            }
+        },
         onStep1RowStart = {
             if (inMonth) {
                 monthBackHandle.focusWeekStart?.invoke()
             } else {
-                (activeRow ?: scrolledRow)?.scrollToStartAndFocus()
+                val target = rowHandles.values.firstOrNull { it.hasFocus }
+                    ?: rowHandles.values.firstOrNull { it.isHorizontallyScrolled }
+                target?.scrollToStartAndFocus()
             }
         },
-        step2CanMoveToTop = step2,
+        step2CanMoveToTop = {
+            if (state.canBackToMonth) {
+                false
+            } else if (inMonth) {
+                (spec.isTv && monthBackHandle.isFocusedOnWeek) ||
+                    monthList.firstVisibleItemIndex > 0 ||
+                    monthList.firstVisibleItemScrollOffset > 0
+            } else if (spec.isTv) {
+                val activeRow = rowHandles.values.firstOrNull { it.hasFocus }
+                (activeRow != null && activeRow.isAtStart) ||
+                    weekList.firstVisibleItemIndex > 0 ||
+                    weekList.firstVisibleItemScrollOffset > 0 ||
+                    dayRow.firstVisibleItemIndex > 0 ||
+                    dayRow.firstVisibleItemScrollOffset > 0
+            } else {
+                weekList.firstVisibleItemIndex > 0 || weekList.firstVisibleItemScrollOffset > 0
+            }
+        },
         onStep2Top = {
             if (inMonth) {
                 if (monthList.firstVisibleItemIndex != 0 || monthList.firstVisibleItemScrollOffset != 0) {

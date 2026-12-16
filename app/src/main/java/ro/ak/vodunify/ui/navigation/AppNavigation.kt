@@ -10,6 +10,7 @@ import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.playback.AppRegistry
 import ro.ak.vodunify.core.playback.PlaybackSettings
 import ro.ak.vodunify.core.playback.PosterActivity
+import ro.ak.vodunify.core.playback.PosterBadgeSettings
 import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.ui.components.PosterBadgeLookup
 import ro.ak.vodunify.ui.components.LocalPosterActivity
@@ -131,7 +132,7 @@ fun AppNavigation() {
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val current = backStack?.destination?.route
-    val isTopLevel = current == null || TopDestination.entries.any { it.route == current }
+    val isTopLevel = current == null || current in TopDestinationByRoute
 
     val titleMenu: TitleMenuViewModel = hiltViewModel()
     val actions = remember(nav) {
@@ -176,7 +177,7 @@ fun AppNavigation() {
     val currentRoute by rememberUpdatedState(current)
     val focusActiveTab: () -> Unit = remember(topFocus) {
         {
-            val active = TopDestination.entries.firstOrNull { it.route == currentRoute }
+            val active = currentRoute?.let { TopDestinationByRoute[it] }
             runCatching { topFocus[active]?.requestFocus() }
         }
     }
@@ -233,20 +234,14 @@ fun AppNavigation() {
     TitleMenuHost(titleMenu, onOpen = { kind, id -> nav.navigate(Routes.title(kind, id)) })
 
     val badgesModel: PosterBadgesViewModel = hiltViewModel()
-    val playback by badgesModel.playbackSettings.collectAsStateWithLifecycle(initialValue = PlaybackSettings())
-    val badgeSettings by UiPrefs.posterBadges.collectAsStateWithLifecycle()
+    val playbackState = badgesModel.playbackSettings.collectAsStateWithLifecycle(initialValue = PlaybackSettings())
+    val badgeSettingsState = UiPrefs.posterBadges.collectAsStateWithLifecycle()
     val posterActivityState = remember { mutableStateOf<Map<String, PosterActivity>>(emptyMap()) }
     LaunchedEffect(badgesModel) {
         badgesModel.activity.collect { posterActivityState.value = it }
     }
-    val registryVersion by AppRegistry.version.collectAsStateWithLifecycle()
-    val profileVersion by badgesModel.profileVersion.collectAsStateWithLifecycle()
-    val posterBadge = remember(badgesModel, playback, badgeSettings, registryVersion, profileVersion) {
-        PosterBadgeLookup(
-            peek = { badgesModel.peekBadges(it, playback, badgeSettings) },
-            load = { badgesModel.badges(it, playback, badgeSettings) },
-        )
-    }
+    val registryVersionState = AppRegistry.version.collectAsStateWithLifecycle()
+    val profileVersionState = badgesModel.profileVersion.collectAsStateWithLifecycle()
     val imdbRating = remember(badgesModel) {
         TitleLookup(peek = badgesModel::peekImdbRating, load = { kind, id -> badgesModel.imdbRating(kind, id) })
     }
@@ -264,7 +259,6 @@ fun AppNavigation() {
     }
 
     CompositionLocalProvider(
-        LocalPosterBadge provides posterBadge,
         LocalPosterActivity provides posterActivityState,
         LocalPosterEpisodeTotal provides episodeTotal,
         LocalImdbRating provides imdbRating,
@@ -275,7 +269,14 @@ fun AppNavigation() {
         LocalFocusRestore provides restore,
         LocalTabTopFocus provides focusActiveTab,
     ) {
-        Box(Modifier.fillMaxSize()) {
+        ProvidePosterBadge(
+            badgesModel = badgesModel,
+            playbackState = playbackState,
+            badgeSettingsState = badgeSettingsState,
+            registryVersionState = registryVersionState,
+            profileVersionState = profileVersionState,
+        ) {
+            Box(Modifier.fillMaxSize()) {
             // Fundalul panoramic al titlului focalizat e citit separat, fără a recompune bara de sus / NavHost.
             ScreenBackdrop(onHome, onCalendar, onDetails, backdrop, calendarBackdropState, detailsBackdropState, Modifier.matchParentSize())
             Column(Modifier.fillMaxSize()) {
@@ -332,7 +333,30 @@ fun AppNavigation() {
             }
             StartupSplashOverlay(visible = splashVisible)
         }
+        }
     }
+}
+
+@Composable
+private fun ProvidePosterBadge(
+    badgesModel: PosterBadgesViewModel,
+    playbackState: State<PlaybackSettings>,
+    badgeSettingsState: State<PosterBadgeSettings>,
+    registryVersionState: State<Int>,
+    profileVersionState: State<Int>,
+    content: @Composable () -> Unit,
+) {
+    val playback = playbackState.value
+    val badgeSettings = badgeSettingsState.value
+    val registryVersion = registryVersionState.value
+    val profileVersion = profileVersionState.value
+    val posterBadge = remember(badgesModel, playback, badgeSettings, registryVersion, profileVersion) {
+        PosterBadgeLookup(
+            peek = { badgesModel.peekBadges(it, playback, badgeSettings) },
+            load = { badgesModel.badges(it, playback, badgeSettings) },
+        )
+    }
+    CompositionLocalProvider(LocalPosterBadge provides posterBadge, content = content)
 }
 
 /**
@@ -349,9 +373,8 @@ private fun TopBar(
     onSelect: (TopDestination) -> Unit,
 ) {
     val spec = layoutSpec()
-    val active = TopDestination.entries.firstOrNull { it.route == current }
+    val active = current?.let { TopDestinationByRoute[it] }
     val scroll = rememberScrollState()
-    val textTabs = TopDestination.entries.filter { !it.iconTab }
     val pad = if (spec.isCompact) 3.dp else 4.dp
     Row(
         Modifier
@@ -389,7 +412,7 @@ private fun TopBar(
                     modifier = Modifier.focusRequester(tabs.getValue(TopDestination.SEARCH)),
                     onClick = { onSelect(TopDestination.SEARCH) },
                 )
-                textTabs.forEach { dest ->
+                TopTextDestinations.forEach { dest ->
                     NavTab(
                         dest = dest,
                         active = dest == active,
@@ -494,7 +517,7 @@ private fun ScreenBackdrop(
 @android.annotation.SuppressLint("RestrictedApi")
 private fun NavHostController.navigateTop(dest: TopDestination) {
     val tab = currentBackStack.value.lastOrNull { entry ->
-        TopDestination.entries.any { it.route == entry.destination.route }
+        entry.destination.route in TopDestinationByRoute
     }
     if (tab?.destination?.route == dest.route) {
         popBackStack(dest.route, inclusive = false)
@@ -506,6 +529,9 @@ private fun NavHostController.navigateTop(dest: TopDestination) {
         restoreState = true
     }
 }
+
+private val TopTextDestinations = TopDestination.entries.filter { !it.iconTab }
+private val TopDestinationByRoute = TopDestination.entries.associateBy { it.route }
 
 private val MAIN_TAB_ROUTES = setOf(
     TopDestination.HOME.route,

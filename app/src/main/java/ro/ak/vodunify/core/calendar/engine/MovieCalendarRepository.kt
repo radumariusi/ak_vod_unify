@@ -268,16 +268,21 @@ class MovieCalendarRepository(
      * All releases of one movie (cinema RO / US, streaming, digital), with the Romanian cinema program
      * confirming the RO date, for the Home rows "În curând" / "Noutăți".
      */
-    suspend fun releasesOf(movieId: Int, settings: CalendarSettings, apiKey: String = ""): List<MovieRelease> {
+    suspend fun releasesOf(
+        movieId: Int,
+        settings: CalendarSettings,
+        apiKey: String = "",
+        program: List<RoCinemaRelease>? = null,
+    ): List<MovieRelease> {
         val details = apiFactory(apiKey).movieDetails(movieId)
-        val program = try {
+        val cinemaProgram = program ?: try {
             roCinema?.load(today()).orEmpty()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             emptyList()
         }
-        val ro = if (program.isEmpty()) null else RoCinemaProgram.find(program, details.allTitles, yearOf(details.releaseDate))
+        val ro = if (cinemaProgram.isEmpty()) null else RoCinemaProgram.find(cinemaProgram, details.allTitles, yearOf(details.releaseDate))
         return MovieReleasePlanner.releases(details, settings, ro)
     }
 
