@@ -24,11 +24,11 @@ internal data class HomePopularityChart(
         }
     }
 
-    private companion object {
-        val marks = Regex("\\p{M}+")
-        val nonLettersOrNumbers = Regex("[^\\p{L}\\p{N}]+")
+    companion object {
+        private val marks = Regex("\\p{M}+")
+        private val nonLettersOrNumbers = Regex("[^\\p{L}\\p{N}]+")
 
-        fun normalize(value: String): String = Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+        private fun normalize(value: String): String = Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)
             .replace(marks, "").replace(nonLettersOrNumbers, " ").trim()
     }
 }
