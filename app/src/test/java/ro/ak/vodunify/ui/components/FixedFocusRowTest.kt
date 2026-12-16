@@ -1,10 +1,18 @@
 package ro.ak.vodunify.ui.components
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -327,5 +335,88 @@ class FixedFocusRowTest {
             isEnteringRow = true,
         )
         assertFalse("Pe dispozitive non-TV sau grile fără canExpand, cardul nu devine landscape", nonTvTargetCard)
+    }
+
+    private class FakeLazyListItemInfo(
+        override val index: Int,
+        override val size: Int,
+        override val offset: Int = 0,
+        override val key: Any = index,
+    ) : LazyListItemInfo
+
+    @Test
+    fun zeroAllocPendingShrinkMatchesListOverloadAndIgnoresTargetAndRightNeighbors() {
+        val unfocusedWidthPx = 224f
+        val visible = listOf(
+            FakeLazyListItemInfo(index = 0, size = 400), // +176
+            FakeLazyListItemInfo(index = 1, size = 596), // +372
+            FakeLazyListItemInfo(index = 2, size = 200), // sub unfocused -> 0
+            FakeLazyListItemInfo(index = 3, size = 596), // ținta (>= targetIndex -> ignorată)
+            FakeLazyListItemInfo(index = 4, size = 596), // dreapta țintei (ignorată)
+        )
+        val expected = fixedFocusPendingShrinkPx(listOf(400f, 596f, 200f), unfocusedWidthPx)
+        val actual = fixedFocusPendingShrinkPx(visible, targetIndex = 3, unfocusedWidthPx = unfocusedWidthPx)
+        assertEquals(expected, actual, 0.001f)
+        assertEquals(0f, fixedFocusPendingShrinkPx(emptyList(), targetIndex = 0, unfocusedWidthPx = unfocusedWidthPx), 0.001f)
+        assertEquals(0f, fixedFocusPendingShrinkPx(visible, targetIndex = 0, unfocusedWidthPx = unfocusedWidthPx), 0.001f)
+    }
+
+    @Test
+    fun itemModifierCachesInstancesPerIndexAndPrunesOnShrink() {
+        val scope = FixedFocusRowScope(
+            requesterLookup = { FocusRequester() },
+            onItemFocused = {},
+        )
+        val mod0First = scope.itemModifier(0)
+        val mod0Second = scope.itemModifier(0)
+        val mod1First = scope.itemModifier(1)
+        val mod2First = scope.itemModifier(2)
+
+        assertSame("Apelurile repetate pentru același index trebuie să returneze același Modifier", mod0First, mod0Second)
+        assertNotSame(mod0First, mod1First)
+
+        scope.pruneItemModifiers(maxCount = 1)
+        assertSame("Indexul 0 rămas sub maxCount trebuie păstrat în cache", mod0First, scope.itemModifier(0))
+        assertNotSame("Indexul 2 eliminat la prune trebuie recreat la următorul acces", mod2First, scope.itemModifier(2))
+
+        // Chei sparse: doar {0, 7, 9} în cache (size == 3), dar maxCount scade la 5 -> 7 și 9 trebuie curățate.
+        val mod7 = scope.itemModifier(7)
+        val mod9 = scope.itemModifier(9)
+        scope.pruneItemModifiers(maxCount = 5)
+        assertSame(mod0First, scope.itemModifier(0))
+        assertNotSame("Cheia sparsă 7 >= maxCount (5) trebuie curățată chiar dacă size < maxCount", mod7, scope.itemModifier(7))
+        assertNotSame("Cheia sparsă 9 >= maxCount (5) trebuie curățată chiar dacă size < maxCount", mod9, scope.itemModifier(9))
+    }
+
+    @Test
+    fun slotActiveDerivedStateOnlyInvalidatesPreviouslyAndNewlyFocusedSlots() {
+        val focusedIndex = mutableIntStateOf(0)
+        val scope = FixedFocusRowScope(
+            requesterLookup = { FocusRequester() },
+            onItemFocused = { focusedIndex.intValue = it },
+            getFocusedIndex = { focusedIndex.intValue },
+        )
+        val slot0 = derivedStateOf { scope.isSlotActive(0) }
+        val slot1 = derivedStateOf { scope.isSlotActive(1) }
+        val slot2 = derivedStateOf { scope.isSlotActive(2) }
+
+        val observer = SnapshotStateObserver { it() }
+        observer.start()
+        try {
+            var inv0 = 0
+            var inv1 = 0
+            var inv2 = 0
+            observer.observeReads("slot0", { inv0++ }) { slot0.value }
+            observer.observeReads("slot1", { inv1++ }) { slot1.value }
+            observer.observeReads("slot2", { inv2++ }) { slot2.value }
+
+            Snapshot.withMutableSnapshot { focusedIndex.intValue = 1 }
+            assertEquals("Slotul 0 pierzător trebuie invalidat", 1, inv0)
+            assertEquals("Slotul 1 câștigător trebuie invalidat", 1, inv1)
+            assertEquals("Slotul 2 neafectat NU trebuie invalidat", 0, inv2)
+        } finally {
+            observer.stop()
+            observer.clear()
+        }
     }
 }

@@ -22,7 +22,9 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
@@ -67,7 +69,9 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 
@@ -125,27 +129,41 @@ class HomeViewModel @Inject constructor(
         snapshots.memory?.catalog?.let { LoadState.Data(it) } ?: LoadState.Loading,
     )
     private val _personal = MutableStateFlow(snapshots.memory?.personal ?: PersonalRows(PersonalState.LOADING))
-    private val chart = MutableStateFlow(HomePopularityChart())
-    private val contentFilter = combine(
-        calendarPreferences.settings.map { it.hiddenCategories }.distinctUntilChanged(), chart, ::HomeContentFilter,
-    ).stateIn(viewModelScope, SharingStarted.Eagerly, HomeContentFilter())
+    private val chart = MutableStateFlow(cachedChart)
+    private val contentFilter: StateFlow<HomeContentFilter?> = combine(
+        calendarPreferences.settings.map { it.hiddenCategories }.distinctUntilChanged(),
+        chart.filterNotNull(),
+        ::HomeContentFilter,
+    ).stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private fun filtered(state: LoadState<HomeCatalog>, filter: HomeContentFilter): LoadState<HomeCatalog> =
         if (state is LoadState.Data) LoadState.Data(filter.catalog(state.value)) else state
 
-    val state: StateFlow<LoadState<HomeCatalog>> = combine(_state, contentFilter, ::filtered)
+    private fun initialCatalogState(): LoadState<HomeCatalog> {
+        val snap = snapshots.memory?.catalog ?: return LoadState.Loading
+        val filter = contentFilter.value ?: cachedChart?.let { HomeContentFilter(chart = it) }
+        return if (filter != null) LoadState.Data(filter.catalog(snap)) else LoadState.Data(snap)
+    }
+
+    val state: StateFlow<LoadState<HomeCatalog>> = combine(_state, contentFilter.filterNotNull(), ::filtered)
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, filtered(_state.value, contentFilter.value))
+        .stateIn(viewModelScope, SharingStarted.Eagerly, initialCatalogState())
 
     private val releaseViewing = tracking.reconciled.map(::newReleaseViewing)
         .distinctUntilChanged().flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val personal: StateFlow<PersonalRows> = combine(_personal, contentFilter, releaseViewing) { rows, filter, viewing ->
+    private fun initialPersonalState(): PersonalRows {
+        val rows = _personal.value
+        val filter = contentFilter.value ?: cachedChart?.let { HomeContentFilter(chart = it) }
+        return filter?.personal(rows) ?: rows
+    }
+
+    val personal: StateFlow<PersonalRows> = combine(_personal, contentFilter.filterNotNull(), releaseViewing) { rows, filter, viewing ->
         filter.personal(viewing?.hideWatched(rows) ?: rows)
     }.flowOn(Dispatchers.Default).stateIn(
         viewModelScope, SharingStarted.Eagerly,
-        contentFilter.value.personal(_personal.value),
+        initialPersonalState(),
     )
 
     private fun newReleaseViewing(view: ReconciledView): NewReleaseViewing {
@@ -188,10 +206,16 @@ class HomeViewModel @Inject constructor(
         val today = LocalDate.now()
         val f = followed.await()
         val p = popular.await()
+        val sessionMutex = Mutex()
+        var cachedSession: CalendarRepository.MovieReleaseSession? = null
+        suspend fun movieReleaseSession(): CalendarRepository.MovieReleaseSession =
+            sessionMutex.withLock {
+                cachedSession ?: calendar.openMovieReleaseSession().also { cachedSession = it }
+            }
         // Filmele, cu lansările lor (cinema RO / US, streaming, digital) din calendar.
-        val movies = withReleases(f.filter { it.releases.item.kind == TitleKind.MOVIE })
+        val movies = withReleases(f.filter { it.releases.item.kind == TitleKind.MOVIE }, ::movieReleaseSession)
         val shows = f.filter { it.releases.item.kind == TitleKind.TV }
-        val popularMovies = withReleases(p.filter { it.releases.item.kind == TitleKind.MOVIE })
+        val popularMovies = withReleases(p.filter { it.releases.item.kind == TitleKind.MOVIE }, ::movieReleaseSession)
         val popularShows = p.filter { it.releases.item.kind == TitleKind.TV }
         val followedIds = shows.mapTo(HashSet()) { it.releases.item.id }
         val apps = packages.await()
@@ -279,11 +303,14 @@ class HomeViewModel @Inject constructor(
     }
 
     /** Lansările fiecărui film (din calendar, păstrate în cache-ul TMDb); fără ele rămâne doar data. */
-    private suspend fun withReleases(movies: List<FollowedTitle>): List<FollowedTitle> = coroutineScope {
+    private suspend fun withReleases(
+        movies: List<FollowedTitle>,
+        session: suspend () -> CalendarRepository.MovieReleaseSession,
+    ): List<FollowedTitle> = coroutineScope {
         movies.take(RELEASES_LIMIT).map { f ->
             async {
                 val list = snapshots.movieReleases(f.releases.item.id) {
-                    releaseGate.withPermit { runCatching { calendar.movieReleases(f.releases.item.id) }.getOrNull() }?.map(::toEvent)
+                    releaseGate.withPermit { runCatching { session().releasesOf(f.releases.item.id) }.getOrNull() }?.map(::toEvent)
                 }
                 if (list.isNullOrEmpty()) f else f.copy(releases = f.releases.copy(movieReleases = list))
             }
@@ -345,16 +372,28 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    init {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    context.assets.open("home_popularity.json").bufferedReader().use {
-                        json.decodeFromString<HomePopularityChart>(it.readText())
-                    }
-                }.getOrNull()
-            }?.let { chart.value = it }
+    @OptIn(ExperimentalSerializationApi::class)
+    private suspend fun loadChart(): HomePopularityChart {
+        cachedChart?.let { return it }
+        val decoded = withContext(Dispatchers.IO) {
+            try {
+                context.assets.open("home_popularity.json").buffered().use { stream ->
+                    json.decodeFromStream<HomePopularityChart>(stream)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         }
+        if (decoded != null) {
+            cachedChart = decoded
+            return decoded
+        }
+        return HomePopularityChart()
+    }
+
+    init {
         viewModelScope.launch(Dispatchers.IO) { tracking.syncIfStale() }
     }
 
@@ -395,13 +434,20 @@ class HomeViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { merge(AppRegistry.version, resolver.profileVersion).collectLatest { refreshApps() } }
+        val chartJob = viewModelScope.launch {
+            if (chart.value == null) {
+                chart.value = loadChart()
+            }
+        }
         val initialSnapshot = viewModelScope.launch {
-            snapshots.load()?.let { snap ->
+            val snap = snapshots.load()
+            chartJob.join()
+            snap?.let {
                 if (_state.value is LoadState.Loading) {
-                    snap.catalog?.let { _state.value = LoadState.Data(it) }
+                    it.catalog?.let { cat -> _state.value = LoadState.Data(cat) }
                 }
                 if (_personal.value.state == PersonalState.LOADING) {
-                    snap.personal?.let { _personal.value = it }
+                    it.personal?.let { p -> _personal.value = p }
                 }
             }
             if ((_state.value as? LoadState.Data)?.value?.let { it.rows.isNotEmpty() || it.hero.isNotEmpty() } == true) {
@@ -446,46 +492,51 @@ class HomeViewModel @Inject constructor(
                     delay(if (snapshots.catalogIsFresh(CATALOG_FRESH_MS)) FRESH_REFRESH_DELAY_MS else STALE_REFRESH_DELAY_MS)
                 }
 
-                val result = withContext(Dispatchers.IO) { loadCatching { catalog.home(settings) } }
-                val general = if (result is LoadState.Data) mergeSavedCatalog(result.value, pending) else pending.withoutServiceRows()
-                val serviceRows = pending.rows.filter { it.id.startsWith("service_") }
-                if (general.rows.isNotEmpty() || general.hero.isNotEmpty()) {
-                    _state.value = LoadState.Data(general.copy(rows = general.rows + serviceRows))
-                }
-                val basePaging = if (result is LoadState.Data) {
-                    result.value.rows.associate { it.id to HomeRowPaging(nextPage = 3, hasMore = true) }
-                } else {
-                    emptyMap()
-                }
-                _rowPaging.value = basePaging
-
-                val services = withContext(Dispatchers.IO) {
-                    loadCatching {
-                        val catalogs = catalog.streamingCatalogs(shelves.map { it.library }, settings)
-                        val rows = shelves.map { shelf ->
-                            val page = catalogs.getValue(shelf.library)
-                            shelf.row(page.items, page.status)
+                coroutineScope {
+                    val homeDeferred = async(Dispatchers.IO) { loadCatching { catalog.home(settings) } }
+                    val servicesDeferred = async(Dispatchers.IO) {
+                        loadCatching {
+                            val catalogs = catalog.streamingCatalogs(shelves.map { it.library }, settings)
+                            val rows = shelves.map { shelf ->
+                                val page = catalogs.getValue(shelf.library)
+                                shelf.row(page.items, page.status)
+                            }
+                            rows to catalogs
                         }
-                        rows to catalogs
                     }
-                }
-                val servicePaging = (services as? LoadState.Data)?.value?.second?.let { catalogs ->
-                    shelves.associate { shelf ->
-                        shelf.rowId to HomeRowPaging(nextPage = 2, hasMore = catalogs.getValue(shelf.library).hasMore)
+
+                    val result = homeDeferred.await()
+                    val general = if (result is LoadState.Data) mergeSavedCatalog(result.value, pending) else pending.withoutServiceRows()
+                    val serviceRows = pending.rows.filter { it.id.startsWith("service_") }
+                    if (general.rows.isNotEmpty() || general.hero.isNotEmpty()) {
+                        _state.value = LoadState.Data(general.copy(rows = general.rows + serviceRows))
                     }
-                }.orEmpty()
-                if (gen == generation) {
-                    _rowPaging.value = basePaging + servicePaging
+                    val basePaging = if (result is LoadState.Data) {
+                        result.value.rows.associate { it.id to HomeRowPaging(nextPage = 3, hasMore = true) }
+                    } else {
+                        emptyMap()
+                    }
+                    _rowPaging.value = basePaging
+
+                    val services = servicesDeferred.await()
+                    val servicePaging = (services as? LoadState.Data)?.value?.second?.let { catalogs ->
+                        shelves.associate { shelf ->
+                            shelf.rowId to HomeRowPaging(nextPage = 2, hasMore = catalogs.getValue(shelf.library).hasMore)
+                        }
+                    }.orEmpty()
+                    if (gen == generation) {
+                        _rowPaging.value = basePaging + servicePaging
+                    }
+                    val visible = if (services is LoadState.Data) {
+                        mergeSavedCatalog(general.copy(rows = general.rows + services.value.first), pending)
+                    } else general.copy(rows = general.rows + serviceRows)
+                    val complete = visible.withInstalledServices(shelves, ServiceCatalogStatus.UNAVAILABLE)
+                    if (complete.rows.isNotEmpty() || complete.hero.isNotEmpty()) {
+                        _state.value = LoadState.Data(complete)
+                        snapshots.saveCatalog(complete)
+                    } else _state.value = result
+                    _catalogHydrated.value = true
                 }
-                val visible = if (services is LoadState.Data) {
-                    mergeSavedCatalog(general.copy(rows = general.rows + services.value.first), pending)
-                } else general.copy(rows = general.rows + serviceRows)
-                val complete = visible.withInstalledServices(shelves, ServiceCatalogStatus.UNAVAILABLE)
-                if (complete.rows.isNotEmpty() || complete.hero.isNotEmpty()) {
-                    _state.value = LoadState.Data(complete)
-                    snapshots.saveCatalog(complete)
-                } else _state.value = result
-                _catalogHydrated.value = true
             }
         }
         viewModelScope.launch {
@@ -575,7 +626,7 @@ class HomeViewModel @Inject constructor(
                 val currentRowItems = (_state.value as? LoadState.Data)?.value?.rows
                     ?.firstOrNull { it.id == rowId }?.items.orEmpty()
                 val seen = currentRowItems.mapTo(HashSet()) { it.mediaKey }
-                val filter = contentFilter.value
+                val filter = contentFilter.value ?: HomeContentFilter(chart = chart.value ?: HomePopularityChart())
                 val isGeneral = !rowId.startsWith("service_")
                 var attempts = 0
                 while (hasMore && attempts < 3) {
@@ -627,6 +678,7 @@ class HomeViewModel @Inject constructor(
     }
 
     private companion object {
+        @Volatile var cachedChart: HomePopularityChart? = null
         const val ROW_LIMIT = 100
 
         /** Câte titluri din Lista mea verificăm pentru noutăți (cele mai recente întâi). */

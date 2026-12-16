@@ -26,8 +26,8 @@ import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
-    @Inject lateinit var scrobblePuller: ScrobblePuller
-    @Inject lateinit var driveSync: DriveSyncRepository
+    @Inject lateinit var scrobblePuller: dagger.Lazy<ScrobblePuller>
+    @Inject lateinit var driveSync: dagger.Lazy<DriveSyncRepository>
     private var coldStartResume = true
     private val resumeHandler = Handler(Looper.getMainLooper())
     private var deferredScrobbleTask: Runnable? = null
@@ -41,19 +41,19 @@ class MainActivity : ComponentActivity() {
             deferredDriveTask?.let(resumeHandler::removeCallbacks)
             val scrobbleTask = Runnable {
                 deferredScrobbleTask = null
-                scrobblePuller.onForegroundChanged(true)
+                scrobblePuller.get().onForegroundChanged(true)
             }
             val driveTask = Runnable {
                 deferredDriveTask = null
-                driveSync.onForeground()
+                driveSync.get().onForeground()
             }
             deferredScrobbleTask = scrobbleTask
             deferredDriveTask = driveTask
             resumeHandler.postDelayed(scrobbleTask, 2_500L)
             resumeHandler.postDelayed(driveTask, 18_000L)
         } else {
-            scrobblePuller.onForegroundChanged(true)
-            driveSync.onForeground()
+            scrobblePuller.get().onForegroundChanged(true)
+            driveSync.get().onForeground()
         }
     }
 
@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
         deferredScrobbleTask = null
         deferredDriveTask?.let(resumeHandler::removeCallbacks)
         deferredDriveTask = null
-        scrobblePuller.onForegroundChanged(false)
+        scrobblePuller.get().onForegroundChanged(false)
         super.onPause()
     }
     override fun onCreate(savedInstanceState: Bundle?) {

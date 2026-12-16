@@ -49,20 +49,18 @@ class TargetResolver @Inject constructor(
     private data class CachedInstalled(
         val at: Long,
         val registryVersion: Int,
-        val includeServicesWithoutLauncher: Boolean,
-        val apps: Map<TargetApp, InstalledApp>,
+        val launchableOnly: Map<TargetApp, InstalledApp>,
+        val allApps: Map<TargetApp, InstalledApp>,
     )
 
     private data class CachedLaunchables(val at: Long, val items: List<Pair<String, String>>)
 
     private val cacheLock = Any()
-    @Volatile private var cachedInstalled0: CachedInstalled? = null
-    @Volatile private var cachedInstalledAll: CachedInstalled? = null
+    @Volatile private var cachedInstalled: CachedInstalled? = null
     @Volatile private var cachedLaunchables: CachedLaunchables? = null
 
     fun invalidateCache() {
-        cachedInstalled0 = null
-        cachedInstalledAll = null
+        cachedInstalled = null
         cachedLaunchables = null
     }
 
@@ -71,56 +69,86 @@ class TargetResolver @Inject constructor(
         AppRegistry.init(context)
         val regVer = AppRegistry.version.value
         val now = android.os.SystemClock.elapsedRealtime()
-        val cached = if (includeServicesWithoutLauncher) cachedInstalledAll else cachedInstalled0
+        val cached = cachedInstalled
         if (cached != null && cached.registryVersion == regVer && now - cached.at < CACHE_TTL_MS) {
-            return cached.apps
+            return if (includeServicesWithoutLauncher) cached.allApps else cached.launchableOnly
         }
         synchronized(cacheLock) {
-            val again = if (includeServicesWithoutLauncher) cachedInstalledAll else cachedInstalled0
+            val again = cachedInstalled
             val t = android.os.SystemClock.elapsedRealtime()
             if (again != null && again.registryVersion == regVer && t - again.at < CACHE_TTL_MS) {
-                return again.apps
+                return if (includeServicesWithoutLauncher) again.allApps else again.launchableOnly
             }
-            val apps = computeInstalledApps(includeServicesWithoutLauncher)
-            val entry = CachedInstalled(t, regVer, includeServicesWithoutLauncher, apps)
-            if (includeServicesWithoutLauncher) cachedInstalledAll = entry else cachedInstalled0 = entry
-            return apps
+            val (launchableOnly, allApps) = computeInstalledAppsBundle()
+            val entry = CachedInstalled(t, regVer, launchableOnly, allApps)
+            cachedInstalled = entry
+            return if (includeServicesWithoutLauncher) entry.allApps else entry.launchableOnly
         }
     }
 
-    private fun computeInstalledApps(includeServicesWithoutLauncher: Boolean): Map<TargetApp, InstalledApp> {
-        val launchables by lazy { launcherActivities().filter { it.first != context.packageName } }
+    private fun computeInstalledAppsBundle(): Pair<Map<TargetApp, InstalledApp>, Map<TargetApp, InstalledApp>> {
+        val launchIntentCache = HashMap<String, Boolean>()
+        val appInfoCache = HashMap<String, android.content.pm.ApplicationInfo?>()
+        val labelCache = HashMap<String, String?>()
+
+        fun hasLaunchIntent(pkg: String): Boolean =
+            launchIntentCache[pkg] ?: (launchIntent(pkg) != null).also { launchIntentCache[pkg] = it }
+
+        fun appInfo(pkg: String): android.content.pm.ApplicationInfo? {
+            if (appInfoCache.containsKey(pkg)) return appInfoCache[pkg]
+            return runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull().also { appInfoCache[pkg] = it }
+        }
+
         fun officialPackageExists(app: TargetApp, pkg: String): Boolean =
-            includeServicesWithoutLauncher && app.role == AppRole.OFFICIAL && runCatching { pm.getApplicationInfo(pkg, 0).enabled }.getOrDefault(false)
-        val result = LinkedHashMap<TargetApp, InstalledApp>()
-        val claimed = HashSet<String>()
-        fun take(app: TargetApp, pkg: String) {
-            result[app] = InstalledApp(app, pkg, labelOf(pkg) ?: app.displayName)
-            claimed += pkg
+            app.role == AppRole.OFFICIAL && (appInfo(pkg)?.enabled == true)
+
+        fun cachedLabel(pkg: String): String? {
+            if (labelCache.containsKey(pkg)) return labelCache[pkg]
+            val info = appInfo(pkg) ?: return null.also { labelCache[pkg] = null }
+            return runCatching { pm.getApplicationLabel(info).toString() }.getOrNull().also { labelCache[pkg] = it }
         }
+
+        val launchables by lazy { launcherActivities().filter { it.first != context.packageName } }
         val active = TargetApp.active
-        // 1. Aplicația aleasă de tine pentru o intrare (Setări → Aplicații și servicii).
-        active.forEach { app ->
-            AppRegistry.packageFor(app)?.takeIf { launchIntent(it) != null || officialPackageExists(app, it) }?.let { take(app, it) }
-        }
-        // 2. Pachetele cunoscute.
-        active.filter { it !in result }.forEach { app ->
-            val packages = app.packages.filterNot { it in claimed }
-            val pkg = packages.firstOrNull { launchIntent(it) != null } ?: packages.firstOrNull { officialPackageExists(app, it) }
-            pkg?.let { take(app, it) }
-        }
-        // 3. Numele din launcher: fiecare aplicație instalată merge la intrarea care i se potrivește cel mai bine
-        //    (ex. „Nuvio RS” la Nuvio RS, nu la Nuvio).
-        if (active.any { it !in result }) {
-            fun byLabel(label: String): TargetApp? =
-                active.maxByOrNull { it.labelScore(label) }?.takeIf { it.matchesLabel(label) }
-            launchables.filter { it.first !in claimed }.forEach { (pkg, label) ->
-                val best = TargetApp.byPackage(pkg) ?: byLabel(label)
-                    ?: labelOf(pkg)?.takeIf { it != label }?.let(::byLabel)
-                if (best != null && best in active && best !in result) take(best, pkg)
+        fun byLabel(label: String): TargetApp? =
+            active.maxByOrNull { it.labelScore(label) }?.takeIf { it.matchesLabel(label) }
+
+        fun buildMap(includeServicesWithoutLauncher: Boolean): Map<TargetApp, InstalledApp> {
+            val result = LinkedHashMap<TargetApp, InstalledApp>()
+            val claimed = HashSet<String>()
+            fun take(app: TargetApp, pkg: String) {
+                result[app] = InstalledApp(app, pkg, cachedLabel(pkg) ?: app.displayName)
+                claimed += pkg
             }
+            fun canUseOfficial(app: TargetApp, pkg: String): Boolean =
+                includeServicesWithoutLauncher && officialPackageExists(app, pkg)
+
+            // 1. Aplicația aleasă de tine pentru o intrare (Setări → Aplicații și servicii).
+            active.forEach { app ->
+                AppRegistry.packageFor(app)
+                    ?.takeIf { hasLaunchIntent(it) || canUseOfficial(app, it) }
+                    ?.let { take(app, it) }
+            }
+            // 2. Pachetele cunoscute.
+            active.filter { it !in result }.forEach { app ->
+                val packages = app.packages.filterNot { it in claimed }
+                val pkg = packages.firstOrNull { hasLaunchIntent(it) }
+                    ?: packages.firstOrNull { canUseOfficial(app, it) }
+                pkg?.let { take(app, it) }
+            }
+            // 3. Numele din launcher: fiecare aplicație instalată merge la intrarea care i se potrivește cel mai bine
+            //    (ex. „Nuvio RS” la Nuvio RS, nu la Nuvio).
+            if (active.any { it !in result }) {
+                launchables.filter { it.first !in claimed }.forEach { (pkg, label) ->
+                    val best = TargetApp.byPackage(pkg) ?: byLabel(label)
+                        ?: cachedLabel(pkg)?.takeIf { it != label }?.let(::byLabel)
+                    if (best != null && best in active && best !in result) take(best, pkg)
+                }
+            }
+            return result
         }
-        return result
+
+        return buildMap(includeServicesWithoutLauncher = false) to buildMap(includeServicesWithoutLauncher = true)
     }
 
     /** Toate aplicațiile din launcher (pachet, nume), ca să alegi una când adaugi o aplicație. */
@@ -248,10 +276,6 @@ class TargetResolver @Inject constructor(
             .distinctBy { it.first }
             .also { cachedLaunchables = CachedLaunchables(now, it) }
     }
-
-    private fun labelOf(pkg: String): String? = runCatching {
-        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-    }.getOrNull()
 
     private companion object {
         const val ARM_SETTLE_MS = 400L

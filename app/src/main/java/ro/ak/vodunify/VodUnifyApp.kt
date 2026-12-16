@@ -1,5 +1,6 @@
 package ro.ak.vodunify
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -104,6 +105,7 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
         return ImageLoader.Builder(this)
             .okHttpClient {
                 okHttp.get().newBuilder()
+                    .cache(null)
                     .dispatcher(
                         okhttp3.Dispatcher().apply {
                             maxRequests = if (isTv) 16 else 32
@@ -120,7 +122,12 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
             .memoryCache {
                 MemoryCache.Builder(this)
                     .apply {
-                        if (isTv) maxSizeBytes(48 * 1024 * 1024) else maxSizePercent(0.20)
+                        if (isTv) {
+                            val memClassMb = (getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.memoryClass ?: 256
+                            maxSizeBytes(tvCoilMemoryCacheBytes(memClassMb))
+                        } else {
+                            maxSizePercent(0.20)
+                        }
                         strongReferencesEnabled(true)
                     }
                     .build()
@@ -171,3 +178,8 @@ class VodUnifyApp : Application(), ImageLoaderFactory {
 
 internal fun isMainAppProcess(processName: String?, packageName: String): Boolean =
     processName.isNullOrBlank() || processName == packageName
+
+internal fun tvCoilMemoryCacheBytes(memoryClassMb: Int): Int {
+    val raw = (memoryClassMb.toLong().coerceAtLeast(0L) * 1024L * 1024L * 18L) / 100L
+    return raw.coerceIn(32L * 1024L * 1024L, 72L * 1024L * 1024L).toInt()
+}

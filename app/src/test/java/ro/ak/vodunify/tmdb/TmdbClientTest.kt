@@ -120,4 +120,33 @@ class TmdbClientTest {
         assertEquals(606L, fresh?.value?.id)
         assertEquals(1, server.requestCount)
     }
+
+    @Test
+    fun `in-memory cache holds 640 entries before evicting least recently used`() = runTest {
+        val dao = FakeTmdbCacheDao()
+        val now = System.currentTimeMillis()
+        for (i in 0..640) {
+            val key = TmdbClient.cacheKey("movie/$i", emptyMap())
+            dao.put(TmdbCacheEntity(key, """{"id":$i}""", fetchedAt = now))
+        }
+        val client = newClient(dao)
+
+        for (i in 0 until 640) {
+            assertEquals("""{"id":$i}""", client.getRaw("movie/$i", emptyMap()))
+        }
+        assertEquals(640, dao.gets)
+
+        // All 640 entries remain in memCache without hitting SQLite again.
+        for (i in 0 until 640) {
+            assertEquals("""{"id":$i}""", client.getRaw("movie/$i", emptyMap()))
+        }
+        assertEquals(640, dao.gets)
+        assertEquals(0, server.requestCount)
+
+        // Adding entry 640 evicts the eldest entry ("movie/0").
+        assertEquals("""{"id":640}""", client.getRaw("movie/640", emptyMap()))
+        assertEquals(641, dao.gets)
+        assertEquals("""{"id":0}""", client.getRaw("movie/0", emptyMap()))
+        assertEquals(642, dao.gets)
+    }
 }

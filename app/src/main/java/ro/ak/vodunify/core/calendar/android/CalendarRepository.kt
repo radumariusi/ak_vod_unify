@@ -25,6 +25,7 @@ import ro.ak.vodunify.BuildConfig
 import ro.ak.vodunify.core.calendar.cinema.CinemaCityRoSource
 import ro.ak.vodunify.core.calendar.cinema.OrangeFilmSource
 import ro.ak.vodunify.core.calendar.cinema.RoCinemaProgram
+import ro.ak.vodunify.core.calendar.cinema.RoCinemaRelease
 import ro.ak.vodunify.core.calendar.engine.EpisodeCalendarRepository
 import ro.ak.vodunify.core.calendar.engine.MovieCalendarRepository
 import ro.ak.vodunify.core.calendar.model.CalendarResult
@@ -260,6 +261,28 @@ class CalendarRepository @Inject constructor(
         if (key.isBlank()) return OmdbAnswer(null, answered = false)
         val r = omdb.rating(imdbId, key)
         return OmdbAnswer(r?.rating, answered = r != null || omdb.answered(imdbId))
+    }
+
+    class MovieReleaseSession internal constructor(
+        private val repo: MovieCalendarRepository,
+        private val settings: CalendarSettings,
+        private val program: List<RoCinemaRelease>,
+    ) {
+        suspend fun releasesOf(movieId: Long): List<MovieRelease> =
+            repo.releasesOf(movieId.toInt(), settings, program = program)
+    }
+
+    suspend fun openMovieReleaseSession(): MovieReleaseSession {
+        val lang = language()
+        val s = settings.first()
+        val program = try {
+            roCinema.load(RomaniaTime.today())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return MovieReleaseSession(movieRepo(lang), s, program)
     }
 
     /** Toate lansările unui film (cinema RO / US, streaming, digital), pentru „În curând” / „Noutăți” din Acasă. */

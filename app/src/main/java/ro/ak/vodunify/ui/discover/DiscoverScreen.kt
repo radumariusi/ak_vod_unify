@@ -1,5 +1,6 @@
 package ro.ak.vodunify.ui.discover
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ButtonDefaults
@@ -29,7 +31,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -168,12 +169,18 @@ internal suspend fun animateToDiscoverWindow(listState: LazyListState, start: In
  * Descoperă: 2 rânduri infinite („Filme” și „Seriale”) filtrate după ordine, gen, perioadă, serviciu,
  * notă minimă, voturi, țară și limbă.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val spec = layoutSpec()
     val periods = remember { DiscoverPeriod.options() }
-    val listState = rememberLazyListState()
+    val listState = if (spec.isTv) {
+        val prefetchStrategy = remember { LazyListPrefetchStrategy(nestedPrefetchItemCount = 4) }
+        rememberLazyListState(prefetchStrategy = prefetchStrategy)
+    } else {
+        rememberLazyListState()
+    }
     val moviesHandle = rememberFixedFocusRowHandle()
     val showsHandle = rememberFixedFocusRowHandle()
 
@@ -188,13 +195,21 @@ fun DiscoverScreen(viewModel: DiscoverViewModel = hiltViewModel()) {
         return
     }
 
-    val scrolledRowHandle = listOf(moviesHandle, showsHandle).firstOrNull { it.isHorizontallyScrolled }
-    val step1 = scrolledRowHandle != null
-    val step2 = !step1 && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
     MainTabBackHandler(
-        step1CanMoveToRowStart = step1,
-        onStep1RowStart = { scrolledRowHandle?.scrollToStartAndFocus() },
-        step2CanMoveToTop = step2,
+        step1CanMoveToRowStart = { moviesHandle.isHorizontallyScrolled || showsHandle.isHorizontallyScrolled },
+        onStep1RowStart = {
+            val target = when {
+                moviesHandle.isHorizontallyScrolled -> moviesHandle
+                showsHandle.isHorizontallyScrolled -> showsHandle
+                else -> null
+            }
+            target?.scrollToStartAndFocus()
+        },
+        step2CanMoveToTop = {
+            !moviesHandle.isHorizontallyScrolled &&
+                !showsHandle.isHorizontallyScrolled &&
+                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+        },
         onStep2Top = { listState.scrollToItem(0) },
     )
 
@@ -257,26 +272,41 @@ private fun DiscoverTvScreen(
 ) {
     val spec = layoutSpec()
     val firstFilterFocus = remember { FocusRequester() }
-    var moviesErrorFocused by remember { mutableStateOf(false) }
-    var showsErrorFocused by remember { mutableStateOf(false) }
+    val moviesErrorFocused = remember { mutableStateOf(false) }
+    val showsErrorFocused = remember { mutableStateOf(false) }
 
-    val activeRowHandle = when {
-        moviesHandle.hasFocus -> moviesHandle
-        showsHandle.hasFocus -> showsHandle
-        else -> null
-    }
-    val step1 = activeRowHandle != null && !activeRowHandle.isAtStart
-    val step2 = !step1 && (
-        activeRowHandle != null ||
-            moviesErrorFocused ||
-            showsErrorFocused ||
-            listState.firstVisibleItemIndex > 0 ||
-            listState.firstVisibleItemScrollOffset > 0
-        )
     MainTabBackHandler(
-        step1CanMoveToRowStart = step1,
-        onStep1RowStart = { activeRowHandle?.scrollToStartAndFocus() },
-        step2CanMoveToTop = step2,
+        step1CanMoveToRowStart = {
+            val activeRowHandle = when {
+                moviesHandle.hasFocus -> moviesHandle
+                showsHandle.hasFocus -> showsHandle
+                else -> null
+            }
+            activeRowHandle != null && !activeRowHandle.isAtStart
+        },
+        onStep1RowStart = {
+            val activeRowHandle = when {
+                moviesHandle.hasFocus -> moviesHandle
+                showsHandle.hasFocus -> showsHandle
+                else -> null
+            }
+            activeRowHandle?.scrollToStartAndFocus()
+        },
+        step2CanMoveToTop = {
+            val activeRowHandle = when {
+                moviesHandle.hasFocus -> moviesHandle
+                showsHandle.hasFocus -> showsHandle
+                else -> null
+            }
+            val step1 = activeRowHandle != null && !activeRowHandle.isAtStart
+            !step1 && (
+                activeRowHandle != null ||
+                    moviesErrorFocused.value ||
+                    showsErrorFocused.value ||
+                    listState.firstVisibleItemIndex > 0 ||
+                    listState.firstVisibleItemScrollOffset > 0
+                )
+        },
         onStep2Top = {
             if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
                 listState.scrollToItem(0)
@@ -360,7 +390,7 @@ private fun DiscoverTvScreen(
                                         rowHandle = moviesHandle,
                                         onLoadMore = viewModel::loadMoreMovies,
                                         onRetry = viewModel::retryMovies,
-                                        onErrorFocusChanged = { moviesErrorFocused = it },
+                                        onErrorFocusChanged = { moviesErrorFocused.value = it },
                                     )
                                 }
                                 item(key = "discover_shows", contentType = "discover_row") {
@@ -374,7 +404,7 @@ private fun DiscoverTvScreen(
                                         rowHandle = showsHandle,
                                         onLoadMore = viewModel::loadMoreShows,
                                         onRetry = viewModel::retryShows,
-                                        onErrorFocusChanged = { showsErrorFocused = it },
+                                        onErrorFocusChanged = { showsErrorFocused.value = it },
                                     )
                                 }
                             }

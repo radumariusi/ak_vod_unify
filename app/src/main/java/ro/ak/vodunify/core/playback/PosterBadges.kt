@@ -1,6 +1,6 @@
 package ro.ak.vodunify.core.playback
 
-import android.util.LruCache
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -10,9 +10,14 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.MarketAvailability
+import ro.ak.vodunify.core.catalog.ProviderInfo
 import ro.ak.vodunify.core.catalog.TitleKind
+import ro.ak.vodunify.core.db.AvailabilityDao
+import ro.ak.vodunify.core.db.AvailabilityEntity
 import ro.ak.vodunify.core.prefs.CatalogSettings
+import ro.ak.vodunify.core.prefs.Market
 import ro.ak.vodunify.core.tmdb.TmdbClient
+import java.util.Collections
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,10 +42,25 @@ data class PosterBadgeRequest(
 }
 
 @Singleton
-class PosterBadges @Inject constructor(
+class PosterBadges internal constructor(
     private val catalog: CatalogRepository,
-    private val resolver: TargetResolver,
+    private val availabilityDao: AvailabilityDao,
+    private val profileAppsProvider: () -> Map<TargetApp, InstalledApp>,
+    private val launchableAppsProvider: () -> List<Pair<String, String>>,
+    private val profileVersionProvider: () -> Int,
 ) {
+    @Inject
+    constructor(
+        catalog: CatalogRepository,
+        resolver: TargetResolver,
+        availabilityDao: AvailabilityDao,
+    ) : this(
+        catalog = catalog,
+        availabilityDao = availabilityDao,
+        profileAppsProvider = { resolver.profileApps() },
+        launchableAppsProvider = { resolver.launchableApps() },
+        profileVersionProvider = { resolver.profileVersion.value },
+    )
     private data class CachedAvailability(val value: List<MarketAvailability>, val at: Long)
     private data class CachedEpisodeTotal(val count: Int, val at: Long)
     private data class Apps(
@@ -51,34 +71,90 @@ class PosterBadges @Inject constructor(
         val profileVersion: Int,
     )
 
-    private val cache = LruCache<String, CachedAvailability>(600)
-    private val episodeTotals = LruCache<Long, CachedEpisodeTotal>(300)
+    private val cache = Collections.synchronizedMap(
+        object : LinkedHashMap<String, CachedAvailability>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedAvailability>?) = size > 600
+        },
+    )
+    private val episodeTotals = Collections.synchronizedMap(
+        object : LinkedHashMap<Long, CachedEpisodeTotal>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, CachedEpisodeTotal>?) = size > 300
+        },
+    )
     private val titleLocks = Array(16) { Mutex() }
     private val gate = Semaphore(4)
     private val appsLock = Mutex()
+    private val availabilityLock = Mutex()
     @Volatile private var apps: Apps? = null
+    @Volatile private var availabilityWarmed = false
 
     private fun Apps.isCurrent() =
         System.currentTimeMillis() - at < APPS_TTL_MS &&
             registryVersion == AppRegistry.version.value &&
-            profileVersion == resolver.profileVersion.value
+            profileVersion == profileVersionProvider()
 
     private suspend fun installed() = appsLock.withLock {
         apps?.takeIf { it.isCurrent() } ?: withContext(Dispatchers.IO) {
             Apps(
-                resolver.profileApps(),
-                resolver.launchableApps().toMap(),
+                profileAppsProvider(),
+                launchableAppsProvider().toMap(),
                 System.currentTimeMillis(),
                 AppRegistry.version.value,
-                resolver.profileVersion.value,
+                profileVersionProvider(),
             )
         }.also { apps = it }
     }
 
-    /** Preîncarcă lista aplicațiilor instalate în memorie în timpul ecranului de pornire. */
+    /** Preîncarcă lista aplicațiilor instalate și disponibilitatea recentă din Room în timpul ecranului de pornire. */
     suspend fun warmInstalled() {
         installed()
+        warmAvailability()
     }
+
+    /** Pre-hidratează cache-ul de disponibilitate în memorie din cele mai recente înregistrări Room (idempotent). */
+    suspend fun warmAvailability() {
+        if (availabilityWarmed) return
+        availabilityLock.withLock {
+            if (availabilityWarmed) return
+            val rows = try {
+                withContext(Dispatchers.IO) { availabilityDao.recent(400) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return
+            }
+            val grouped = LinkedHashMap<String, MutableList<AvailabilityEntity>>()
+            for (entity in rows) {
+                val normalizedKey = normalizeAvailabilityKey(entity.mediaKey) ?: continue
+                grouped.getOrPut(normalizedKey) { mutableListOf() }.add(entity)
+            }
+            for ((normalizedKey, entities) in grouped) {
+                val markets = entities.mapNotNull { e ->
+                    val market = Market.entries.firstOrNull { it.code == e.market } ?: return@mapNotNull null
+                    MarketAvailability(
+                        market = market,
+                        link = e.link,
+                        flatrate = decodeProviders(e.flatrate),
+                        free = decodeProviders(e.free),
+                        rent = emptyList(),
+                        buy = emptyList(),
+                    )
+                }
+                if (markets.isEmpty()) continue
+                val maxAt = entities.maxOf { it.updatedAt }
+                synchronized(cache) {
+                    if (cache[normalizedKey] == null) {
+                        cache[normalizedKey] = CachedAvailability(markets, maxAt)
+                    }
+                }
+            }
+            availabilityWarmed = true
+        }
+    }
+
+    @VisibleForTesting
+    internal fun peekCachedAvailability(kind: TitleKind, id: Long): List<MarketAvailability>? =
+        cache["${kind.path}:$id"]?.value
 
     private fun key(request: PosterBadgeRequest) = request.titleId?.let { "${request.kind.path}:$it" }
 
@@ -114,30 +190,30 @@ class PosterBadges @Inject constructor(
             return select(policy, last, playback, prefs, installed, emptyList(), request.confirmedService)
         }
         val availability = lock.withLock {
-            val previous = cache.get(key)
+            val previous = cache[key]
             if (previous != null && System.currentTimeMillis() - previous.at < AVAILABILITY_TTL_MS) {
                 return@withLock previous.value
             }
             cachedRequest { catalog.watchAvailability(request.kind, id) }?.also {
-                cache.put(key, CachedAvailability(it, System.currentTimeMillis()))
+                cache[key] = CachedAvailability(it, System.currentTimeMillis())
             } ?: previous?.value.orEmpty()
         }
         return select(policy, last, playback, prefs, installed, availability, request.confirmedService)
     }
 
-    fun peekEpisodeTotal(id: Long): Int? = episodeTotals.get(id)?.count
+    fun peekEpisodeTotal(id: Long): Int? = episodeTotals[id]?.count
 
     suspend fun episodeTotal(id: Long): Int? {
         if (!catalog.isConfigured) return null
         val key = "${TitleKind.TV.path}:$id"
         return titleLocks[(key.hashCode() and Int.MAX_VALUE) % titleLocks.size].withLock {
-            val cached = episodeTotals.get(id)
+            val cached = episodeTotals[id]
             if (cached != null && System.currentTimeMillis() - cached.at < TmdbClient.DEFAULT_TTL) {
                 return@withLock cached.count
             }
             cachedRequest {
                 catalog.basic(TitleKind.TV, id, CatalogSettings()).episodeCount?.also {
-                    episodeTotals.put(id, CachedEpisodeTotal(it, System.currentTimeMillis()))
+                    episodeTotals[id] = CachedEpisodeTotal(it, System.currentTimeMillis())
                 }
             } ?: cached?.count
         }
@@ -189,5 +265,28 @@ class PosterBadges @Inject constructor(
     private companion object {
         const val APPS_TTL_MS = 60_000L
         const val AVAILABILITY_TTL_MS = 15 * 60_000L
+
+        fun decodeProviders(encoded: String): List<ProviderInfo> {
+            if (encoded.isBlank()) return emptyList()
+            return encoded.split('|').mapNotNull { token ->
+                val sep = token.indexOf(':')
+                if (sep <= 0 || sep >= token.lastIndex) return@mapNotNull null
+                val id = token.substring(0, sep).trim().toIntOrNull() ?: return@mapNotNull null
+                val name = token.substring(sep + 1).trim()
+                if (name.isEmpty()) return@mapNotNull null
+                ProviderInfo(id = id, name = name, logoUrl = null)
+            }
+        }
     }
+}
+
+internal fun normalizeAvailabilityKey(mediaKey: String): String? {
+    val (prefix, rawId) = when {
+        mediaKey.startsWith("movie:tmdb:") -> "movie:" to mediaKey.removePrefix("movie:tmdb:")
+        mediaKey.startsWith("tv:tmdb:") -> "tv:" to mediaKey.removePrefix("tv:tmdb:")
+        else -> return null
+    }
+    if (rawId.isEmpty() || !rawId.all(Char::isDigit)) return null
+    val id = rawId.toLongOrNull() ?: return null
+    return "$prefix$id"
 }

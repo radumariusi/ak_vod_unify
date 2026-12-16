@@ -11,8 +11,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import ro.ak.vodunify.core.catalog.CatalogRow
 import ro.ak.vodunify.core.catalog.HomeCatalog
 import ro.ak.vodunify.core.catalog.MovieReleaseEvent
@@ -44,8 +47,16 @@ data class HomeReleaseRefresh(val key: String, val at: Long)
  *    refacă de fiecare dată sute de cereri și decodări TMDb.
  */
 @Singleton
-class HomeSnapshotStore @Inject constructor(@ApplicationContext context: Context) {
-    private val file = File(context.filesDir, "home_snapshot.json")
+class HomeSnapshotStore internal constructor(
+    private val file: File,
+    private val saveDebounceMs: Long,
+) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(
+        file = File(context.filesDir, "home_snapshot.json"),
+        saveDebounceMs = SAVE_DEBOUNCE_MS,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeLock = Mutex()
     private var saveJob: Job? = null
@@ -57,10 +68,15 @@ class HomeSnapshotStore @Inject constructor(@ApplicationContext context: Context
     @Volatile private var loaded = false
 
     /** Ultimul ecran Acasă: din memorie sau, la prima deschidere după pornire, de pe disc. */
+    @OptIn(ExperimentalSerializationApi::class)
     suspend fun load(): HomeSnapshot? {
         if (loaded) return memory
         val fromDisk = withContext(Dispatchers.IO) {
-            runCatching { if (file.exists()) json.decodeFromString(HomeSnapshot.serializer(), file.readText()) else null }.getOrNull()
+            runCatching {
+                if (file.exists()) {
+                    file.inputStream().buffered().use { json.decodeFromStream(HomeSnapshot.serializer(), it) }
+                } else null
+            }.getOrNull()
         }
         loaded = true
         if (memory == null) memory = fromDisk
@@ -91,23 +107,33 @@ class HomeSnapshotStore @Inject constructor(@ApplicationContext context: Context
         }
     }
 
+    @OptIn(ExperimentalSerializationApi::class)
     private fun save(change: (HomeSnapshot) -> HomeSnapshot) {
         val next = change(memory ?: HomeSnapshot())
         if (next == memory) return
         memory = next
         saveJob?.cancel()
         saveJob = scope.launch {
-            delay(SAVE_DEBOUNCE_MS)
+            if (saveDebounceMs > 0L) delay(saveDebounceMs)
             writeLock.withLock {
                 val latest = memory ?: return@withLock
                 if (latest == written) return@withLock
                 runCatching {
                     val tmp = File(file.parentFile, file.name + ".tmp")
-                    tmp.writeText(json.encodeToString(HomeSnapshot.serializer(), latest))
-                    if (tmp.renameTo(file)) written = latest
+                    file.parentFile?.mkdirs()
+                    tmp.outputStream().buffered().use { json.encodeToStream(HomeSnapshot.serializer(), latest, it) }
+                    val moved = tmp.renameTo(file) || run {
+                        file.delete()
+                        tmp.renameTo(file)
+                    }
+                    if (moved) written = latest else tmp.delete()
                 }
             }
         }
+    }
+
+    internal suspend fun awaitPendingSave() {
+        saveJob?.join()
     }
 
     // ---------- Date de lansare, ținute în memorie ----------

@@ -311,8 +311,13 @@ class CatalogRepository @Inject constructor(
                 ),
             )
             // Episodul următor vine din detaliile serialului (păstrate în cache).
+            val gate = Semaphore(4)
             TmdbMappers.items(r.results, settings.language, TitleKind.TV).take(20).map { item ->
-                async { runCatching { releases(TitleKind.TV, item.id, settings) }.getOrNull() }
+                async {
+                    gate.withPermit {
+                        runCatching { releases(TitleKind.TV, item.id, settings) }.getOrNull()
+                    }
+                }
             }.awaitAll().filterNotNull()
         }
         val m = runCatching { upcoming.await() }.getOrDefault(emptyList()) + runCatching { recent.await() }.getOrDefault(emptyList())

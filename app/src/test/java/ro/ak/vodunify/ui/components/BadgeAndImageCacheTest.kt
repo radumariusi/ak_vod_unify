@@ -188,6 +188,43 @@ class BadgeAndImageCacheTest {
     }
 
     @Test
+    fun resolveActiveUnderlayPreventsDoubleAsyncImageForIdenticalPortraitUrl() {
+        val url = "https://image.tmdb.org/t/p/w500/same_portrait.jpg"
+        // Când underlayUrl == currentUrl (cazul PosterCard/PersonalPoster portrait), NU montăm al doilea AsyncImage
+        assertNull(
+            resolveActiveUnderlay(
+                isTargetLandscape = false,
+                currentSuccess = false,
+                lastSuccessModel = null,
+                underlayUrl = url,
+                currentUrl = url,
+            ),
+        )
+        // Chiar și dacă lastSuccessModel are același URL ca currentUrl, nu duplicăm
+        assertNull(
+            resolveActiveUnderlay(
+                isTargetLandscape = false,
+                currentSuccess = false,
+                lastSuccessModel = url,
+                underlayUrl = null,
+                currentUrl = url,
+            ),
+        )
+        // Când URL-ul anterior confirmat diferă de cel nou, underlay-ul rămâne activ
+        val prev = "https://image.tmdb.org/t/p/w500/prev_portrait.jpg"
+        assertEquals(
+            prev,
+            resolveActiveUnderlay(
+                isTargetLandscape = false,
+                currentSuccess = false,
+                lastSuccessModel = prev,
+                underlayUrl = url,
+                currentUrl = url,
+            ),
+        )
+    }
+
+    @Test
     fun resolveNetworkImagePlaceholderReturnsNeutralGrayWhenLandscapeAndLoading() {
         val bg = resolveNetworkImagePlaceholder(
             isFailed = false,

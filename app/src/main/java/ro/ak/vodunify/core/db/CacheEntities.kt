@@ -56,4 +56,7 @@ interface AvailabilityDao {
 
     @Query("SELECT * FROM availability WHERE mediaKey = :mediaKey")
     suspend fun forMedia(mediaKey: String): List<AvailabilityEntity>
+
+    @Query("SELECT * FROM availability ORDER BY updatedAt DESC LIMIT :limit")
+    suspend fun recent(limit: Int = 400): List<AvailabilityEntity>
 }

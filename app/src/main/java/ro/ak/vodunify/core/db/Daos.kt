@@ -21,6 +21,9 @@ interface MediaDao {
     @Query("SELECT * FROM media WHERE `key` = :key")
     suspend fun get(key: String): MediaEntity?
 
+    @Query("SELECT imdbId FROM media WHERE `key` = :key LIMIT 1")
+    suspend fun imdbId(key: String): String?
+
     @Query("SELECT COUNT(*) FROM media")
     fun count(): Flow<Int>
 }

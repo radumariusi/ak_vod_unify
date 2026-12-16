@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -23,6 +24,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +96,23 @@ internal fun fixedFocusPendingShrinkPx(
     leftNeighborSizesPx: List<Float>,
     unfocusedWidthPx: Float,
 ): Float = leftNeighborSizesPx.sumOf { (it - unfocusedWidthPx).coerceAtLeast(0f).toDouble() }.toFloat()
+
+/** Variantă fără alocări pe heap pentru bucla de cadru din [FixedFocusRow]. */
+internal fun fixedFocusPendingShrinkPx(
+    visible: List<LazyListItemInfo>,
+    targetIndex: Int,
+    unfocusedWidthPx: Float,
+): Float {
+    var sum = 0f
+    for (i in 0 until visible.size) {
+        val item = visible[i]
+        if (item.index < targetIndex) {
+            val extra = item.size.toFloat() - unfocusedWidthPx
+            if (extra > 0f) sum += extra
+        }
+    }
+    return sum
+}
 
 /**
  * Distanța reală rămasă până când marginea stângă a țintei ajunge la x = leadPad,
@@ -231,6 +250,8 @@ class FixedFocusRowScope internal constructor(
     private val getRowHasFocus: () -> Boolean = { false },
     private val getIsEntering: () -> Boolean = { false },
 ) {
+    private val itemModifiers = HashMap<Int, Modifier>()
+
     fun requester(index: Int): FocusRequester = requesterLookup(index)
 
     val focusedIndex: Int
@@ -247,8 +268,22 @@ class FixedFocusRowScope internal constructor(
 
     fun isSlotActive(index: Int): Boolean = index == getFocusedIndex()
 
-    fun itemModifier(index: Int): Modifier = Modifier.onFocusChanged {
-        if (it.hasFocus) onItemFocused(index)
+    @Composable
+    fun rememberIsSlotActive(index: Int): Boolean =
+        remember(this, index) { derivedStateOf { isSlotActive(index) } }.value
+
+    fun itemModifier(index: Int): Modifier = itemModifiers.getOrPut(index) {
+        Modifier.onFocusChanged {
+            if (it.hasFocus) onItemFocused(index)
+        }
+    }
+
+    internal fun pruneItemModifiers(maxCount: Int) {
+        if (maxCount <= 0) {
+            itemModifiers.clear()
+        } else if (itemModifiers.isNotEmpty()) {
+            itemModifiers.keys.removeAll { it >= maxCount }
+        }
     }
 }
 
@@ -306,18 +341,31 @@ fun FixedFocusRow(
     val pendingTarget = remember { arrayOfNulls<Int>(1) }
     val keyScrollJob = remember { arrayOfNulls<Job>(1) }
 
+    val rowScope = remember(requesterFor, handle) {
+        FixedFocusRowScope(
+            requesterLookup = requesterFor,
+            onItemFocused = { idx ->
+                if (pendingTarget[0] == idx) pendingTarget[0] = null
+                focusedIndex = idx
+                handle?.focusedIndex = idx
+                currentOnFocusedIndexChanged?.invoke(idx)
+            },
+            getFocusedIndex = { focusedIndex },
+            getRowHasFocus = { rowHasFocus },
+            getIsEntering = { currentIsEnteringRow || (currentIsReturningTarget && !rowHasFocus) },
+        )
+    }
+
     if (handle != null) {
-        SideEffect {
-            handle.listState = state
-            handle.isTv = spec.isTv
-            handle.hasFocus = rowHasFocus
-            handle.focusedIndex = focusedIndex
-            handle.onResetFocusedIndex = {
+        val resetFocusedIndexAction = remember(handle, state) {
+            {
                 pendingTarget[0] = null
                 keyScrollJob[0]?.cancel()
                 focusedIndex = 0
             }
-            handle.requestFocusAtStart = {
+        }
+        val requestFocusAtStartAction = remember(handle, state) {
+            {
                 val count = currentItemCount
                 if (count > 0 && state.layoutInfo.visibleItemsInfo.any { it.index == 0 }) {
                     runCatching {
@@ -328,6 +376,14 @@ fun FixedFocusRow(
                     false
                 }
             }
+        }
+        SideEffect {
+            handle.listState = state
+            handle.isTv = spec.isTv
+            handle.hasFocus = rowHasFocus
+            handle.focusedIndex = focusedIndex
+            handle.onResetFocusedIndex = resetFocusedIndexAction
+            handle.requestFocusAtStart = requestFocusAtStartAction
         }
         DisposableEffect(handle, state) {
             onDispose {
@@ -342,6 +398,7 @@ fun FixedFocusRow(
     }
 
     LaunchedEffect(itemCount) {
+        rowScope.pruneItemModifiers(itemCount)
         if (itemCount > 0) {
             if (focusedIndex >= itemCount) {
                 focusedIndex = itemCount - 1
@@ -402,10 +459,16 @@ fun FixedFocusRow(
                         while (true) {
                             val done = withFrameNanos { frameNanos ->
                                 val visible = state.layoutInfo.visibleItemsInfo
-                                val info = visible.firstOrNull { it.index == target }
-                                    ?: return@withFrameNanos true
-                                val leftNeighbors = visible.filter { it.index < target }.map { it.size.toFloat() }
-                                val pendingShrink = fixedFocusPendingShrinkPx(leftNeighbors, unfocusedWidthPx)
+                                var info: LazyListItemInfo? = null
+                                for (i in 0 until visible.size) {
+                                    val candidate = visible[i]
+                                    if (candidate.index == target) {
+                                        info = candidate
+                                        break
+                                    }
+                                }
+                                if (info == null) return@withFrameNanos true
+                                val pendingShrink = fixedFocusPendingShrinkPx(visible, target, unfocusedWidthPx)
                                 val currentTrue = info.offset.toFloat() - pendingShrink
                                 if (startNanos < 0L) {
                                     startNanos = frameNanos
@@ -455,21 +518,6 @@ fun FixedFocusRow(
         }
     }
 
-    val rowScope = remember(requesterFor) {
-        FixedFocusRowScope(
-            requesterLookup = requesterFor,
-            onItemFocused = { idx ->
-                if (pendingTarget[0] == idx) pendingTarget[0] = null
-                focusedIndex = idx
-                handle?.focusedIndex = idx
-                currentOnFocusedIndexChanged?.invoke(idx)
-            },
-            getFocusedIndex = { focusedIndex },
-            getRowHasFocus = { rowHasFocus },
-            getIsEntering = { currentIsEnteringRow || (currentIsReturningTarget && !rowHasFocus) },
-        )
-    }
-
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val leadPad = spec.screenPadding
         val trailPad = if (spec.isTv) {
@@ -477,82 +525,84 @@ fun FixedFocusRow(
         } else {
             spec.screenPadding
         }
-        val rowModifier = if (spec.isTv) {
-            Modifier
-                .fillMaxWidth()
-                .onFocusChanged {
-                    val has = it.hasFocus
-                    rowHasFocus = has
-                    rowHasFocusRef[0] = has
-                    handle?.hasFocus = has
-                }
-                .focusProperties {
-                    enter = {
-                        val count = currentItemCount
-                        if (count <= 0) {
-                            FocusRequester.Default
-                        } else {
-                            val idx = focusedIndex.coerceIn(0, count - 1)
-                            val isVisible = state.layoutInfo.visibleItemsInfo.any { it.index == idx }
-                            if (isVisible) requesterFor(idx) else FocusRequester.Default
-                        }
+        val rowModifier = remember(spec.isTv, state, scope, handle, requesterFor) {
+            if (spec.isTv) {
+                Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged {
+                        val has = it.hasFocus
+                        rowHasFocus = has
+                        rowHasFocusRef[0] = has
+                        handle?.hasFocus = has
                     }
-                }
-                .focusGroup()
-                .onPreviewKeyEvent { e ->
-                    val count = currentItemCount
-                    if (e.type != KeyEventType.KeyDown || count <= 0) return@onPreviewKeyEvent false
-                    val step = when (e.key) {
-                        Key.DirectionRight -> 1
-                        Key.DirectionLeft -> -1
-                        else -> return@onPreviewKeyEvent false
-                    }
-                    val base = pendingTarget[0] ?: focusedIndex
-                    val decision = fixedFocusStep(base, step, count)
-                    val next = decision.targetIndex ?: return@onPreviewKeyEvent decision.consumeEvent
-                    val req = requesterFor(next)
-                    val isVisible = state.layoutInfo.visibleItemsInfo.any { it.index == next }
-                    val focusedNow = if (isVisible) {
-                        runCatching {
-                            req.requestFocus()
-                            true
-                        }.getOrDefault(false)
-                    } else {
-                        false
-                    }
-                    keyScrollJob[0]?.cancel()
-                    if (focusedNow) {
-                        pendingTarget[0] = null
-                        focusedIndex = next
-                        handle?.focusedIndex = next
-                    } else {
-                        pendingTarget[0] = next
-                        keyScrollJob[0] = scope.launch {
-                            try {
-                                if (!rowHasFocusRef[0]) return@launch
-                                state.scrollToItem(next, 0)
-                                repeat(6) {
-                                    withFrameNanos { }
-                                    if (!rowHasFocusRef[0]) return@launch
-                                    val ok = runCatching {
-                                        req.requestFocus()
-                                        true
-                                    }.getOrDefault(false)
-                                    if (ok) {
-                                        focusedIndex = next
-                                        handle?.focusedIndex = next
-                                        return@launch
-                                    }
-                                }
-                            } finally {
-                                if (pendingTarget[0] == next) pendingTarget[0] = null
+                    .focusProperties {
+                        enter = {
+                            val count = currentItemCount
+                            if (count <= 0) {
+                                FocusRequester.Default
+                            } else {
+                                val idx = focusedIndex.coerceIn(0, count - 1)
+                                val isVisible = state.layoutInfo.visibleItemsInfo.any { it.index == idx }
+                                if (isVisible) requesterFor(idx) else FocusRequester.Default
                             }
                         }
                     }
-                    true
-                }
-        } else {
-            Modifier.fillMaxWidth()
+                    .focusGroup()
+                    .onPreviewKeyEvent { e ->
+                        val count = currentItemCount
+                        if (e.type != KeyEventType.KeyDown || count <= 0) return@onPreviewKeyEvent false
+                        val step = when (e.key) {
+                            Key.DirectionRight -> 1
+                            Key.DirectionLeft -> -1
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        val base = pendingTarget[0] ?: focusedIndex
+                        val decision = fixedFocusStep(base, step, count)
+                        val next = decision.targetIndex ?: return@onPreviewKeyEvent decision.consumeEvent
+                        val req = requesterFor(next)
+                        val isVisible = state.layoutInfo.visibleItemsInfo.any { it.index == next }
+                        val focusedNow = if (isVisible) {
+                            runCatching {
+                                req.requestFocus()
+                                true
+                            }.getOrDefault(false)
+                        } else {
+                            false
+                        }
+                        keyScrollJob[0]?.cancel()
+                        if (focusedNow) {
+                            pendingTarget[0] = null
+                            focusedIndex = next
+                            handle?.focusedIndex = next
+                        } else {
+                            pendingTarget[0] = next
+                            keyScrollJob[0] = scope.launch {
+                                try {
+                                    if (!rowHasFocusRef[0]) return@launch
+                                    state.scrollToItem(next, 0)
+                                    repeat(6) {
+                                        withFrameNanos { }
+                                        if (!rowHasFocusRef[0]) return@launch
+                                        val ok = runCatching {
+                                            req.requestFocus()
+                                            true
+                                        }.getOrDefault(false)
+                                        if (ok) {
+                                            focusedIndex = next
+                                            handle?.focusedIndex = next
+                                            return@launch
+                                        }
+                                    }
+                                } finally {
+                                    if (pendingTarget[0] == next) pendingTarget[0] = null
+                                }
+                            }
+                        }
+                        true
+                    }
+            } else {
+                Modifier.fillMaxWidth()
+            }
         }
 
         val renderLazyRow: @Composable () -> Unit = {
