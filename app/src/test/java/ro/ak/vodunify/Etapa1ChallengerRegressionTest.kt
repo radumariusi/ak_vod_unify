@@ -5,14 +5,16 @@ import androidx.compose.ui.focus.FocusRequester
 import java.io.ByteArrayInputStream
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -186,63 +188,96 @@ class Etapa1ChallengerRegressionTest {
     }
 
     @Test
-    fun omdbCancellingAllRatingWaitersAllowsSubsequentRequestToSucceed() = runTest {
-        server.enqueue(
-            MockResponse()
-                .setBody("""{"Response":"True","imdbRating":"8.2","imdbVotes":"100"}""")
-                .setBodyDelay(250, TimeUnit.MILLISECONDS),
-        )
-        server.enqueue(
-            MockResponse()
-                .setBody("""{"Response":"True","imdbRating":"8.3","imdbVotes":"200"}"""),
-        )
+    fun omdbCancellingAllRatingWaitersAllowsSubsequentRequestToSucceed() = runBlocking {
+        val calls = AtomicInteger(0)
+        val req1Arrived = CountDownLatch(1)
+        val releaseReq1 = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return if (calls.incrementAndGet() == 1) {
+                    req1Arrived.countDown()
+                    releaseReq1.await(5, TimeUnit.SECONDS)
+                    MockResponse().setBody("""{"Response":"True","imdbRating":"8.2","imdbVotes":"100"}""")
+                } else {
+                    MockResponse().setBody("""{"Response":"True","imdbRating":"8.3","imdbVotes":"200"}""")
+                }
+            }
+        }
         val client = OmdbClient(OkHttpClient(), baseUrl = server.url("/").toString())
 
-        val w1 = async { client.rating("tt50", "key") }
-        val w2 = async { client.rating("tt50", "key") }
-        delay(30)
-        w1.cancelAndJoin()
-        w2.cancelAndJoin()
+        try {
+            val w1 = async(Dispatchers.Default) { client.rating("tt50", "key") }
+            assertTrue(req1Arrived.await(5, TimeUnit.SECONDS))
+            val w2 = async(Dispatchers.Default) { client.rating("tt50", "key") }
+            Thread.sleep(40)
+            assertEquals(1, server.requestCount)
+            w1.cancelAndJoin()
+            w2.cancelAndJoin()
+            releaseReq1.countDown()
 
-        val fresh = client.rating("tt50", "key")
-        assertEquals(ImdbRating(8.3, 200), fresh)
-        assertEquals(2, server.requestCount)
+            val fresh = client.rating("tt50", "key")
+            assertEquals(ImdbRating(8.3, 200), fresh)
+            assertEquals(2, server.requestCount)
+        } finally {
+            releaseReq1.countDown()
+        }
     }
 
     @Test
-    fun omdbCancellingOneSeasonWaiterPreservesSiblingAndAllCancelledAllowsRetry() = runTest {
-        server.enqueue(
-            MockResponse()
-                .setBody("""{"Response":"True","Episodes":[{"Episode":"1","imdbRating":"7.8"}]}""")
-                .setBodyDelay(150, TimeUnit.MILLISECONDS),
-        )
-        server.enqueue(
-            MockResponse()
-                .setBody("""{"Response":"True","Episodes":[{"Episode":"1","imdbRating":"8.4"}]}""")
-                .setBodyDelay(250, TimeUnit.MILLISECONDS),
-        )
-        server.enqueue(
-            MockResponse()
-                .setBody("""{"Response":"True","Episodes":[{"Episode":"1","imdbRating":"8.6"}]}"""),
-        )
+    fun omdbCancellingOneSeasonWaiterPreservesSiblingAndAllCancelledAllowsRetry() = runBlocking {
+        val calls = AtomicInteger(0)
+        val s1Arrived = CountDownLatch(1)
+        val releaseS1 = CountDownLatch(1)
+        val s2Arrived = CountDownLatch(1)
+        val releaseS2 = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (calls.incrementAndGet()) {
+                    1 -> {
+                        s1Arrived.countDown()
+                        releaseS1.await(5, TimeUnit.SECONDS)
+                        MockResponse().setBody("""{"Response":"True","Episodes":[{"Episode":"1","imdbRating":"7.8"}]}""")
+                    }
+                    2 -> {
+                        s2Arrived.countDown()
+                        releaseS2.await(5, TimeUnit.SECONDS)
+                        MockResponse().setBody("""{"Response":"True","Episodes":[{"Episode":"1","imdbRating":"8.4"}]}""")
+                    }
+                    else -> {
+                        MockResponse().setBody("""{"Response":"True","Episodes":[{"Episode":"1","imdbRating":"8.6"}]}""")
+                    }
+                }
+            }
+        }
         val client = OmdbClient(OkHttpClient(), baseUrl = server.url("/").toString())
 
-        val s1 = async { client.seasonRatings("tt60", 1, "key") }
-        val s2 = async { client.seasonRatings("tt60", 1, "key") }
-        delay(25)
-        s1.cancelAndJoin()
-        assertEquals(mapOf(1 to 7.8), s2.await())
-        assertEquals(1, server.requestCount)
+        try {
+            val s1 = async(Dispatchers.Default) { client.seasonRatings("tt60", 1, "key") }
+            assertTrue(s1Arrived.await(5, TimeUnit.SECONDS))
+            val s2 = async(Dispatchers.Default) { client.seasonRatings("tt60", 1, "key") }
+            Thread.sleep(40)
+            assertEquals(1, server.requestCount)
+            s1.cancelAndJoin()
+            releaseS1.countDown()
+            assertEquals(mapOf(1 to 7.8), s2.await())
+            assertEquals(1, server.requestCount)
 
-        // Acum anulăm toți așteptătorii pentru sezonul 2, apoi verificăm că următoarea cerere reușește.
-        val a = async { client.seasonRatings("tt60", 2, "key") }
-        val b = async { client.seasonRatings("tt60", 2, "key") }
-        delay(25)
-        a.cancelAndJoin()
-        b.cancelAndJoin()
+            // Acum anulăm toți așteptătorii pentru sezonul 2, apoi verificăm că următoarea cerere reușește.
+            val a = async(Dispatchers.Default) { client.seasonRatings("tt60", 2, "key") }
+            assertTrue(s2Arrived.await(5, TimeUnit.SECONDS))
+            val b = async(Dispatchers.Default) { client.seasonRatings("tt60", 2, "key") }
+            Thread.sleep(40)
+            assertEquals(2, server.requestCount)
+            a.cancelAndJoin()
+            b.cancelAndJoin()
+            releaseS2.countDown()
 
-        assertEquals(mapOf(1 to 8.6), client.seasonRatings("tt60", 2, "key"))
-        assertEquals(3, server.requestCount)
+            assertEquals(mapOf(1 to 8.6), client.seasonRatings("tt60", 2, "key"))
+            assertEquals(3, server.requestCount)
+        } finally {
+            releaseS1.countDown()
+            releaseS2.countDown()
+        }
     }
 
     @Test
