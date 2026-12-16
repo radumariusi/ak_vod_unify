@@ -15,21 +15,13 @@
 # Hilt @EntryPoint (accesate din ContentProvider / Workers prin EntryPointAccessors).
 -keep @dagger.hilt.EntryPoint interface * { *; }
 
-# kotlinx.serialization (păstrăm câmpurile, constructorii de deserializare, Companion, serializer() și enum-urile, permițând R8 să optimizeze metodele).
--keep,includedescriptorclasses @kotlinx.serialization.Serializable class ro.ak.vodunify.** {
-    <fields>;
-    public <init>(...);
-}
+# kotlinx.serialization (păstrăm clasele @Serializable din aplicație și serializatoarele generate).
+-keep @kotlinx.serialization.Serializable class ro.ak.vodunify.** { *; }
 -keepclassmembers class ro.ak.vodunify.** {
     *** Companion;
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep class ro.ak.vodunify.**$*serializer { *; }
--keepclassmembers enum ro.ak.vodunify.** {
-    <fields>;
-    public static **[] values();
-    public static ** valueOf(java.lang.String);
-}
 -keepclassmembers class kotlinx.serialization.json.** { *** Companion; }
 -keepclasseswithmembers class ** { kotlinx.serialization.KSerializer serializer(...); }
 

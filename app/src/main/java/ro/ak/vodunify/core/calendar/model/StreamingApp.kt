@@ -38,8 +38,8 @@ data class StreamingApp(
         }
     }
 
-    private companion object {
-        val NON_WORD = Regex("[^a-z0-9+]+")
+    companion object {
+        private val NON_WORD = Regex("[^a-z0-9+]+")
     }
 }
 
