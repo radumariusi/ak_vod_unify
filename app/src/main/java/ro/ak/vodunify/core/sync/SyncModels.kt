@@ -16,6 +16,7 @@ import ro.ak.vodunify.core.playback.PosterBadgeMode
 import ro.ak.vodunify.core.playback.PosterBadgePolicy
 import ro.ak.vodunify.core.playback.PosterBadgeSettings
 import ro.ak.vodunify.core.playback.PosterStage
+import ro.ak.vodunify.core.prefs.HomeRowsConfig
 import ro.ak.vodunify.core.prefs.Market
 
 @Serializable
@@ -33,6 +34,7 @@ data class SyncSnapshot(
     val watchlistDeletions: Map<String, Long> = emptyMap(),
     val calendar: SyncedCalendarState? = null,
     val serviceProfile: SyncedServiceProfile? = null,
+    val homeRows: HomeRowsConfig? = null,
 ) {
     companion object {
         const val CURRENT_VERSION = 1

@@ -16,7 +16,14 @@ data class ProviderAvailability(
 
 /** IMDb rating as reported by OMDb. */
 @Serializable
-data class ImdbRating(val rating: Double, val votes: Int)
+data class ImdbRating(
+    val rating: Double,
+    val votes: Int,
+    val rottenTomatoes: Int? = null,
+    val metacritic: Int? = null,
+    val rated: String? = null,
+    val awards: String? = null,
+)
 
 /** One episode in the calendar, with its release time already in Romania time. */
 @Serializable

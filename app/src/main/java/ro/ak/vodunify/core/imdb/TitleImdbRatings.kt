@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import ro.ak.vodunify.core.calendar.android.CalendarRepository
 import ro.ak.vodunify.core.calendar.android.OmdbAnswer
+import ro.ak.vodunify.core.calendar.omdb.OmdbExtras
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.catalog.mediaKey
 import ro.ak.vodunify.core.db.MediaDao
@@ -72,13 +73,45 @@ class TitleImdbRatings internal constructor(
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Double>?) = size > MAX_SESSION_CACHE
         },
     )
-    private val inFlight = ConcurrentHashMap<String, Deferred<Double?>>()
+    private val knownExtras = Collections.synchronizedMap(
+        object : LinkedHashMap<String, ExtrasSlot>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ExtrasSlot>?) = size > MAX_SESSION_CACHE
+        },
+    )
+    private val inFlight = ConcurrentHashMap<String, Deferred<LookupResult?>>()
     private val diskCache = HashMap<String, DiskEntry>()
 
     @Volatile private var loaded = false
     private var saveJob: Job? = null
 
-    private data class DiskEntry(val rating: Double, val at: Long, val tmdbKey: String? = null)
+    private class ExtrasSlot(val value: OmdbExtras?)
+
+    private data class LookupResult(val rating: Double, val extras: OmdbExtras?)
+
+    private data class DiskEntry(
+        val rating: Double,
+        val at: Long,
+        val tmdbKey: String? = null,
+        val rottenTomatoes: Int? = null,
+        val metacritic: Int? = null,
+        val rated: String? = null,
+        val awards: String? = null,
+    ) {
+        fun hasExtras(): Boolean =
+            rottenTomatoes != null || metacritic != null || rated != null || awards != null
+
+        fun toExtras(): OmdbExtras? {
+            val imdb = rating.takeIf { it > 0 }
+            if (imdb == null && !hasExtras()) return null
+            return OmdbExtras(
+                imdbRating = imdb,
+                rottenTomatoes = rottenTomatoes,
+                metacritic = metacritic,
+                rated = rated,
+                awards = awards,
+            )
+        }
+    }
 
     init {
         ioScope.launch { ensureLoaded() }
@@ -91,20 +124,33 @@ class TitleImdbRatings internal constructor(
     suspend fun rating(kind: TitleKind, id: Long): Double? {
         val key = "${kind.path}:$id"
         known[key]?.let { return it.takeIf { r -> r > 0 } }
+        return resolveLookup(kind, id, key)?.rating?.takeIf { it > 0 }
+    }
 
+    /** Datele extinse OMDb (RT, Metacritic, clasificare vârstă, premii) partajate cu [rating], fără apeluri extra. */
+    suspend fun extras(kind: TitleKind, id: Long): OmdbExtras? {
+        val key = "${kind.path}:$id"
+        knownExtras[key]?.let { return it.value }
+        return resolveLookup(kind, id, key)?.extras
+    }
+
+    private suspend fun resolveLookup(kind: TitleKind, id: Long, key: String): LookupResult? {
         val existing = inFlight[key]
-        if (existing != null) return existing.await()?.takeIf { r -> r > 0 }
+        if (existing != null) return existing.await()
 
-        val deferred = CompletableDeferred<Double?>()
+        val deferred = CompletableDeferred<LookupResult?>()
         val winner = inFlight.putIfAbsent(key, deferred)
-        if (winner != null) return winner.await()?.takeIf { r -> r > 0 }
+        if (winner != null) return winner.await()
 
         return try {
             val result = withContext(Dispatchers.IO) {
-                lookup(kind, id, key)?.also { known[key] = it }
+                lookup(kind, id, key)?.also {
+                    known[key] = it.rating
+                    knownExtras[key] = ExtrasSlot(it.extras)
+                }
             }
             deferred.complete(result)
-            result?.takeIf { it > 0 }
+            result
         } catch (t: Throwable) {
             deferred.completeExceptionally(t)
             throw t
@@ -113,16 +159,27 @@ class TitleImdbRatings internal constructor(
         }
     }
 
-    /** Nota (0 = OMDb nu are notă) sau null = nu se știe încă (fără cheie, fără rețea). */
-    private suspend fun lookup(kind: TitleKind, id: Long, key: String): Double? {
+    /** Nota (0 = OMDb nu are notă) + datele extinse, sau null = nu se știe încă (fără cheie, fără rețea). */
+    private suspend fun lookup(kind: TitleKind, id: Long, key: String): LookupResult? {
         if (!tmdb.isConfigured) return null
         val imdb = resolveImdbId(kind, id, key) ?: return null
-        cached(imdb, tmdbKey = key)?.let { return it }
+        cached(imdb, tmdbKey = key)?.let { entry ->
+            return LookupResult(entry.rating, entry.toExtras())
+        }
         val answer = gate.withPermit { runCatching { fetchImdbRating(imdb) }.getOrNull() } ?: return null
         if (!answer.answered) return null
         val rating = answer.rating ?: 0.0
-        putCached(imdb, rating, System.currentTimeMillis(), tmdbKey = key)
-        return rating
+        val entry = DiskEntry(
+            rating = rating,
+            at = System.currentTimeMillis(),
+            tmdbKey = key,
+            rottenTomatoes = answer.rottenTomatoes,
+            metacritic = answer.metacritic,
+            rated = answer.rated,
+            awards = answer.awards,
+        )
+        putCached(imdb, entry)
+        return LookupResult(rating, entry.toExtras())
     }
 
     private suspend fun resolveImdbId(kind: TitleKind, id: Long, key: String): String? {
@@ -149,29 +206,31 @@ class TitleImdbRatings internal constructor(
         return fromTmdb
     }
 
-    /** Nota păstrată (0 = OMDb a spus că nu are notă), dacă nu e prea veche. */
-    private fun cached(imdb: String, tmdbKey: String): Double? {
+    /** Intrarea păstrată, dacă nu e prea veche. */
+    private fun cached(imdb: String, tmdbKey: String): DiskEntry? {
         ensureLoaded()
         val now = System.currentTimeMillis()
         synchronized(storeLock) {
             val e = diskCache[imdb] ?: return null
-            val ttl = if (e.rating > 0) HIT_TTL_MS else MISS_TTL_MS
+            val ttl = if (e.rating > 0 || e.hasExtras()) HIT_TTL_MS else MISS_TTL_MS
             if (now - e.at < ttl) {
                 if (e.tmdbKey.isNullOrBlank() && tmdbKey.isNotBlank()) {
-                    diskCache[imdb] = e.copy(tmdbKey = tmdbKey)
+                    val updated = e.copy(tmdbKey = tmdbKey)
+                    diskCache[imdb] = updated
                     scheduleSaveLocked()
+                    return updated
                 }
-                return e.rating
+                return e
             }
             diskCache.remove(imdb)
             return null
         }
     }
 
-    private fun putCached(imdb: String, rating: Double, at: Long, tmdbKey: String) {
+    private fun putCached(imdb: String, entry: DiskEntry) {
         ensureLoaded()
         synchronized(storeLock) {
-            diskCache[imdb] = DiskEntry(rating, at, tmdbKey)
+            diskCache[imdb] = entry
             scheduleSaveLocked()
         }
     }
@@ -195,10 +254,20 @@ class TitleImdbRatings internal constructor(
                 runCatching {
                     diskFile.forEachLine { line ->
                         val parsed = parseImdbTsvLine(line, now, HIT_TTL_MS, MISS_TTL_MS) ?: return@forEachLine
-                        diskCache[parsed.imdbId] = DiskEntry(parsed.rating, parsed.fetchedAt, parsed.tmdbKey)
+                        val entry = DiskEntry(
+                            rating = parsed.rating,
+                            at = parsed.fetchedAt,
+                            tmdbKey = parsed.tmdbKey,
+                            rottenTomatoes = parsed.rottenTomatoes,
+                            metacritic = parsed.metacritic,
+                            rated = parsed.rated,
+                            awards = parsed.awards,
+                        )
+                        diskCache[parsed.imdbId] = entry
                         val key = parsed.tmdbKey
                         if (!key.isNullOrBlank()) {
                             known.putIfAbsent(key, parsed.rating)
+                            knownExtras.putIfAbsent(key, ExtrasSlot(entry.toExtras()))
                             ids.putIfAbsent(key, parsed.imdbId)
                         }
                     }
@@ -232,13 +301,26 @@ class TitleImdbRatings internal constructor(
         val iter = diskCache.entries.iterator()
         while (iter.hasNext()) {
             val e = iter.next().value
-            val ttl = if (e.rating > 0) HIT_TTL_MS else MISS_TTL_MS
+            val ttl = if (e.rating > 0 || e.hasExtras()) HIT_TTL_MS else MISS_TTL_MS
             if (now - e.at >= ttl) iter.remove()
         }
         runCatching {
             diskTmp.bufferedWriter().use { out ->
                 diskCache.forEach { (imdb, e) ->
-                    out.append(formatImdbTsvLine(ImdbTsvRecord(imdb, e.rating, e.at, e.tmdbKey))).append('\n')
+                    out.append(
+                        formatImdbTsvLine(
+                            ImdbTsvRecord(
+                                imdbId = imdb,
+                                rating = e.rating,
+                                fetchedAt = e.at,
+                                tmdbKey = e.tmdbKey,
+                                rottenTomatoes = e.rottenTomatoes,
+                                metacritic = e.metacritic,
+                                rated = e.rated,
+                                awards = e.awards,
+                            ),
+                        ),
+                    ).append('\n')
                 }
             }
             if (!diskTmp.renameTo(diskFile)) diskTmp.copyTo(diskFile, overwrite = true)
@@ -260,6 +342,10 @@ internal data class ImdbTsvRecord(
     val rating: Double,
     val fetchedAt: Long,
     val tmdbKey: String? = null,
+    val rottenTomatoes: Int? = null,
+    val metacritic: Int? = null,
+    val rated: String? = null,
+    val awards: String? = null,
 )
 
 internal fun parseImdbTsvLine(
@@ -273,14 +359,43 @@ internal fun parseImdbTsvLine(
     val id = parts[0].takeIf { it.isNotBlank() } ?: return null
     val rating = parts[1].toDoubleOrNull() ?: return null
     val at = parts[2].toLongOrNull() ?: return null
-    val ttl = if (rating > 0) hitTtlMs else missTtlMs
-    if (now - at >= ttl) return null
     val tmdbKey = parts.getOrNull(3)?.takeIf { it.isNotBlank() }
-    return ImdbTsvRecord(id, rating, at, tmdbKey)
+    val rottenTomatoes = parts.getOrNull(4)?.trim()?.toIntOrNull()?.takeIf { it in 0..100 }
+    val metacritic = parts.getOrNull(5)?.trim()?.toIntOrNull()?.takeIf { it in 0..100 }
+    val rated = parts.getOrNull(6)?.trim()?.takeIf { it.isNotBlank() }
+    val awards = parts.getOrNull(7)?.trim()?.takeIf { it.isNotBlank() }
+    val hasExtras = rottenTomatoes != null || metacritic != null || rated != null || awards != null
+    val ttl = if (rating > 0 || hasExtras) hitTtlMs else missTtlMs
+    if (now - at >= ttl) return null
+    return ImdbTsvRecord(
+        imdbId = id,
+        rating = rating,
+        fetchedAt = at,
+        tmdbKey = tmdbKey,
+        rottenTomatoes = rottenTomatoes,
+        metacritic = metacritic,
+        rated = rated,
+        awards = awards,
+    )
 }
+
+private fun sanitizeTsvText(raw: String?): String =
+    raw?.replace('\t', ' ')?.replace('\r', ' ')?.replace('\n', ' ')?.trim().orEmpty()
 
 internal fun formatImdbTsvLine(record: ImdbTsvRecord): String = buildString {
     append(record.imdbId).append('\t').append(record.rating).append('\t').append(record.fetchedAt)
     val key = record.tmdbKey
-    if (!key.isNullOrBlank()) append('\t').append(key)
+    val hasExtras = record.rottenTomatoes != null ||
+        record.metacritic != null ||
+        !record.rated.isNullOrBlank() ||
+        !record.awards.isNullOrBlank()
+    if (!hasExtras) {
+        if (!key.isNullOrBlank()) append('\t').append(key)
+    } else {
+        append('\t').append(key.orEmpty())
+        append('\t').append(record.rottenTomatoes?.toString().orEmpty())
+        append('\t').append(record.metacritic?.toString().orEmpty())
+        append('\t').append(sanitizeTsvText(record.rated))
+        append('\t').append(sanitizeTsvText(record.awards))
+    }
 }

@@ -1,5 +1,6 @@
 package ro.ak.vodunify.ui.navigation
 
+import android.content.Intent
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.offset
@@ -92,8 +93,17 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import ro.ak.vodunify.core.calendar.android.CalendarWork
+import ro.ak.vodunify.core.calendar.android.TodayChannel
 import ro.ak.vodunify.ui.calendar.CalendarScreen
+import ro.ak.vodunify.ui.components.openUrl
+import ro.ak.vodunify.ui.discover.DiscoverNavigator
+import ro.ak.vodunify.ui.watch.WatchChooserHost
+import ro.ak.vodunify.ui.watch.WatchChooserViewModel
 import ro.ak.vodunify.ui.components.BackdropState
 import ro.ak.vodunify.ui.components.Button
 import ro.ak.vodunify.ui.components.ExpireFocusRestore
@@ -126,18 +136,40 @@ import ro.ak.vodunify.ui.components.TitleMenuViewModel
 
 internal val LocalTabTopFocus = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
 
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+internal interface NavigationEntryPoint {
+    fun discoverNavigator(): DiscoverNavigator
+}
+
 @android.annotation.SuppressLint("RestrictedApi")
 @Composable
-fun AppNavigation() {
+fun AppNavigation(incomingIntent: Intent? = null) {
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val current = backStack?.destination?.route
     val isTopLevel = current == null || current in TopDestinationByRoute
 
+    val context = LocalContext.current
+    val activity = context as? android.app.Activity
+    val discoverNavigator = remember(context) {
+        EntryPointAccessors.fromApplication(context.applicationContext, NavigationEntryPoint::class.java)
+            .discoverNavigator()
+    }
     val titleMenu: TitleMenuViewModel = hiltViewModel()
-    val actions = remember(nav) {
+    val chooser: WatchChooserViewModel = hiltViewModel()
+    val actions = remember(nav, titleMenu, discoverNavigator) {
         CatalogActions(
             titleMenu = titleMenu::open,
+            playTitle = { item -> titleMenu.playItem(item) },
+            playEpisode = { item, season, episode, episodeTitle ->
+                titleMenu.playItem(item, season, episode, episodeTitle)
+            },
+            openWatchChooser = { item -> titleMenu.chooseWhereFor(item) },
+            openDiscoverGenre = { genre ->
+                discoverNavigator.openGenre(genre)
+                nav.navigateTop(TopDestination.DISCOVER)
+            },
             openTitle = { kind, id -> nav.navigate(Routes.title(kind, id)) },
             openPerson = { id -> nav.navigate(Routes.person(id)) },
             openStudio = { kind, id -> nav.navigate(Routes.studio(kind, id)) },
@@ -149,14 +181,47 @@ fun AppNavigation() {
     var splashVisible by rememberSaveable { mutableStateOf(true) }
     var homeReady by remember { mutableStateOf(false) }
 
-    // Notificarea / canalul „Azi apare” deschid direct Calendarul.
-    val activity = LocalContext.current as? android.app.Activity
-    LaunchedEffect(activity) {
-        val intent = activity?.intent
-        if (intent?.getBooleanExtra(CalendarWork.EXTRA_OPEN_CALENDAR, false) == true) {
+    val watchRequest by titleMenu.watchRequest.collectAsStateWithLifecycle()
+    val trailerUrl by titleMenu.trailerUrl.collectAsStateWithLifecycle()
+    LaunchedEffect(watchRequest) {
+        watchRequest?.let { target ->
+            chooser.open(target.request, target.availability, direct = target.direct)
+            titleMenu.consumeWatchRequest()
+        }
+    }
+    LaunchedEffect(trailerUrl) {
+        trailerUrl?.let { url ->
+            context.openUrl(url)
+            titleMenu.consumeTrailerUrl()
+        }
+    }
+
+    // Notificarea / canalul „Azi apare” / Watch Next deschid direct pagina titlului sau Calendarul.
+    val observedIntent = incomingIntent ?: activity?.intent
+    LaunchedEffect(observedIntent) {
+        val intent = observedIntent ?: return@LaunchedEffect
+        val rawItem = intent.getStringExtra(TodayChannel.EXTRA_ITEM)
+        val openCalendar = intent.getBooleanExtra(CalendarWork.EXTRA_OPEN_CALENDAR, false)
+        if (rawItem != null || openCalendar) {
+            intent.removeExtra(TodayChannel.EXTRA_ITEM)
             intent.removeExtra(CalendarWork.EXTRA_OPEN_CALENDAR)
             splashVisible = false
-            nav.navigateTop(TopDestination.CALENDAR)
+            val target = TodayChannel.parseItemTarget(rawItem)
+            if (target != null) {
+                val entry = nav.currentBackStackEntry
+                val useSingleTop = shouldUseSingleTopForTitleIntent(
+                    currentRoute = entry?.destination?.route,
+                    currentKindPath = entry?.arguments?.getString("kind"),
+                    currentId = entry?.arguments?.getLong("id"),
+                    targetKind = target.first,
+                    targetId = target.second,
+                )
+                nav.navigate(Routes.title(target.first, target.second)) {
+                    launchSingleTop = useSingleTop
+                }
+            } else if (openCalendar) {
+                nav.navigateTop(TopDestination.CALENDAR)
+            }
         }
     }
 
@@ -232,6 +297,7 @@ fun AppNavigation() {
     }
 
     TitleMenuHost(titleMenu, onOpen = { kind, id -> nav.navigate(Routes.title(kind, id)) })
+    WatchChooserHost(chooser)
 
     val badgesModel: PosterBadgesViewModel = hiltViewModel()
     val playbackState = badgesModel.playbackSettings.collectAsStateWithLifecycle(initialValue = PlaybackSettings())
@@ -545,3 +611,14 @@ private val TopBarScrim = Brush.verticalGradient(listOf(Color(0xB3000000), Color
 
 internal const val MIN_SPLASH_MS = 1_500L
 internal const val MAX_SPLASH_MS = 15_000L
+
+internal fun shouldUseSingleTopForTitleIntent(
+    currentRoute: String?,
+    currentKindPath: String?,
+    currentId: Long?,
+    targetKind: TitleKind,
+    targetId: Long,
+): Boolean =
+    currentRoute == Routes.TITLE &&
+        currentKindPath == targetKind.path &&
+        currentId == targetId

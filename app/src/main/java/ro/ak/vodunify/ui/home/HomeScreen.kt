@@ -101,9 +101,13 @@ import ro.ak.vodunify.ui.components.HomeRowFocus
 import ro.ak.vodunify.ui.components.TrackScrollState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.core.playback.PosterBadge
 import ro.ak.vodunify.core.playback.ServiceBadge
+import ro.ak.vodunify.core.playback.StreamingService
+import ro.ak.vodunify.core.prefs.HomeRowsConfig
+import ro.ak.vodunify.core.prefs.UiPrefs
+import ro.ak.vodunify.core.prefs.groupForRuntimeRowId
+import ro.ak.vodunify.core.prefs.resolvedOrder
 import ro.ak.vodunify.ui.components.RatingChip
 import ro.ak.vodunify.ui.components.TitleBackdrop
 import ro.ak.vodunify.ui.components.TitleRow
@@ -124,38 +128,121 @@ fun HomeScreen(
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshApps(force = false) }
     val personal by viewModel.personal.collectAsStateWithLifecycle()
+    val becauseRows by viewModel.becauseRows.collectAsStateWithLifecycle()
+    val homeRowsConfig by UiPrefs.homeRows.collectAsStateWithLifecycle()
+    val installedServices by viewModel.installedServices.collectAsStateWithLifecycle()
     val sync by viewModel.syncStatus.collectAsStateWithLifecycle()
     val paging by viewModel.rowPaging.collectAsStateWithLifecycle()
     val personalRows = remember(personal, sync, viewModel) { personalHomeRows(personal, sync, viewModel::syncNow) }
     val catalog = (state as? LoadState.Data)?.value ?: EmptyCatalog
-    val firstHeroTarget = remember(personal, catalog) {
-        personal.continueMovies.firstOrNull()?.let { focusedTitle(it, wideBadge(it)) }
-            ?: personal.continueShows.firstOrNull()?.let { focusedTitle(it, wideBadge(it)) }
-            ?: personal.newMovies.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) }
-            ?: personal.newEpisodes.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) }
-            ?: personal.soonMovies.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) }
-            ?: personal.soonEpisodes.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) }
-            ?: catalog.rows.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()?.let { FocusedTitle.of(it) }
+    val firstHeroTarget = remember(personal, becauseRows, catalog, homeRowsConfig, installedServices) {
+        firstVisibleHeroTarget(personal, becauseRows, catalog, homeRowsConfig, installedServices)
     }
     val statusRow = when (val current = state) {
         LoadState.Loading -> HomeRow("home-loading", false, data = current) { LoadingPanel() }
         is LoadState.Failed -> HomeRow("home-error", true, data = current) { ErrorPanel(current.error, onRetry = viewModel::retry) }
         is LoadState.Data -> null
     }
-    HomeContent(catalog, personal, personalRows, statusRow, paging, viewModel, personalReady = personal.state != PersonalState.LOADING, splashVisible = splashVisible, firstHeroTarget = firstHeroTarget)
+    HomeContent(
+        catalog = catalog,
+        personal = personal,
+        personalRows = personalRows,
+        becauseRows = becauseRows,
+        homeRowsConfig = homeRowsConfig,
+        installedServices = installedServices,
+        statusRow = statusRow,
+        paging = paging,
+        viewModel = viewModel,
+        personalReady = personal.state != PersonalState.LOADING,
+        splashVisible = splashVisible,
+        firstHeroTarget = firstHeroTarget,
+    )
 }
 
 private val EmptyCatalog = HomeCatalog(emptyList(), emptyList())
 
-private fun homeRowPreviewMedia(rowKey: String, personal: PersonalRows, catalog: HomeCatalog): Pair<Boolean, Sequence<String?>> {
+private val TOP_STATUS_KEYS = setOf("personal", "p_empty")
+private val BOTTOM_STATUS_KEYS = setOf("p_sync_failed", "home-loading", "home-error")
+
+private fun orderAndFilterHomeRows(
+    rows: List<HomeRow>,
+    config: HomeRowsConfig,
+    installedServices: List<StreamingService>,
+): List<HomeRow> {
+    val orderIndex = config.resolvedOrder(installedServices)
+        .withIndex()
+        .associate { (idx, id) -> id to idx }
+    val top = mutableListOf<HomeRow>()
+    val content = mutableListOf<Pair<Int, HomeRow>>()
+    val bottom = mutableListOf<HomeRow>()
+    for (row in rows) {
+        when (row.key) {
+            in TOP_STATUS_KEYS -> top += row
+            in BOTTOM_STATUS_KEYS -> bottom += row
+            else -> {
+                val groupId = config.groupForRuntimeRowId(row.key)
+                if (groupId != null && groupId in config.hidden) continue
+                val rank = groupId?.let { orderIndex[it] } ?: Int.MAX_VALUE
+                content += rank to row
+            }
+        }
+    }
+    return top + content.sortedBy { it.first }.map { it.second } + bottom
+}
+
+private fun firstVisibleHeroTarget(
+    personal: PersonalRows,
+    becauseRows: List<CatalogRow>,
+    catalog: HomeCatalog,
+    config: HomeRowsConfig,
+    installedServices: List<StreamingService>,
+): FocusedTitle? {
+    val candidates = buildList<Pair<String, () -> FocusedTitle?>> {
+        add("p_continue_movies" to { personal.continueMovies.firstOrNull()?.let { focusedTitle(it, wideBadge(it)) } })
+        add("p_continue_shows" to { personal.continueShows.firstOrNull()?.let { focusedTitle(it, wideBadge(it)) } })
+        add("p_up_next" to { personal.upNextShows.firstOrNull()?.let { focusedTitle(it, wideBadge(it)) } })
+        becauseRows.forEach { row ->
+            add(row.id to { row.items.firstOrNull()?.let { FocusedTitle.of(it) } })
+        }
+        add("p_new_movies" to { personal.newMovies.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) } })
+        add("p_new_episodes" to { personal.newEpisodes.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) } })
+        add("p_soon_movies" to { personal.soonMovies.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) } })
+        add("p_soon_episodes" to { personal.soonEpisodes.firstOrNull()?.let { focusedTitle(it, releaseBadge(it)) } })
+        catalog.rows.forEach { row ->
+            add(row.id to { row.items.firstOrNull()?.let { FocusedTitle.of(it) } })
+        }
+    }
+    val orderIndex = config.resolvedOrder(installedServices)
+        .withIndex()
+        .associate { (idx, id) -> id to idx }
+    val ordered = candidates.mapNotNull { (key, provider) ->
+        val groupId = config.groupForRuntimeRowId(key)
+        if (groupId != null && groupId in config.hidden) return@mapNotNull null
+        val rank = groupId?.let { orderIndex[it] } ?: Int.MAX_VALUE
+        rank to provider
+    }.sortedBy { it.first }
+    for ((_, provider) in ordered) {
+        provider()?.let { return it }
+    }
+    return null
+}
+
+private fun homeRowPreviewMedia(
+    rowKey: String,
+    personal: PersonalRows,
+    becauseRows: List<CatalogRow>,
+    catalog: HomeCatalog,
+): Pair<Boolean, Sequence<String?>> {
     fun wideUrls(list: List<PersonalItem>) = true to list.asSequence().map { it.backdropUrl?.replace("/w1280/", "/w780/") ?: it.posterUrl }
-    return when (rowKey) {
-        "p_continue_movies" -> wideUrls(personal.continueMovies)
-        "p_continue_shows" -> wideUrls(personal.continueShows)
-        "p_new_movies" -> false to personal.newMovies.asSequence().map { it.posterUrl }
-        "p_new_episodes" -> false to personal.newEpisodes.asSequence().map { it.posterUrl }
-        "p_soon_movies" -> false to personal.soonMovies.asSequence().map { it.posterUrl }
-        "p_soon_episodes" -> false to personal.soonEpisodes.asSequence().map { it.posterUrl }
+    return when {
+        rowKey == "p_continue_movies" -> wideUrls(personal.continueMovies)
+        rowKey == "p_continue_shows" -> wideUrls(personal.continueShows)
+        rowKey == "p_up_next" -> wideUrls(personal.upNextShows)
+        rowKey == "p_new_movies" -> false to personal.newMovies.asSequence().map { it.posterUrl }
+        rowKey == "p_new_episodes" -> false to personal.newEpisodes.asSequence().map { it.posterUrl }
+        rowKey == "p_soon_movies" -> false to personal.soonMovies.asSequence().map { it.posterUrl }
+        rowKey == "p_soon_episodes" -> false to personal.soonEpisodes.asSequence().map { it.posterUrl }
+        rowKey.startsWith("because_") -> false to becauseRows.firstOrNull { it.id == rowKey }?.items.orEmpty().asSequence().map { it.posterUrl }
         else -> false to catalog.rows.firstOrNull { it.id == rowKey }?.items.orEmpty().asSequence().map { it.posterUrl }
     }
 }
@@ -166,6 +253,9 @@ private fun HomeContent(
     catalog: HomeCatalog,
     personal: PersonalRows,
     personalRows: List<HomeRow>,
+    becauseRows: List<CatalogRow>,
+    homeRowsConfig: HomeRowsConfig,
+    installedServices: List<StreamingService>,
     statusRow: HomeRow?,
     paging: Map<String, HomeRowPaging>,
     viewModel: HomeViewModel,
@@ -191,12 +281,20 @@ private fun HomeContent(
     val wideWPx = with(density) { spec.cardWidth.roundToPx() }
     val wideHPx = with(density) { spec.cardHeight.roundToPx() }
     val pagingState = rememberUpdatedState(paging)
-    val allRows = remember(personalRows, catalog.rows, statusRow, viewModel) {
-        personalRows + catalog.rows.map { row ->
-            HomeRow(row.id, row.items.isNotEmpty() || row.serviceFallback != null, data = row) {
-                CatalogHomeRow(row, pagingState.value[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
-            }
-        } + listOfNotNull(statusRow)
+    val allRows = remember(personalRows, becauseRows, catalog.rows, statusRow, homeRowsConfig, installedServices, viewModel) {
+        val raw = personalRows +
+            becauseRows.map { row ->
+                HomeRow(row.id, row.items.isNotEmpty(), data = row) {
+                    CatalogHomeRow(row, null, viewModel::openService) {}
+                }
+            } +
+            catalog.rows.map { row ->
+                HomeRow(row.id, row.items.isNotEmpty() || row.serviceFallback != null, data = row) {
+                    CatalogHomeRow(row, pagingState.value[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
+                }
+            } +
+            listOfNotNull(statusRow)
+        orderAndFilterHomeRows(raw, homeRowsConfig, installedServices)
     }
     val keys = remember(allRows) { allRows.map { row -> row.key.takeIf { row.focusable } } }
     if (spec.isTv) {
@@ -221,7 +319,7 @@ private fun HomeContent(
                 )
             }
             launch { runCatching { viewModel.logo(hero.kind, hero.id) } }
-            val (isWide, urls) = homeRowPreviewMedia(warmKey, personal, catalog)
+            val (isWide, urls) = homeRowPreviewMedia(warmKey, personal, becauseRows, catalog)
             if (!isWide && hero.backdropUrl != null) {
                 val wideCardUrl = hero.backdropUrl.replace("/w1280/", "/w780/")
                 context.imageLoader.enqueue(
@@ -443,11 +541,7 @@ private fun HomeContent(
                 if (catalog.hero.isNotEmpty()) {
                     item(key = "hero", contentType = "hero") { Hero(catalog.hero, viewModel, spec.heroHeight, Modifier.fillMaxWidth().height(spec.heroHeight)) }
                 }
-                items(personalRows, key = { it.key }, contentType = { homeRowContentType(it) }) { it.content() }
-                items(catalog.rows, key = { it.id }, contentType = { "catalog_row" }) { row ->
-                    CatalogHomeRow(row, pagingState.value[row.id], viewModel::openService) { viewModel.loadMoreRow(row.id) }
-                }
-                statusRow?.let { item(key = it.key, contentType = "status") { it.content() } }
+                items(allRows, key = { it.key }, contentType = { homeRowContentType(it) }) { it.content() }
                 item(key = "attribution", contentType = "attribution") { HomeAttribution(catalog) }
             }
         }
@@ -456,9 +550,9 @@ private fun HomeContent(
 }
 
 private fun homeRowContentType(row: HomeRow): String = when {
-    row.key == "p_continue_movies" || row.key == "p_continue_shows" -> "wide_row"
+    row.key == "p_continue_movies" || row.key == "p_continue_shows" || row.key == "p_up_next" -> "wide_row"
+    row.key.startsWith("home-") || row.key == "personal" || row.key == "p_empty" || row.key == "p_sync_failed" -> "status"
     row.key.startsWith("p_") -> "personal_row"
-    row.key.startsWith("home-") || row.key == "personal" || row.key == "p_empty" -> "status"
     else -> "catalog_row"
 }
 

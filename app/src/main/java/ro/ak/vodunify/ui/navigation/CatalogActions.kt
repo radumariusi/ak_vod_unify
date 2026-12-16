@@ -2,6 +2,7 @@ package ro.ak.vodunify.ui.navigation
 
 import androidx.compose.runtime.staticCompositionLocalOf
 import ro.ak.vodunify.core.catalog.CatalogItem
+import ro.ak.vodunify.core.catalog.Genre
 import ro.ak.vodunify.core.catalog.StudioKind
 import ro.ak.vodunify.core.catalog.TitleKind
 
@@ -14,6 +15,10 @@ data class CatalogActions(
     val openDiagnostics: () -> Unit = {},
     /** Meniul rapid al unui titlu (apăsare lungă pe poster): Lista mea, văzut, pagina titlului. */
     val titleMenu: (CatalogItem) -> Unit = {},
+    val playTitle: (CatalogItem) -> Unit = {},
+    val playEpisode: (CatalogItem, Int, Int, String?) -> Unit = { item, _, _, _ -> playTitle(item) },
+    val openWatchChooser: (CatalogItem) -> Unit = {},
+    val openDiscoverGenre: (Genre) -> Unit = {},
 )
 
 val LocalCatalogActions = staticCompositionLocalOf { CatalogActions() }

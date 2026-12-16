@@ -106,17 +106,34 @@ data class CalendarUiState(
     val showRejected: Boolean = false,
     /** Doar titlurile urmărite (din calendar sau din Lista mea). */
     val onlyFollowed: Boolean = false,
+    val hideWatched: Boolean = false,
     val canBackToMonth: Boolean = false,
 ) {
+    val activeFilterCount: Int
+        get() = (if (onlyFollowed) 1 else 0) +
+            (if (onlyMyApps) 1 else 0) +
+            (if (showRejected) 1 else 0) +
+            (if (hideWatched) 1 else 0) +
+            (if (tab.includesMovies && movieKinds != MovieReleaseKind.entries.toSet()) 1 else 0)
+
     val visible: List<CalendarItem>
         get() {
             val main = passed ?: return emptyList()
             val all = if (showRejected) (main + rejected).sortedBy { it.date } else main
-            return if (onlyFollowed) all.filter { it.followed } else all
+            return all.filter { item ->
+                (!onlyFollowed || item.followed) && (!hideWatched || !item.watched)
+            }
         }
 
     val days: List<LocalDate> get() = generateSequence(from) { it.plusDays(1) }.takeWhile { !it.isAfter(to) }.toList()
 }
+
+private data class CalendarViewFlags(
+    val showRejected: Boolean,
+    val onlyFollowed: Boolean,
+    val hideWatched: Boolean,
+    val canBackToMonth: Boolean,
+)
 
 private data class Query(val tab: CalendarTab, val mode: CalendarMode, val anchor: LocalDate, val settings: CalendarSettings, val refresh: Int)
 
@@ -191,6 +208,7 @@ class CalendarViewModel @Inject constructor(
     private val refresh = MutableStateFlow(0)
     private val showRejected = MutableStateFlow(false)
     private val onlyFollowed = MutableStateFlow(false)
+    private val hideWatched = MutableStateFlow(false)
 
     /** Ultima apăsare pe „Reîncarcă” deja tratată. */
     @Volatile private var handledRefresh = 0
@@ -201,6 +219,10 @@ class CalendarViewModel @Inject constructor(
     /** Cererea pentru „Alege unde vezi” (apăsare lungă), după ce s-au încărcat detaliile titlului. */
     private val _watch = MutableStateFlow<Pair<PlaybackRequest, List<MarketAvailability>>?>(null)
     val watch: StateFlow<Pair<PlaybackRequest, List<MarketAvailability>>?> = _watch.asStateFlow()
+
+    /** Cererea pentru redare directă (tasta Play), după ce s-au încărcat detaliile titlului. */
+    private val _play = MutableStateFlow<Pair<PlaybackRequest, List<MarketAvailability>>?>(null)
+    val play: StateFlow<Pair<PlaybackRequest, List<MarketAvailability>>?> = _play.asStateFlow()
 
     private val loaded = combine(tab, position, calendar.settings, refresh) { t, p, s, r -> Query(t, p.mode, p.anchor, s, r) }
         .distinctUntilChanged()
@@ -237,14 +259,20 @@ class CalendarViewModel @Inject constructor(
             loaded,
             calendar.watched,
             startedTitles,
-            combine(showRejected, onlyFollowed, position.map { it.month != null }.distinctUntilChanged()) { r, f, b ->
-                Triple(r, f, b)
+            combine(
+                showRejected,
+                onlyFollowed,
+                hideWatched,
+                position.map { it.month != null }.distinctUntilChanged(),
+            ) { r, f, hw, b ->
+                CalendarViewFlags(r, f, hw, b)
             },
         ) { s, watched, started, flags ->
             s.withViewingStatus(watched, started).copy(
-                showRejected = flags.first,
-                onlyFollowed = flags.second,
-                canBackToMonth = flags.third,
+                showRejected = flags.showRejected,
+                onlyFollowed = flags.onlyFollowed,
+                hideWatched = flags.hideWatched,
+                canBackToMonth = flags.canBackToMonth,
             )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Lazily, CalendarUiState())
 
@@ -473,6 +501,8 @@ class CalendarViewModel @Inject constructor(
 
     fun toggleOnlyFollowed() = onlyFollowed.update { !it }
 
+    fun toggleHideWatched() = hideWatched.update { !it }
+
     fun toggleOnlyMyApps() = edit { it.copy(onlyInstalledApps = !it.onlyInstalledApps) }
 
     fun toggleMovieKind(kind: MovieReleaseKind) = edit {
@@ -557,7 +587,15 @@ class CalendarViewModel @Inject constructor(
     }
 
     /** Apăsare lungă: deschide „Alege unde vezi” pentru episod sau film. */
-    fun chooseWhere(item: CalendarItem) {
+    fun chooseWhere(item: CalendarItem) = loadPlayback(item) { req, avail -> _watch.value = req to avail }
+
+    /** Tasta Play: redare directă pentru episod sau film. */
+    fun play(item: CalendarItem) = loadPlayback(item) { req, avail -> _play.value = req to avail }
+
+    private fun loadPlayback(
+        item: CalendarItem,
+        onLoaded: (PlaybackRequest, List<MarketAvailability>) -> Unit,
+    ) {
         viewModelScope.launch {
             try {
                 val settings = catalogPrefs.settings.first()
@@ -575,7 +613,7 @@ class CalendarViewModel @Inject constructor(
                         runtimeMinutes = ep.runtimeMinutes ?: details.runtimeMinutes,
                     )
                 }
-                _watch.value = request to details.availability
+                onLoaded(request, details.availability)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -586,6 +624,10 @@ class CalendarViewModel @Inject constructor(
 
     fun consumeWatch() {
         _watch.value = null
+    }
+
+    fun consumePlay() {
+        _play.value = null
     }
 
     fun consumeMessage() {

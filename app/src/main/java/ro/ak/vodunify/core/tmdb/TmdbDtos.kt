@@ -40,6 +40,7 @@ data class TmdbListItem(
     val department: String? = null,
     val adult: Boolean = false,
     @SerialName("origin_country") val originCountry: List<String> = emptyList(),
+    @SerialName("vote_count") val voteCount: Int? = null,
 )
 
 @Serializable
@@ -116,6 +117,25 @@ data class TmdbVideo(
     val site: String,
     val type: String,
     val official: Boolean = false,
+    val name: String? = null,
+)
+
+@Serializable
+data class TmdbCollectionRef(
+    val id: Long,
+    val name: String,
+    @SerialName("poster_path") val posterPath: String? = null,
+    @SerialName("backdrop_path") val backdropPath: String? = null,
+)
+
+@Serializable
+data class TmdbCollectionDetails(
+    val id: Long,
+    val name: String,
+    val overview: String? = null,
+    @SerialName("poster_path") val posterPath: String? = null,
+    @SerialName("backdrop_path") val backdropPath: String? = null,
+    val parts: List<TmdbListItem> = emptyList(),
 )
 
 @Serializable
@@ -189,6 +209,7 @@ data class TmdbTitleDetails(
     val recommendations: TmdbPage<TmdbListItem>? = null,
     val videos: TmdbVideoList? = null,
     val images: TmdbImageList? = null,
+    @SerialName("belongs_to_collection") val belongsToCollection: TmdbCollectionRef? = null,
 )
 
 @Serializable

@@ -75,6 +75,8 @@ fun FocusCard(
     focusRequester: FocusRequester = remember { FocusRequester() },
     /** Apăsare lungă (ex. meniul rapid al titlului); null = doar apăsare. */
     onLongClick: (() -> Unit)? = null,
+    /** Scurtătură de redare directă (tasta Play / PlayPause de pe telecomandă). */
+    onPlay: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -158,7 +160,16 @@ fun FocusCard(
             }
         }
     }
-    if (onLongClick == null) {
+    val currentClick by rememberUpdatedState(click)
+    val currentPlay by rememberUpdatedState(
+        onPlay?.let { play ->
+            {
+                rememberFocus()
+                play()
+            }
+        },
+    )
+    if (onLongClick == null && onPlay == null) {
         Box(
             modifier = cardModifier
                 .clickable(
@@ -174,8 +185,39 @@ fun FocusCard(
         }
         return
     }
-    // Cu apăsare lungă: tap / ținut apăsat pe telefon, OK / OK ținut apăsat pe telecomandă.
-    val currentClick by rememberUpdatedState(click)
+    if (onLongClick == null) {
+        Box(
+            modifier = cardModifier
+                .onPreviewKeyEvent { e ->
+                    val (action, _) = resolveFocusCardPreviewKey(
+                        key = e.key,
+                        type = e.type,
+                        repeatCount = e.nativeKeyEvent.repeatCount,
+                        hasLongClick = false,
+                        hasPlay = currentPlay != null,
+                        longAlreadyFired = false,
+                    )
+                    if (action == FocusCardKeyAction.PLAY) {
+                        currentPlay?.invoke()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .clickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = click,
+                )
+                .then(borderModifier),
+            propagateMinConstraints = true,
+        ) {
+            content()
+        }
+        return
+    }
+    // Cu apăsare lungă: tap / ținut apăsat pe telefon, OK / OK ținut apăsat / Menu / Info / Play pe telecomandă.
     val currentLong by rememberUpdatedState {
         rememberFocus()
         onLongClick()
@@ -184,21 +226,30 @@ fun FocusCard(
     Box(
         modifier = cardModifier
             .onPreviewKeyEvent { e ->
-                if (e.key != Key.DirectionCenter && e.key != Key.Enter && e.key != Key.NumPadEnter) return@onPreviewKeyEvent false
-                when (e.type) {
-                    KeyEventType.KeyDown -> {
-                        if (e.nativeKeyEvent.repeatCount > 0 && !longFired) {
-                            longFired = true
-                            currentLong()
-                        }
+                val (action, nextLongFired) = resolveFocusCardPreviewKey(
+                    key = e.key,
+                    type = e.type,
+                    repeatCount = e.nativeKeyEvent.repeatCount,
+                    hasLongClick = true,
+                    hasPlay = currentPlay != null,
+                    longAlreadyFired = longFired,
+                )
+                longFired = nextLongFired
+                when (action) {
+                    FocusCardKeyAction.NONE -> false
+                    FocusCardKeyAction.CONSUME_ONLY -> true
+                    FocusCardKeyAction.CLICK -> {
+                        currentClick()
                         true
                     }
-                    KeyEventType.KeyUp -> {
-                        if (!longFired) currentClick()
-                        longFired = false
+                    FocusCardKeyAction.LONG_CLICK -> {
+                        currentLong()
                         true
                     }
-                    else -> false
+                    FocusCardKeyAction.PLAY -> {
+                        currentPlay?.invoke()
+                        true
+                    }
                 }
             }
             .combinedClickable(
@@ -212,6 +263,50 @@ fun FocusCard(
         propagateMinConstraints = true,
     ) {
         content()
+    }
+}
+
+internal enum class FocusCardKeyAction {
+    NONE,
+    CONSUME_ONLY,
+    CLICK,
+    LONG_CLICK,
+    PLAY,
+}
+
+internal fun resolveFocusCardPreviewKey(
+    key: Key,
+    type: KeyEventType,
+    repeatCount: Int,
+    hasLongClick: Boolean,
+    hasPlay: Boolean,
+    longAlreadyFired: Boolean,
+): Pair<FocusCardKeyAction, Boolean> {
+    if (type == KeyEventType.KeyDown && repeatCount == 0) {
+        if (hasLongClick && (key == Key.Menu || key == Key.Info)) {
+            return FocusCardKeyAction.LONG_CLICK to longAlreadyFired
+        }
+        if (hasPlay && (key == Key.MediaPlay || key == Key.MediaPlayPause)) {
+            return FocusCardKeyAction.PLAY to longAlreadyFired
+        }
+    }
+    if (!hasLongClick) return FocusCardKeyAction.NONE to longAlreadyFired
+    if (key != Key.DirectionCenter && key != Key.Enter && key != Key.NumPadEnter) {
+        return FocusCardKeyAction.NONE to longAlreadyFired
+    }
+    return when (type) {
+        KeyEventType.KeyDown -> {
+            if (repeatCount > 0 && !longAlreadyFired) {
+                FocusCardKeyAction.LONG_CLICK to true
+            } else {
+                FocusCardKeyAction.CONSUME_ONLY to longAlreadyFired
+            }
+        }
+        KeyEventType.KeyUp -> {
+            val action = if (!longAlreadyFired) FocusCardKeyAction.CLICK else FocusCardKeyAction.CONSUME_ONLY
+            action to false
+        }
+        else -> FocusCardKeyAction.NONE to longAlreadyFired
     }
 }
 

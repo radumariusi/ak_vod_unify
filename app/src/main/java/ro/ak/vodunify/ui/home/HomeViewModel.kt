@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -28,15 +29,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
+import ro.ak.vodunify.core.catalog.CatalogRow
 import ro.ak.vodunify.core.catalog.EpisodeAir
 import ro.ak.vodunify.core.catalog.HomeCatalog
+import ro.ak.vodunify.core.catalog.Season
 import ro.ak.vodunify.core.catalog.ServiceShelf
 import ro.ak.vodunify.core.catalog.ServiceCatalogStatus
+import ro.ak.vodunify.core.catalog.TitleDetails
 import ro.ak.vodunify.core.playback.AppRegistry
 import ro.ak.vodunify.core.playback.InstalledApp
 import ro.ak.vodunify.core.playback.PlaybackPreferences
 import ro.ak.vodunify.core.playback.StreamingService
 import ro.ak.vodunify.core.playback.TargetResolver
+import ro.ak.vodunify.core.playback.WatchNextChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
@@ -60,6 +65,9 @@ import java.time.LocalDate
 import ro.ak.vodunify.core.db.WatchlistEntity
 import ro.ak.vodunify.core.prefs.CatalogPreferences
 import ro.ak.vodunify.core.prefs.CatalogSettings
+import ro.ak.vodunify.core.prefs.UiPrefs
+import ro.ak.vodunify.core.publish.LOCAL_SOURCE
+import ro.ak.vodunify.core.tracking.LocalUpNext
 import ro.ak.vodunify.core.tracking.SyncStatus
 import ro.ak.vodunify.core.tracking.TrackingRepository
 import ro.ak.vodunify.core.scrobble.PlaybackSourceRecovery
@@ -99,6 +107,12 @@ class HomeViewModel @Inject constructor(
 
     private val reload = MutableStateFlow(0)
     private val installed = MutableStateFlow<Map<TargetApp, InstalledApp>?>(null)
+    val installedServices: StateFlow<List<StreamingService>> = combine(
+        installed.filterNotNull(),
+        AppRegistry.version,
+    ) { apps, _ ->
+        StreamingService.owned(apps.keys)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     private var refreshInstalled: Job? = null
     private val _rowPaging = MutableStateFlow<Map<String, HomeRowPaging>>(emptyMap())
     val rowPaging: StateFlow<Map<String, HomeRowPaging>> = _rowPaging.asStateFlow()
@@ -129,6 +143,8 @@ class HomeViewModel @Inject constructor(
         snapshots.memory?.catalog?.let { LoadState.Data(it) } ?: LoadState.Loading,
     )
     private val _personal = MutableStateFlow(snapshots.memory?.personal ?: PersonalRows(PersonalState.LOADING))
+    private val _becauseRows = MutableStateFlow(snapshots.memory?.becauseRows.orEmpty())
+    private val completedLocalShows = MutableStateFlow<Set<String>>(emptySet())
     private val chart = MutableStateFlow(cachedChart)
     private val contentFilter: StateFlow<HomeContentFilter?> = combine(
         calendarPreferences.settings.map { it.hiddenCategories }.distinctUntilChanged(),
@@ -159,11 +175,24 @@ class HomeViewModel @Inject constructor(
         return filter?.personal(rows) ?: rows
     }
 
+    private fun initialBecauseRows(): List<CatalogRow> {
+        val rows = _becauseRows.value
+        val filter = contentFilter.value ?: cachedChart?.let { HomeContentFilter(chart = it) }
+        return filter?.rows(rows) ?: rows
+    }
+
     val personal: StateFlow<PersonalRows> = combine(_personal, contentFilter.filterNotNull(), releaseViewing) { rows, filter, viewing ->
         filter.personal(viewing?.hideWatched(rows) ?: rows)
     }.flowOn(Dispatchers.Default).stateIn(
         viewModelScope, SharingStarted.Eagerly,
         initialPersonalState(),
+    )
+
+    val becauseRows: StateFlow<List<CatalogRow>> = combine(_becauseRows, contentFilter.filterNotNull()) { rows, filter ->
+        filter.rows(rows)
+    }.flowOn(Dispatchers.Default).stateIn(
+        viewModelScope, SharingStarted.Eagerly,
+        initialBecauseRows(),
     )
 
     private fun newReleaseViewing(view: ReconciledView): NewReleaseViewing {
@@ -356,6 +385,21 @@ class HomeViewModel @Inject constructor(
     )
     private val artGate = Semaphore(6)
     private val releaseGate = Semaphore(2)
+    private val upNextDetailsCache = Collections.synchronizedMap(
+        object : LinkedHashMap<String, TitleDetails>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TitleDetails>?) = size > 120
+        },
+    )
+    private val upNextSeasonCache = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Season>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Season>?) = size > 120
+        },
+    )
+    private val becauseRecsCache = Collections.synchronizedMap(
+        object : LinkedHashMap<String, List<CatalogItem>>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<CatalogItem>>?) = size > 32
+        },
+    )
 
     private fun artKey(kind: TitleKind, tmdbId: Long, settings: CatalogSettings) =
         "${kind.path}:$tmdbId:${settings.apiLanguage}"
@@ -428,6 +472,9 @@ class HomeViewModel @Inject constructor(
 
     fun retry() {
         snapshots.clearMemo()
+        upNextDetailsCache.clear()
+        upNextSeasonCache.clear()
+        becauseRecsCache.clear()
         reload.value++
         syncNow()
     }
@@ -448,6 +495,10 @@ class HomeViewModel @Inject constructor(
                 }
                 if (_personal.value.state == PersonalState.LOADING) {
                     it.personal?.let { p -> _personal.value = p }
+                }
+                if (_becauseRows.value.isEmpty() && it.becauseRows.isNotEmpty()) {
+                    val filter = contentFilter.value ?: cachedChart?.let { c -> HomeContentFilter(chart = c) }
+                    _becauseRows.value = filter?.rows(it.becauseRows) ?: it.becauseRows
                 }
             }
             if ((_state.value as? LoadState.Data)?.value?.let { it.rows.isNotEmpty() || it.hero.isNotEmpty() } == true) {
@@ -582,33 +633,161 @@ class HomeViewModel @Inject constructor(
                     delay(if (snapshots.memory?.personal != null) RELEASE_REFRESH_STAGGER_MS else RELEASE_REFRESH_DELAY_MS)
                     val refreshed = withContext(Dispatchers.IO) {
                         releaseRows(input) { rows ->
-                            withContext(Dispatchers.Main.immediate) {
-                                publishPersonal(_personal.value.copy(
+                            updatePersonal { current ->
+                                current.copy(
                                     newMovies = rows.newMovies,
                                     newEpisodes = rows.newEpisodes,
                                     soonMovies = rows.soonMovies,
                                     soonEpisodes = rows.soonEpisodes,
-                                ))
+                                )
                             }
                         }
                     }
                     if (refreshed) snapshots.markReleasesRefreshed(key)
                 }
         }
+        viewModelScope.launch {
+            initialSnapshot.join()
+            _resumeHydrated.first { it }
+            combine(tracking.reconciled, tracking.hiddenTitles, prefs.settings, reload) { view, hidden, settings, r ->
+                UpNextInput(view, hidden, settings, r)
+            }.distinctUntilChanged().collectLatest { (view, hidden, settings, _) ->
+                if (!catalog.isConfigured) return@collectLatest
+                val activeContinueKeys = buildSet {
+                    view.localContinueWatching.forEach { add(it.ref.mediaKey) }
+                    view.library.forEach { entry ->
+                        if (entry.resume?.winner?.source == LOCAL_SOURCE && entry.ref.type != "MOVIE") {
+                            add(entry.titleKey)
+                        }
+                    }
+                }
+                val result = LocalUpNext.computeWithCompleted(
+                    seriesSummaries = view.series,
+                    latestWatches = view.latestWatches,
+                    activeContinueKeys = activeContinueKeys,
+                    hiddenTitles = hidden,
+                    loadDetails = { tmdbId ->
+                        val key = "$tmdbId:${settings.apiLanguage}"
+                        upNextDetailsCache[key] ?: runCatching {
+                            catalog.detailsFast(TitleKind.TV, tmdbId, settings)
+                        }.getOrNull()?.also { upNextDetailsCache[key] = it }
+                    },
+                    loadSeason = { tmdbId, season ->
+                        val key = "$tmdbId:$season:${settings.apiLanguage}"
+                        upNextSeasonCache[key] ?: runCatching {
+                            catalog.season(tmdbId, season, settings)
+                        }.getOrNull()?.also { upNextSeasonCache[key] = it }
+                    },
+                )
+                completedLocalShows.value = result.completedKeys
+                updatePersonal { it.copy(upNextShows = result.items) }
+            }
+        }
+        viewModelScope.launch {
+            combine(_personal, UiPrefs.watchNextEnabled) { rows, enabled ->
+                when {
+                    !enabled -> false to emptyList()
+                    rows.state == PersonalState.LOADING -> null
+                    else -> true to WatchNextChannel.buildEntries(
+                        continueMovies = rows.continueMovies,
+                        continueShows = rows.continueShows,
+                        upNextShows = rows.upNextShows,
+                    )
+                }
+            }.filterNotNull().distinctUntilChanged().collectLatest { (enabled, entries) ->
+                withContext(Dispatchers.IO) {
+                    WatchNextChannel.sync(context, entries, enabled)
+                }
+            }
+        }
+        viewModelScope.launch {
+            initialSnapshot.join()
+            _resumeHydrated.first { it }
+            if (_becauseRows.value.isNotEmpty()) delay(BECAUSE_REFRESH_STAGGER_MS)
+            combine(
+                tracking.reconciled,
+                tracking.hiddenTitles,
+                completedLocalShows,
+                prefs.settings,
+                reload,
+            ) { view, hidden, completed, settings, r ->
+                BecauseInput(view, hidden, completed, settings, r)
+            }.distinctUntilChanged().collectLatest { (view, hidden, completed, settings, _) ->
+                if (!catalog.isConfigured) return@collectLatest
+                val anchors = BecauseYouWatched.selectAnchors(view, hidden, completed)
+                if (anchors.isEmpty()) {
+                    if (_becauseRows.value.isNotEmpty()) {
+                        _becauseRows.value = emptyList()
+                        snapshots.saveBecauseRows(emptyList())
+                    }
+                    return@collectLatest
+                }
+                val watchedKeys = BecauseYouWatched.watchedMediaKeys(view, completed)
+                val filter = contentFilter.value ?: HomeContentFilter(chart = chart.value ?: HomePopularityChart())
+                val rows = withContext(Dispatchers.IO) {
+                    BecauseYouWatched.buildRows(
+                        anchors = anchors,
+                        watchedMediaKeys = watchedKeys,
+                        filter = filter,
+                        resolveTitle = { anchor ->
+                            art(anchor.kind, anchor.tmdbId, settings)?.title ?: anchor.title
+                        },
+                        loadRecommendations = { kind, tmdbId ->
+                            val cacheKey = "${kind.path}:$tmdbId:${settings.apiLanguage}"
+                            becauseRecsCache[cacheKey] ?: runCatching {
+                                catalog.recommendations(kind, tmdbId, settings, page = 1).items
+                            }.getOrDefault(emptyList()).also {
+                                if (it.isNotEmpty()) becauseRecsCache[cacheKey] = it
+                            }
+                        },
+                    )
+                }
+                val filteredRows = filter.rows(rows)
+                if (_becauseRows.value != filteredRows) {
+                    _becauseRows.value = filteredRows
+                    snapshots.saveBecauseRows(filteredRows)
+                }
+            }
+        }
     }
+
+    private data class UpNextInput(
+        val view: ReconciledView,
+        val hidden: Map<String, Long>,
+        val settings: CatalogSettings,
+        val reloadCount: Int,
+    )
+
+    private data class BecauseInput(
+        val view: ReconciledView,
+        val hidden: Map<String, Long>,
+        val completed: Set<String>,
+        val settings: CatalogSettings,
+        val reloadCount: Int,
+    )
 
     private fun publishResume(status: PersonalState, resume: List<PersonalItem>) {
-        publishPersonal(_personal.value.copy(
-            state = status,
-            continueMovies = resume.filter { it.kind == TitleKind.MOVIE }.take(ROW_LIMIT),
-            continueShows = resume.filter { it.kind == TitleKind.TV }.take(ROW_LIMIT),
-        ))
+        updatePersonal { current ->
+            current.copy(
+                state = status,
+                continueMovies = resume.filter { it.kind == TitleKind.MOVIE }.take(ROW_LIMIT),
+                continueShows = resume.filter { it.kind == TitleKind.TV }.take(ROW_LIMIT),
+            )
+        }
     }
 
-    private fun publishPersonal(rows: PersonalRows) {
-        if (_personal.value == rows) return
-        _personal.value = rows
-        snapshots.savePersonal(rows)
+    private fun updatePersonal(transform: (PersonalRows) -> PersonalRows) {
+        var changed = false
+        val next = _personal.updateAndGet { current ->
+            val candidate = transform(current)
+            if (candidate != current) {
+                changed = true
+                candidate
+            } else {
+                current
+            }
+        }
+        if (changed) snapshots.savePersonal(next)
     }
 
     fun loadMoreRow(rowId: String) {
@@ -694,6 +873,7 @@ class HomeViewModel @Inject constructor(
 
         const val RELEASE_REFRESH_DELAY_MS = 1_200L
         const val RELEASE_REFRESH_STAGGER_MS = 25_000L
+        const val BECAUSE_REFRESH_STAGGER_MS = 1_500L
         val CATALOG_FRESH_MS = TimeUnit.MINUTES.toMillis(20)
         const val FRESH_REFRESH_DELAY_MS = 8_000L
         const val STALE_REFRESH_DELAY_MS = 4_000L

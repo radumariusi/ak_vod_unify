@@ -126,6 +126,7 @@ class DriveSyncRepository @Inject constructor(
                 calendarPrefs.settings.drop(1),
                 playbackPrefs.settings.drop(1),
                 UiPrefs.posterBadges.drop(1),
+                UiPrefs.homeRows.drop(1),
                 AppRegistry.version.drop(1),
             ).debounce(AUTO_SYNC_DEBOUNCE_MS).collect {
                 if (applyingRemote || System.currentTimeMillis() - lastRemoteAppliedAt < 3_500L) return@collect
@@ -197,10 +198,11 @@ class DriveSyncRepository @Inject constructor(
         val tomb = tombstones.snapshot()
         val cal = calendarPrefs.toSyncedState()
         val profile = if (isTv) buildTvServiceProfile(now, tomb.serviceProfileAt) else serviceProfileStore.profile.value
+        val homeRows = UiPrefs.homeRows.value
 
         return SyncSnapshot(
             version = SyncSnapshot.CURRENT_VERSION,
-            updatedAt = maxOf(tomb.calendarSettingsAt, tomb.serviceProfileAt),
+            updatedAt = maxOf(tomb.calendarSettingsAt, tomb.serviceProfileAt, homeRows.updatedAt),
             history = history,
             watchedTitles = watched,
             resumes = resumes,
@@ -212,6 +214,7 @@ class DriveSyncRepository @Inject constructor(
             watchlistDeletions = tomb.watchlistDeletions,
             calendar = cal,
             serviceProfile = profile,
+            homeRows = homeRows,
         )
     }
 
@@ -265,6 +268,7 @@ class DriveSyncRepository @Inject constructor(
             )
             hidden.replaceAll(merged.hiddenTitles)
             merged.calendar?.let { calendarPrefs.applySynced(it) }
+            merged.homeRows?.let { UiPrefs.applyHomeRows(it) }
             if (!isTv && merged.serviceProfile != null) {
                 serviceProfileStore.updateFromSync(merged.serviceProfile)
                 if (serviceProfileStore.useTvProfile.value) {

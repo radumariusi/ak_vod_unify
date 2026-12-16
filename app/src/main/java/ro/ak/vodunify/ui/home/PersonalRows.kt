@@ -2,7 +2,9 @@ package ro.ak.vodunify.ui.home
 
 import kotlinx.serialization.Serializable
 import ro.ak.vodunify.core.catalog.CatalogItem
+import ro.ak.vodunify.core.catalog.CatalogRow
 import ro.ak.vodunify.core.catalog.EpisodeAir
+import ro.ak.vodunify.core.catalog.mediaKey
 import ro.ak.vodunify.core.connector.EpisodeNumber
 import ro.ak.vodunify.core.calendar.format.episodeRange
 import ro.ak.vodunify.core.catalog.MovieReleaseEvent
@@ -17,6 +19,9 @@ import ro.ak.vodunify.core.db.ResumePointEntity
 import ro.ak.vodunify.core.db.TrackedRef
 import ro.ak.vodunify.core.db.UpNextEntity
 import ro.ak.vodunify.core.db.WatchlistEntity
+import ro.ak.vodunify.core.reconcile.LibraryStatus
+import ro.ak.vodunify.core.reconcile.ReconciledView
+import ro.ak.vodunify.core.tracking.HiddenTitles
 
 /** Card din rândurile personale (Continuă / Următorul episod / De văzut). */
 @Serializable
@@ -50,6 +55,9 @@ data class PersonalItem(
     val origin: TitleOrigin = TitleOrigin(),
     val genreIds: List<Int> = emptyList(),
     val airingEpisodes: List<EpisodeNumber> = emptyList(),
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeTitle: String? = null,
 ) {
     /** Titlul ca element de catalog (pentru meniul rapid de la OK ținut apăsat). */
     fun asCatalogItem(): CatalogItem? = tmdbId?.let {
@@ -72,8 +80,9 @@ data class PersonalRows(
     val newEpisodes: List<PersonalItem> = emptyList(),
     val soonMovies: List<PersonalItem> = emptyList(),
     val soonEpisodes: List<PersonalItem> = emptyList(),
+    val upNextShows: List<PersonalItem> = emptyList(),
 ) {
-    val continueEmpty: Boolean get() = continueMovies.isEmpty() && continueShows.isEmpty()
+    val continueEmpty: Boolean get() = continueMovies.isEmpty() && continueShows.isEmpty() && upNextShows.isEmpty()
 }
 
 /** Starea din bibliotecă, aplicată și la rândurile încărcate din cache. */
@@ -259,7 +268,8 @@ object PersonalMapper {
 
     fun resume(e: ResumePointEntity, art: CatalogItem?): PersonalItem {
         val k = kind(e.ref)
-        val detail = if (e.ref.type == "EPISODE") episodeLabel(e.ref.season, e.ref.episode) else null
+        val isEpisode = e.ref.type == "EPISODE"
+        val detail = if (isEpisode) episodeLabel(e.ref.season, e.ref.episode) else null
         return PersonalItem(
             key = "resume:${e.id}",
             kind = k,
@@ -274,6 +284,9 @@ object PersonalMapper {
             showsProgress = true,
             appPackage = e.appPackage,
             watchedAt = e.updatedAt.takeIf { it > 0 },
+            season = if (isEpisode) e.ref.season else null,
+            episode = if (isEpisode) e.ref.episode else null,
+            episodeTitle = if (isEpisode) e.ref.episodeTitle else null,
         )
     }
 
@@ -310,5 +323,134 @@ object PersonalMapper {
             progress = null,
             showsProgress = false,
         )
+    }
+}
+
+internal data class BecauseAnchor(
+    val mediaKey: String,
+    val kind: TitleKind,
+    val tmdbId: Long,
+    val title: String,
+    val lastActivityAt: Long,
+)
+
+/**
+ * Construiește rândurile „Pentru că ai văzut X” din ultimele 1–2 titluri terminate,
+ * excluzând titlurile deja văzute, ancora însăși și categoriile ascunse prin [HomeContentFilter].
+ */
+internal object BecauseYouWatched {
+    fun watchedMediaKeys(
+        view: ReconciledView,
+        completedSeriesKeys: Set<String> = emptySet(),
+    ): Set<String> {
+        val keys = LinkedHashSet<String>()
+        val activeResumeKeys = view.library
+            .filter { it.resume != null }
+            .mapTo(HashSet()) { it.titleKey }
+
+        view.library.forEach { entry ->
+            val isMovie = entry.ref.type == "MOVIE"
+            val isCompleted = if (isMovie) {
+                entry.currentStatus == LibraryStatus.WATCHED
+            } else {
+                entry.currentStatus == LibraryStatus.WATCHED && entry.resume == null
+            }
+            if (isCompleted) {
+                keys += entry.titleKey
+                val kind = if (isMovie) TitleKind.MOVIE else TitleKind.TV
+                entry.ref.tmdbId?.let { keys += mediaKey(kind, it) }
+            }
+        }
+
+        completedSeriesKeys.forEach { key ->
+            if (key !in activeResumeKeys) {
+                keys += key
+                view.series[key]?.tmdbId?.let { keys += mediaKey(TitleKind.TV, it) }
+            }
+        }
+        return keys
+    }
+
+    fun selectAnchors(
+        view: ReconciledView,
+        hiddenTitles: Map<String, Long>,
+        completedSeriesKeys: Set<String> = emptySet(),
+        limit: Int = 2,
+    ): List<BecauseAnchor> {
+        if (limit <= 0) return emptyList()
+        val libraryByKey = view.library.associateBy { it.titleKey }
+        val candidates = LinkedHashMap<String, BecauseAnchor>()
+
+        fun consider(key: String, kind: TitleKind, tmdbId: Long, title: String, lastAt: Long) {
+            val canonicalKey = mediaKey(kind, tmdbId)
+            if (HiddenTitles.isHidden(hiddenTitles, key, lastAt) ||
+                HiddenTitles.isHidden(hiddenTitles, canonicalKey, lastAt)
+            ) return
+            val existing = candidates[canonicalKey]
+            if (existing == null || lastAt > existing.lastActivityAt) {
+                candidates[canonicalKey] = BecauseAnchor(
+                    mediaKey = canonicalKey,
+                    kind = kind,
+                    tmdbId = tmdbId,
+                    title = title.ifBlank { existing?.title.orEmpty() },
+                    lastActivityAt = lastAt,
+                )
+            }
+        }
+
+        view.library.forEach { entry ->
+            val isMovie = entry.ref.type == "MOVIE"
+            val isCompleted = if (isMovie) {
+                entry.currentStatus == LibraryStatus.WATCHED
+            } else {
+                entry.currentStatus == LibraryStatus.WATCHED && entry.resume == null
+            }
+            if (!isCompleted) return@forEach
+            val tmdbId = entry.ref.tmdbId ?: return@forEach
+            val kind = if (isMovie) TitleKind.MOVIE else TitleKind.TV
+            consider(entry.titleKey, kind, tmdbId, entry.ref.title, entry.lastActivityAt)
+        }
+
+        completedSeriesKeys.forEach { key ->
+            val entry = libraryByKey[key]
+            if (entry?.resume != null) return@forEach
+            val summary = view.series[key] ?: return@forEach
+            val tmdbId = summary.tmdbId ?: return@forEach
+            val lastAt = maxOf(entry?.lastActivityAt ?: 0L, summary.lastAt)
+            val title = entry?.ref?.title?.takeIf { it.isNotBlank() } ?: summary.title
+            consider(key, TitleKind.TV, tmdbId, title, lastAt)
+        }
+
+        return candidates.values
+            .filter { it.title.isNotBlank() }
+            .sortedByDescending { it.lastActivityAt }
+            .take(limit)
+    }
+
+    suspend fun buildRows(
+        anchors: List<BecauseAnchor>,
+        watchedMediaKeys: Set<String>,
+        filter: HomeContentFilter,
+        resolveTitle: suspend (BecauseAnchor) -> String = { it.title },
+        loadRecommendations: suspend (TitleKind, Long) -> List<CatalogItem>,
+    ): List<CatalogRow> {
+        if (anchors.isEmpty()) return emptyList()
+        val rows = mutableListOf<CatalogRow>()
+        for (anchor in anchors) {
+            val recs = loadRecommendations(anchor.kind, anchor.tmdbId)
+            val filtered = recs.filter { item ->
+                item.mediaKey != anchor.mediaKey &&
+                    item.mediaKey !in watchedMediaKeys &&
+                    filter.allows(item.kind, item.title, item.origin, item.genreIds)
+            }
+            if (filtered.isEmpty()) continue
+            val displayTitle = resolveTitle(anchor).takeIf { it.isNotBlank() } ?: anchor.title
+            rows += CatalogRow(
+                id = "because_${rows.size + 1}",
+                title = "Pentru că ai văzut $displayTitle",
+                items = filtered,
+            )
+        }
+        return rows
     }
 }

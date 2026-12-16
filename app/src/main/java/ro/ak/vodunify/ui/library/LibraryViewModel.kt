@@ -20,28 +20,41 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
-import ro.ak.vodunify.core.tracking.HiddenTitles
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import ro.ak.vodunify.core.backup.GoogleAuth
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.connector.ExternalTrackers
+import ro.ak.vodunify.core.db.AvailabilityDao
+import ro.ak.vodunify.core.db.TrackingDao
+import ro.ak.vodunify.core.library.LibraryStats
+import ro.ak.vodunify.core.library.LibraryStatsCalculator
+import ro.ak.vodunify.core.playback.PlaybackPreferences
+import ro.ak.vodunify.core.playback.PlaybackSettings
+import ro.ak.vodunify.core.playback.StreamingService
+import ro.ak.vodunify.core.playback.TargetApp
+import ro.ak.vodunify.core.playback.TargetResolver
 import ro.ak.vodunify.core.prefs.CatalogPreferences
 import ro.ak.vodunify.core.prefs.CatalogSettings
 import ro.ak.vodunify.core.reconcile.LibraryEntry
 import ro.ak.vodunify.core.sync.DriveSyncRepository
 import ro.ak.vodunify.core.tmdb.TmdbClient
+import ro.ak.vodunify.core.tracking.HiddenTitles
 import ro.ak.vodunify.core.tracking.SeriesSummary
 import ro.ak.vodunify.core.tracking.SyncStatus
 import ro.ak.vodunify.core.tracking.TrackingRepository
@@ -69,17 +82,59 @@ data class LibraryRow(
     val key: String get() = title.substringBefore(" (")
 }
 
+data class SurpriseState(
+    val item: LibraryItem,
+    val overview: String = "",
+    val year: Int? = null,
+    val loadingOverview: Boolean = false,
+)
+
 /** Lista mea: tot ce știe baza locală (AK Scrobbler, importuri; plus trackerii externi când sunt activi), reconciliat. */
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @HiltViewModel
-class LibraryViewModel @Inject constructor(
+class LibraryViewModel private constructor(
     private val tracking: TrackingRepository,
     private val catalog: CatalogRepository,
-    prefs: CatalogPreferences,
+    private val prefs: CatalogPreferences,
     private val snapshots: LibrarySnapshotStore,
     private val driveSync: DriveSyncRepository,
     googleAuth: GoogleAuth,
+    private val availabilityDao: AvailabilityDao?,
+    private val trackingDao: TrackingDao?,
+    private val playback: PlaybackPreferences?,
+    private val resolver: TargetResolver?,
+    @Suppress("UNUSED_PARAMETER") sentinel: Int,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        tracking: TrackingRepository,
+        catalog: CatalogRepository,
+        prefs: CatalogPreferences,
+        snapshots: LibrarySnapshotStore,
+        driveSync: DriveSyncRepository,
+        googleAuth: GoogleAuth,
+        availabilityDao: AvailabilityDao,
+        trackingDao: TrackingDao,
+        playback: PlaybackPreferences,
+        resolver: TargetResolver,
+    ) : this(
+        tracking, catalog, prefs, snapshots, driveSync, googleAuth,
+        availabilityDao, trackingDao, playback, resolver, 0,
+    )
+
+    constructor(
+        tracking: TrackingRepository,
+        catalog: CatalogRepository,
+        prefs: CatalogPreferences,
+        snapshots: LibrarySnapshotStore,
+        driveSync: DriveSyncRepository,
+        googleAuth: GoogleAuth,
+    ) : this(
+        tracking, catalog, prefs, snapshots, driveSync, googleAuth,
+        null, null, null, null, 0,
+    )
+
     val driveConnected: StateFlow<Boolean> = googleAuth.connected
     val driveSyncBusy: StateFlow<Boolean> = driveSync.busy
 
@@ -90,6 +145,15 @@ class LibraryViewModel @Inject constructor(
     val localSyncBusy: StateFlow<Boolean> = _localSyncBusy.asStateFlow()
     private val _syncMessage = MutableStateFlow<String?>(null)
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
+    private val _uiMessage = MutableStateFlow<String?>(null)
+    val uiMessage: StateFlow<String?> = _uiMessage.asStateFlow()
+    private val _surprise = MutableStateFlow<SurpriseState?>(null)
+    val surprise: StateFlow<SurpriseState?> = _surprise.asStateFlow()
+    private val _stats = MutableStateFlow<LibraryStats?>(null)
+    val stats: StateFlow<LibraryStats?> = _stats.asStateFlow()
+    private val _statsLoading = MutableStateFlow(false)
+    val statsLoading: StateFlow<Boolean> = _statsLoading.asStateFlow()
+    @Volatile private var allWatchlistItems: List<LibraryItem> = emptyList()
     private val names = tracking.trackers.associate { it.id to it.displayName } +
         ro.ak.vodunify.core.imports.ImportSources.labels +
         (ro.ak.vodunify.core.publish.LOCAL_SOURCE to LOCAL_LABEL)
@@ -109,14 +173,36 @@ class LibraryViewModel @Inject constructor(
         manualRefreshTick,
     ) { settings, _, _ -> settings }
 
+    private val availableOnMyServices = filter
+        .map { it.onlyOnMyServices }
+        .distinctUntilChanged()
+        .flatMapLatest { onlyMine ->
+            if (!onlyMine) {
+                flowOf<Set<String>?>(null)
+            } else {
+                combine(
+                    playback?.settings ?: flowOf(PlaybackSettings()),
+                    resolver?.profileVersion ?: flowOf(0),
+                    manualRefreshTick,
+                ) { pb, _, _ -> pb }.map { pb ->
+                    withContext(Dispatchers.IO) {
+                        val daoRows = runCatching { availabilityDao?.recent(5_000).orEmpty() }.getOrDefault(emptyList())
+                        val installed = runCatching { resolver?.profileApps()?.keys.orEmpty() }.getOrDefault(emptySet())
+                        val owned = StreamingService.owned(installed)
+                        LibraryLogic.availableMediaKeys(daoRows, owned) { pb.marketOf(it) }
+                    }
+                }
+            }
+        }
+
     private val fresh = combine(
         tracking.reconciled,
-        combine(filter, tracking.hiddenTitles) { f, h -> f to h },
+        combine(filter, tracking.hiddenTitles, availableOnMyServices) { f, h, avail -> Triple(f, h, avail) },
         if (ExternalTrackers.ENABLED) tracking.anyConnected else flowOf(true),
         settingsAndRefresh,
         rowLimits,
-    ) { view, fh, connected, settings, limits ->
-        Input(view.library, view.series, fh.first, connected, settings, fh.second, limits)
+    ) { view, fha, connected, settings, limits ->
+        Input(view.library, view.series, fha.first, connected, settings, fha.second, limits, fha.third)
     }
         .debounce { if (computed) 250L else 0L }
         .transformLatest { raw ->
@@ -217,8 +303,21 @@ class LibraryViewModel @Inject constructor(
             )
         }
         // Câte un rând pe categorie și tip, ca în Acasă, cu încărcare progresivă pe măsură ce derulezi.
+        val watchlistPool = mutableListOf<LibraryItem>()
         val rows = LibraryTab.visible.filter { it != LibraryTab.ALL }.flatMap { tab ->
-            val inTab = LibraryLogic.filter(input.entries, LibraryFilter(tab, null))
+            val tabFilter = LibraryFilter(
+                tab = tab,
+                source = null,
+                onlyOnMyServices = input.filter.onlyOnMyServices,
+                query = input.filter.query,
+            )
+            val inTab = LibraryLogic.filter(input.entries, tabFilter, input.availableKeys, titleOf)
+            if (tab == LibraryTab.WATCHLIST) {
+                watchlistPool += toItems(
+                    LibraryLogic.filter(input.entries, LibraryFilter(tab = LibraryTab.WATCHLIST)),
+                    LibraryTab.WATCHLIST,
+                )
+            }
             listOf(TitleKind.MOVIE to "Filme", TitleKind.TV to "Seriale").mapNotNull { (kind, label) ->
                 val part = inTab.filter { (it.ref.type == "MOVIE") == (kind == TitleKind.MOVIE) }
                 if (part.isEmpty() && tab != LibraryTab.WATCHLIST) null else {
@@ -229,6 +328,7 @@ class LibraryViewModel @Inject constructor(
                 }
             }
         }
+        allWatchlistItems = watchlistPool
         val present = input.entries.flatMap { it.sources }.toSet()
         return LibraryUiState(
             loading = false,
@@ -262,6 +362,7 @@ class LibraryViewModel @Inject constructor(
         val settings: CatalogSettings,
         val hidden: Map<String, Long>,
         val rowLimits: Map<String, Int>,
+        val availableKeys: Set<String>? = null,
     )
 
     fun selectTab(tab: LibraryTab) {
@@ -280,9 +381,89 @@ class LibraryViewModel @Inject constructor(
         filter.value = filter.value.copy(kind = kind)
     }
 
+    fun toggleOnlyOnMyServices() {
+        filter.update { it.copy(onlyOnMyServices = !it.onlyOnMyServices) }
+    }
+
+    fun setQuery(query: String) {
+        filter.update { it.copy(query = query) }
+    }
+
     fun resetFilters() {
         rowLimits.value = emptyMap()
         filter.value = LibraryFilter()
+    }
+
+    fun pickSurprise() {
+        val pool = allWatchlistItems.ifEmpty {
+            state.value.rows
+                .filter { it.title.startsWith(LibraryTab.WATCHLIST.label) }
+                .flatMap { it.items }
+        }
+        val picked = LibraryLogic.pickSurpriseItem(pool, excludeKey = _surprise.value?.item?.key)
+        if (picked == null) {
+            _uiMessage.value = "Lista „Vreau să văd” este goală."
+            return
+        }
+        val tmdbId = picked.tmdbId
+        _surprise.value = SurpriseState(
+            item = picked,
+            overview = "",
+            year = null,
+            loadingOverview = tmdbId != null && catalog.isConfigured,
+        )
+        if (tmdbId != null && catalog.isConfigured) {
+            viewModelScope.launch {
+                val basic = runCatching { catalog.basic(picked.kind, tmdbId, prefs.settings.first()) }.getOrNull()
+                _surprise.update { current ->
+                    if (current?.item?.key == picked.key) {
+                        current.copy(
+                            overview = basic?.overview.orEmpty(),
+                            year = basic?.year,
+                            loadingOverview = false,
+                        )
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissSurprise() {
+        _surprise.value = null
+    }
+
+    fun loadStats() {
+        if (_statsLoading.value) return
+        viewModelScope.launch {
+            _statsLoading.value = true
+            try {
+                val computed = withContext(Dispatchers.IO) {
+                    val events = runCatching { trackingDao?.allHistory().orEmpty() }.getOrDefault(emptyList())
+                    val installedLabels = runCatching {
+                        resolver?.installedApps(includeServicesWithoutLauncher = true)
+                            ?.values
+                            ?.associate { it.packageName to it.label }
+                            .orEmpty()
+                    }.getOrDefault(emptyMap())
+                    LibraryStatsCalculator.compute(events) { pkg ->
+                        installedLabels[pkg] ?: TargetApp.byPackage(pkg)?.displayName ?: pkg
+                    }
+                }
+                _stats.value = computed
+            } finally {
+                _statsLoading.value = false
+            }
+        }
+    }
+
+    fun dismissStats() {
+        _stats.value = null
+    }
+
+    fun consumeUiMessage() {
+        _uiMessage.value = null
     }
 
     fun loadMoreRow(rowKey: String) {

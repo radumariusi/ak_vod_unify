@@ -426,6 +426,7 @@ fun PosterCard(
         showFocusBorder = showFocusBorder,
         focusRequester = focusRequester,
         onLongClick = longPress ?: { actions.titleMenu(item) },
+        onPlay = { actions.playTitle(item) },
     ) {
         Box(Modifier.fillMaxSize().clearAndSetSemantics { contentDescription = item.title }) {
             NetworkImage(

@@ -78,7 +78,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
@@ -120,6 +119,57 @@ import java.time.temporal.TemporalAdjusters
 private val confirmKeys = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)
 private val PressableCardShape = RoundedCornerShape(10.dp)
 
+internal enum class PressableCardKeyAction {
+    NONE,
+    CONSUME_ONLY,
+    CLICK,
+    LONG_CLICK,
+    MENU,
+    PLAY,
+}
+
+internal fun resolvePressableCardKey(
+    key: Key,
+    type: KeyEventType,
+    repeatCount: Int,
+    nativeFlags: Int,
+    hasMenu: Boolean,
+    hasPlay: Boolean,
+    longAlreadyFired: Boolean,
+): Pair<PressableCardKeyAction, Boolean> {
+    if (type == KeyEventType.KeyDown && repeatCount == 0) {
+        if (key == Key.Menu || key == Key.Info) {
+            return (if (hasMenu) PressableCardKeyAction.MENU else PressableCardKeyAction.LONG_CLICK) to longAlreadyFired
+        }
+        if (hasPlay && (key == Key.MediaPlay || key == Key.MediaPlayPause)) {
+            return PressableCardKeyAction.PLAY to longAlreadyFired
+        }
+    }
+    if (key !in confirmKeys) return PressableCardKeyAction.NONE to longAlreadyFired
+    return when (type) {
+        KeyEventType.KeyDown -> {
+            if (repeatCount > 0 && !longAlreadyFired) {
+                PressableCardKeyAction.LONG_CLICK to true
+            } else {
+                PressableCardKeyAction.CONSUME_ONLY to longAlreadyFired
+            }
+        }
+        KeyEventType.KeyUp -> {
+            val wasLong = longAlreadyFired || (nativeFlags and AndroidKeyEvent.FLAG_CANCELED_LONG_PRESS) != 0
+            val action = if (!wasLong) PressableCardKeyAction.CLICK else PressableCardKeyAction.CONSUME_ONLY
+            action to false
+        }
+        else -> PressableCardKeyAction.NONE to longAlreadyFired
+    }
+}
+
+internal fun selectCalendarPlayTarget(item: CalendarItem): CalendarItem =
+    if (item.episodeMembers.isNotEmpty()) {
+        item.episodeMembers.firstOrNull { !it.watched } ?: item.episodeMembers.first()
+    } else {
+        item
+    }
+
 /**
  * Card cu apăsare și apăsare lungă, atât pe telefon (tap / ținut apăsat) cât și pe TV
  * (OK / OK ținut apăsat pe telecomandă). Focus vizibil: scalare + contur alb.
@@ -133,6 +183,8 @@ fun PressableCard(
     restoreKey: String? = null,
     showFocusBorder: Boolean = true,
     focusRequester: FocusRequester = remember { FocusRequester() },
+    onPlay: (() -> Unit)? = null,
+    onMenu: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -167,6 +219,22 @@ fun PressableCard(
     }
     val currentClick by rememberUpdatedState(onClick)
     val currentLongClick by rememberUpdatedState(onLongClick)
+    val currentPlay by rememberUpdatedState(
+        onPlay?.let { play ->
+            {
+                rememberFocus()
+                play()
+            }
+        },
+    )
+    val currentMenu by rememberUpdatedState(
+        onMenu?.let { menu ->
+            {
+                rememberFocus()
+                menu()
+            }
+        },
+    )
     val click: () -> Unit = {
         rememberFocus()
         currentClick()
@@ -187,23 +255,36 @@ fun PressableCard(
                 onClick { click(); true }
                 onLongClick { longClick(); true }
             }
-            .onKeyEvent { e ->
-                if (e.key !in confirmKeys) return@onKeyEvent false
-                when (e.type) {
-                    KeyEventType.KeyDown -> {
-                        if (e.nativeKeyEvent.repeatCount > 0 && !longFired) {
-                            longFired = true
-                            longClick()
-                        }
+            .onPreviewKeyEvent { e ->
+                val (action, nextLongFired) = resolvePressableCardKey(
+                    key = e.key,
+                    type = e.type,
+                    repeatCount = e.nativeKeyEvent.repeatCount,
+                    nativeFlags = e.nativeKeyEvent.flags,
+                    hasMenu = currentMenu != null,
+                    hasPlay = currentPlay != null,
+                    longAlreadyFired = longFired,
+                )
+                longFired = nextLongFired
+                when (action) {
+                    PressableCardKeyAction.NONE -> false
+                    PressableCardKeyAction.CONSUME_ONLY -> true
+                    PressableCardKeyAction.CLICK -> {
+                        click()
                         true
                     }
-                    KeyEventType.KeyUp -> {
-                        val wasLong = longFired || (e.nativeKeyEvent.flags and AndroidKeyEvent.FLAG_CANCELED_LONG_PRESS) != 0
-                        longFired = false
-                        if (!wasLong) click()
+                    PressableCardKeyAction.LONG_CLICK -> {
+                        longClick()
                         true
                     }
-                    else -> false
+                    PressableCardKeyAction.MENU -> {
+                        currentMenu?.invoke()
+                        true
+                    }
+                    PressableCardKeyAction.PLAY -> {
+                        currentPlay?.invoke()
+                        true
+                    }
                 }
             }
             .pointerInput(Unit) {
@@ -348,6 +429,8 @@ internal fun CalendarPosterCard(
     isTargetSlot: Boolean = false,
     rowHasFocus: Boolean? = null,
     isEnteringRow: Boolean = false,
+    onPlay: ((CalendarItem) -> Unit)? = null,
+    onMenu: ((CalendarItem) -> Unit)? = null,
 ) {
     val spec = layoutSpec()
     val canExpand = spec.isTv
@@ -384,6 +467,18 @@ internal fun CalendarPosterCard(
             onFocus(item)
             onLongClick(item)
         },
+        onPlay = onPlay?.let { play ->
+            {
+                onFocus(item)
+                play(selectCalendarPlayTarget(item))
+            }
+        },
+        onMenu = onMenu?.let { menu ->
+            {
+                onFocus(item)
+                menu(item)
+            }
+        },
         focusScale = if (spec.isTv) 1f else CARD_FOCUS_SCALE,
         restoreKey = restoreKey,
         showFocusBorder = showFocusBorder,
@@ -408,6 +503,7 @@ internal fun CalendarPosterRow(
     actions: CalendarItemActions,
     onFocus: (CalendarItem) -> Unit,
     onLongClick: (CalendarItem) -> Unit,
+    onMenu: ((CalendarItem) -> Unit)? = null,
     state: LazyListState = rememberRestoringRowState(rowKey, entries) { it.key },
     handle: FixedFocusRowHandle? = null,
 ) {
@@ -450,6 +546,8 @@ internal fun CalendarPosterRow(
                 onFocus = onFocus,
                 onOpen = actions.open,
                 onLongClick = onLongClick,
+                onPlay = actions.play,
+                onMenu = onMenu,
                 showFocusBorder = false,
                 focusRequester = row.requester(index),
                 modifier = row.itemModifier(index),
@@ -537,9 +635,16 @@ internal fun WeekList(
                                 )
                             }
                             if (entries.isNotEmpty()) {
-                                CalendarPosterRow(entries, rowKey, actions, onFocus, onLongClick = {
-                                    if (it.episodeMembers.isEmpty()) actions.watch(it) else menu = it
-                                })
+                                CalendarPosterRow(
+                                    entries = entries,
+                                    rowKey = rowKey,
+                                    actions = actions,
+                                    onFocus = onFocus,
+                                    onLongClick = {
+                                        if (it.episodeMembers.isEmpty()) actions.watch(it) else menu = it
+                                    },
+                                    onMenu = { menu = it },
+                                )
                             }
                         }
                     }

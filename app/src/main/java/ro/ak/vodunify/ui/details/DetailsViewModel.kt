@@ -5,22 +5,27 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import ro.ak.vodunify.core.calendar.omdb.OmdbExtras
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.Episode
+import ro.ak.vodunify.core.catalog.TitleCollection
 import ro.ak.vodunify.core.catalog.mediaKey
 import ro.ak.vodunify.core.connector.EpisodeNumber
 import ro.ak.vodunify.core.connector.ExternalIds
@@ -28,6 +33,7 @@ import ro.ak.vodunify.core.connector.ExternalTrackers
 import ro.ak.vodunify.core.connector.MediaRef
 import ro.ak.vodunify.core.connector.MediaType
 import ro.ak.vodunify.core.connector.ShowProgress
+import ro.ak.vodunify.core.imdb.TitleImdbRatings
 import ro.ak.vodunify.core.tracking.TitleTrackState
 import ro.ak.vodunify.core.tracking.SeriesMarker
 import ro.ak.vodunify.core.tracking.TrackingRepository
@@ -51,7 +57,7 @@ import ro.ak.vodunify.core.calendar.android.CalendarRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class DetailsViewModel @Inject constructor(
+class DetailsViewModel private constructor(
     savedState: SavedStateHandle,
     private val catalog: CatalogRepository,
     private val tracking: TrackingRepository,
@@ -60,7 +66,33 @@ class DetailsViewModel @Inject constructor(
     private val resolver: TargetResolver,
     private val calendar: CalendarRepository,
     private val seriesMarker: SeriesMarker,
+    private val imdbRatings: TitleImdbRatings?,
+    @Suppress("UNUSED_PARAMETER") sentinel: Int,
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        savedState: SavedStateHandle,
+        catalog: CatalogRepository,
+        tracking: TrackingRepository,
+        prefs: CatalogPreferences,
+        playbackPrefs: PlaybackPreferences,
+        resolver: TargetResolver,
+        calendar: CalendarRepository,
+        seriesMarker: SeriesMarker,
+        imdbRatings: TitleImdbRatings,
+    ) : this(savedState, catalog, tracking, prefs, playbackPrefs, resolver, calendar, seriesMarker, imdbRatings, 0)
+
+    constructor(
+        savedState: SavedStateHandle,
+        catalog: CatalogRepository,
+        tracking: TrackingRepository,
+        prefs: CatalogPreferences,
+        playbackPrefs: PlaybackPreferences,
+        resolver: TargetResolver,
+        calendar: CalendarRepository,
+        seriesMarker: SeriesMarker,
+    ) : this(savedState, catalog, tracking, prefs, playbackPrefs, resolver, calendar, seriesMarker, null, 0)
 
     val kind: TitleKind = TitleKind.fromPath(savedState.get<String>("kind")) ?: TitleKind.MOVIE
     private val id: Long = savedState.get<Long>("id") ?: 0L
@@ -79,9 +111,40 @@ class DetailsViewModel @Inject constructor(
     private val _recsPaging = MutableStateFlow(RecsPaging())
     val recsPaging: StateFlow<RecsPaging> = _recsPaging.asStateFlow()
 
-    val state: StateFlow<LoadState<TitleDetails>> = combine(settings, reload) { s, _ -> s }
-        .flatMapLatest { s ->
+    private data class BaseState(
+        val generation: Int,
+        val apiLanguage: String,
+        val loadState: LoadState<TitleDetails>,
+    )
+
+    private data class LoadedCollection(
+        val generation: Int,
+        val apiLanguage: String,
+        val collection: TitleCollection,
+    )
+
+    private val loadedCollection = MutableStateFlow<LoadedCollection?>(null)
+    private var collectionJob: Job? = null
+    @Volatile private var loadingCollectionKey: String? = null
+
+    private val baseState = combine(settings, reload) { s, rel -> s to rel }
+        .flatMapLatest { (s, rel) ->
             currentSettings = s
+            fun maybeLoadCollection(d: TitleDetails) {
+                val colId = d.collectionId ?: return
+                val existing = loadedCollection.value
+                if (existing != null && existing.generation == rel && existing.apiLanguage == s.apiLanguage && existing.collection.id == colId) return
+                val key = "$rel|${s.apiLanguage}|$colId"
+                if (collectionJob?.isActive == true && loadingCollectionKey == key) return
+                loadingCollectionKey = key
+                collectionJob?.cancel()
+                collectionJob = viewModelScope.launch {
+                    val col = withContext(Dispatchers.IO) { runCatching { catalog.collection(colId, s) }.getOrNull() }
+                    if (col != null && reload.value == rel) {
+                        loadedCollection.value = LoadedCollection(rel, s.apiLanguage, col)
+                    }
+                }
+            }
             flow {
                 val cached = runCatching { catalog.cachedDetails(kind, id, s) }.getOrNull()
                 if (cached != null) {
@@ -90,10 +153,11 @@ class DetailsViewModel @Inject constructor(
                         nextPage = 2,
                         hasMore = cached.value.recommendationsHasMore,
                     )
-                    emit(LoadState.Data(cached.value))
+                    maybeLoadCollection(cached.value)
+                    emit(BaseState(rel, s.apiLanguage, LoadState.Data(cached.value)))
                     if (cached.fresh) return@flow
                 } else {
-                    emit(LoadState.Loading)
+                    emit(BaseState(rel, s.apiLanguage, LoadState.Loading))
                 }
                 val loaded = loadCatching { catalog.detailsFast(kind, id, s) }
                 if (loaded is LoadState.Data) {
@@ -103,19 +167,47 @@ class DetailsViewModel @Inject constructor(
                         nextPage = 2,
                         hasMore = d.recommendationsHasMore,
                     )
-                    emit(loaded)
+                    maybeLoadCollection(d)
+                    emit(BaseState(rel, s.apiLanguage, loaded))
                     if (s.language == ContentLanguage.ROMANIAN && d.item.overview.isBlank()) {
                         val en = catalog.englishOverview(kind, id)
                         if (!en.isNullOrBlank()) {
-                            emit(LoadState.Data(d.copy(item = d.item.copy(overview = en))))
+                            emit(BaseState(rel, s.apiLanguage, LoadState.Data(d.copy(item = d.item.copy(overview = en)))))
                         }
                     }
                 } else if (cached == null) {
-                    emit(loaded)
+                    emit(BaseState(rel, s.apiLanguage, loaded))
                 }
             }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LoadState.Loading)
+
+    val state: StateFlow<LoadState<TitleDetails>> = combine(baseState, loadedCollection) { base, colEntry ->
+        val loadState = base.loadState
+        if (loadState is LoadState.Data &&
+            colEntry != null &&
+            colEntry.generation == base.generation &&
+            colEntry.apiLanguage == base.apiLanguage &&
+            loadState.value.collectionId == colEntry.collection.id
+        ) {
+            LoadState.Data(loadState.value.copy(collection = colEntry.collection))
+        } else {
+            loadState
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LoadState.Loading)
+
+    val omdbExtras: StateFlow<OmdbExtras?> = state
+        .map { (it as? LoadState.Data)?.value?.let { d -> Triple(d.item.kind, d.item.id, d.imdbId) } }
+        .distinctUntilChanged()
+        .flatMapLatest { key ->
+            if (key == null || imdbRatings == null) {
+                flowOf<OmdbExtras?>(null)
+            } else {
+                flow<OmdbExtras?> {
+                    emit(withContext(Dispatchers.IO) { runCatching { imdbRatings.extras(key.first, key.second) }.getOrNull() })
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun loadMoreRecommendations() {
         val current = _recsPaging.value
@@ -271,6 +363,33 @@ class DetailsViewModel @Inject constructor(
         }
     }
 
+    /** Marchează văzute toate episoadele apărute din sezonul episodului, de la E01 până la [episode]. */
+    fun markUpToEpisode(details: TitleDetails, episode: Episode) {
+        if (episode.number <= 0) return
+        val loaded = (episodes.value as? LoadState.Data)?.value?.takeIf { it.number == episode.season }
+        act {
+            val seasonEpisodes = loaded?.episodes
+                ?: runCatching { withContext(Dispatchers.IO) { catalog.season(details.item.id, episode.season, currentSettings) }.episodes }
+                    .getOrNull()
+            val list = if (seasonEpisodes != null) {
+                airedEpisodeNumbersUpTo(seasonEpisodes, episode.season, episode.number)
+            } else {
+                val targetAired = episode.airDate?.let {
+                    runCatching { !java.time.LocalDate.parse(it).isAfter(java.time.LocalDate.now()) }.getOrDefault(false)
+                } ?: false
+                if (targetAired) (1..episode.number).map { EpisodeNumber(episode.season, it) } else emptyList()
+            }
+            check(list.isNotEmpty()) { "Nu există episoade apărute până la E%02d.".format(episode.number) }
+            val show = ref(details)
+            tracking.markEpisodesWatched(show, list, wholeShow = false)
+            if (ExternalTrackers.ENABLED) {
+                tracking.refreshUpNext(show)
+                progressRefresh.value++
+            }
+            "S%02d: %d episoade marcate ca văzute (până la E%02d)".format(episode.season, list.size, episode.number)
+        }
+    }
+
     /** Tot sezonul (episoadele apărute) văzut / nevăzut. */
     fun toggleSeason(details: TitleDetails, season: Int, watched: Boolean) {
         act {
@@ -321,4 +440,19 @@ class DetailsViewModel @Inject constructor(
         fun cachedInstalled(): Set<TargetApp>? =
             lastInstalledApps?.takeIf { System.currentTimeMillis() - lastInstalledAt in 0 until INSTALLED_TTL_MS }
     }
+}
+
+internal fun airedEpisodeNumbersUpTo(
+    episodes: List<Episode>,
+    season: Int,
+    upToNumber: Int,
+    today: java.time.LocalDate = java.time.LocalDate.now(),
+): List<EpisodeNumber> {
+    if (upToNumber <= 0) return emptyList()
+    val airedNumbers = SeriesMarker.aired(episodes, today).mapTo(HashSet()) { it.number }
+    return episodes.asSequence()
+        .filter { it.season == season && it.number in 1..upToNumber && it.number in airedNumbers }
+        .map { EpisodeNumber(season, it.number) }
+        .distinct()
+        .toList()
 }

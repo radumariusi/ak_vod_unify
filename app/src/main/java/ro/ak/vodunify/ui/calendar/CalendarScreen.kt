@@ -43,6 +43,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,6 +88,7 @@ fun CalendarScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val watch by viewModel.watch.collectAsStateWithLifecycle()
+    val play by viewModel.play.collectAsStateWithLifecycle()
     val actions = LocalCatalogActions.current
     val context = LocalContext.current
     val spec = layoutSpec()
@@ -98,6 +104,12 @@ fun CalendarScreen(
         watch?.let { (request, availability) ->
             chooser.open(request, availability)
             viewModel.consumeWatch()
+        }
+    }
+    LaunchedEffect(play) {
+        play?.let { (request, availability) ->
+            chooser.play(request, availability)
+            viewModel.consumePlay()
         }
     }
 
@@ -207,6 +219,7 @@ fun CalendarScreen(
             list = viewModel::addToList,
             follow = viewModel::toggleFollow,
             hide = viewModel::hide,
+            play = viewModel::play,
         )
     }
     var showFilters by rememberSaveable { mutableStateOf(false) }
@@ -239,7 +252,23 @@ fun CalendarScreen(
         LocalCalendarNow provides nowState,
         LocalCalendarRowHandles provides rowHandles,
     ) {
-        Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .onPreviewKeyEvent { e ->
+                    when (resolveCalendarChannelKey(e.key, e.type, e.nativeKeyEvent.repeatCount)) {
+                        CalendarChannelKeyAction.NEXT -> {
+                            viewModel.next()
+                            true
+                        }
+                        CalendarChannelKeyAction.PREVIOUS -> {
+                            viewModel.previous()
+                            true
+                        }
+                        CalendarChannelKeyAction.NONE -> false
+                    }
+                },
+        ) {
             CalendarToolbar(state, viewModel, showFilters, toolbarFocus, onFilters = { showFilters = it })
 
             val error = state.error
@@ -311,7 +340,14 @@ private fun CalendarToolbar(
             Dropdown(null, state.tab, CalendarTab.entries, { it.label }, viewModel::setTab, centered.focusRequester(toolbarFocus), dialogTitle = "Arată", compact = compact)
             Dropdown(null, state.mode, CalendarMode.entries, { it.label }, viewModel::setMode, centered, dialogTitle = "Perioada", compact = compact)
             val buttonPadding = if (compact) ButtonDefaults.ContentPadding else PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-            OutlinedButton(onClick = { onFilters(true) }, modifier = centered, contentPadding = buttonPadding, compact = compact) { Text("Filtre") }
+            val filterLabel = if (state.activeFilterCount > 0) "Filtre (${state.activeFilterCount})" else "Filtre"
+            OutlinedButton(
+                onClick = { onFilters(true) },
+                modifier = centered,
+                contentPadding = buttonPadding,
+                active = state.activeFilterCount > 0,
+                compact = compact,
+            ) { Text(filterLabel) }
             OutlinedButton(onClick = viewModel::reload, modifier = centered, contentPadding = buttonPadding, compact = compact) { Text("Reîncarcă") }
         }
     }
@@ -373,7 +409,7 @@ private fun CalendarDateControls(state: CalendarUiState, viewModel: CalendarView
 
 @Composable
 private fun Summary(state: CalendarUiState) {
-    val summaryText = remember(state.summary, state.tab, state.onlyFollowed, state.onlyMyApps) {
+    val summaryText = remember(state.summary, state.tab, state.onlyFollowed, state.onlyMyApps, state.hideWatched) {
         val s = state.summary
         buildList {
             add("${s.count} ${state.tab.noun}")
@@ -382,6 +418,7 @@ private fun Summary(state: CalendarUiState) {
             if (s.hiddenByCategory > 0) add("${s.hiddenByCategory} din categorii ascunse")
             if (s.hiddenByUser > 0) add("${s.hiddenByUser} ascunse de tine")
             if (state.onlyFollowed) add("doar ce urmărești")
+            if (state.hideWatched) add("fără văzute")
             if (state.onlyMyApps && s.notOnMyApps > 0) add("${s.notOnMyApps} pe aplicații pe care nu le ai")
             add(if (s.usedImdb) "note IMDb (OMDb)" else "note TMDb")
             add("ține apăsat pentru „Alege unde vezi”")
@@ -418,6 +455,7 @@ private fun CalendarFilters(state: CalendarUiState, viewModel: CalendarViewModel
                 onOff(state.onlyMyApps),
             ),
         )
+        add(ChoiceOption("Ascunde ce am văzut deja", onOff(state.hideWatched)))
         add(ChoiceOption("Arată și ce nu trece pragurile", onOff(state.showRejected)))
         kinds.forEachIndexed { i, kind ->
             add(ChoiceOption(kind.short, onOff(kind in state.movieKinds), heading = if (i == 0) "Tipuri de lansare" else null))
@@ -433,10 +471,30 @@ private fun CalendarFilters(state: CalendarUiState, viewModel: CalendarViewModel
             when (index) {
                 0 -> viewModel.toggleOnlyFollowed()
                 1 -> viewModel.toggleOnlyMyApps()
-                2 -> viewModel.toggleShowRejected()
-                else -> kinds.getOrNull(index - 3)?.let(viewModel::toggleMovieKind)
+                2 -> viewModel.toggleHideWatched()
+                3 -> viewModel.toggleShowRejected()
+                else -> kinds.getOrNull(index - 4)?.let(viewModel::toggleMovieKind)
             }
         },
         footer = "OK comută filtrul. Înapoi închide lista.",
     )
+}
+
+internal enum class CalendarChannelKeyAction {
+    NONE,
+    NEXT,
+    PREVIOUS,
+}
+
+internal fun resolveCalendarChannelKey(
+    key: Key,
+    type: KeyEventType,
+    repeatCount: Int,
+): CalendarChannelKeyAction {
+    if (type != KeyEventType.KeyDown || repeatCount != 0) return CalendarChannelKeyAction.NONE
+    return when (key) {
+        Key.ChannelUp -> CalendarChannelKeyAction.NEXT
+        Key.ChannelDown -> CalendarChannelKeyAction.PREVIOUS
+        else -> CalendarChannelKeyAction.NONE
+    }
 }

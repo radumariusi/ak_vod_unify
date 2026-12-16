@@ -35,6 +35,7 @@ data class HomeSnapshot(
     val personal: PersonalRows? = null,
     val releaseRefresh: HomeReleaseRefresh? = null,
     val catalogSavedAt: Long = 0L,
+    val becauseRows: List<CatalogRow> = emptyList(),
 )
 
 @Serializable
@@ -85,6 +86,10 @@ class HomeSnapshotStore internal constructor(
 
     fun saveCatalog(catalog: HomeCatalog) = save {
         it.copy(catalog = catalog, catalogSavedAt = System.currentTimeMillis())
+    }
+
+    fun saveBecauseRows(rows: List<CatalogRow>) = save {
+        it.copy(becauseRows = rows)
     }
 
     fun catalogIsFresh(maxAgeMs: Long): Boolean = memory?.catalogSavedAt?.let {

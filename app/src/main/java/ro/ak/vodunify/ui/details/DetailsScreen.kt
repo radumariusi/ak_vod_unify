@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +36,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -76,23 +78,36 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.roundToInt
+import ro.ak.vodunify.core.calendar.omdb.OmdbExtras
 import ro.ak.vodunify.core.catalog.Episode
+import ro.ak.vodunify.core.catalog.MarketAvailability
+import ro.ak.vodunify.core.catalog.ProviderInfo
 import ro.ak.vodunify.core.catalog.Season
 import ro.ak.vodunify.core.catalog.SeasonSummary
 import ro.ak.vodunify.core.catalog.StudioRef
 import ro.ak.vodunify.core.catalog.TitleDetails
 import ro.ak.vodunify.core.catalog.TitleKind
+import ro.ak.vodunify.core.catalog.TitleVideo
 import ro.ak.vodunify.core.connector.EpisodeNumber
 import ro.ak.vodunify.core.connector.ShowProgress
+import ro.ak.vodunify.core.db.ResumePointEntity
 import ro.ak.vodunify.core.playback.WatchOptions
+import ro.ak.vodunify.core.prefs.Market
 import ro.ak.vodunify.core.tracking.TitleTrackState
 import ro.ak.vodunify.ui.components.AttributionNote
+import ro.ak.vodunify.ui.components.BadgeBackground
+import ro.ak.vodunify.ui.components.BadgeHeight
+import ro.ak.vodunify.ui.components.BadgeShape
 import ro.ak.vodunify.ui.components.Button
 import ro.ak.vodunify.ui.components.CARD_FOCUS_SCALE
+import ro.ak.vodunify.ui.components.ChoiceDialog
+import ro.ak.vodunify.ui.components.ChoiceOption
 import ro.ak.vodunify.ui.components.DetailsSectionScroll
 import ro.ak.vodunify.ui.components.Dropdown
 import ro.ak.vodunify.ui.components.ErrorPanel
@@ -104,6 +119,7 @@ import ro.ak.vodunify.ui.components.LocalHomeRowKey
 import ro.ak.vodunify.ui.components.NetworkImage
 import ro.ak.vodunify.ui.components.OutlinedButton
 import ro.ak.vodunify.ui.components.PersonRow
+import ro.ak.vodunify.ui.components.PosterLabel
 import ro.ak.vodunify.ui.components.RatingChip
 import ro.ak.vodunify.ui.components.ImdbChip
 import ro.ak.vodunify.ui.components.ExpandableText
@@ -120,6 +136,10 @@ import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
 import ro.ak.vodunify.ui.navigation.LocalCatalogActions
+import ro.ak.vodunify.ui.theme.FocusFill
+import ro.ak.vodunify.ui.theme.GlassIdle
+import ro.ak.vodunify.ui.theme.OnFocusFill
+import ro.ak.vodunify.ui.theme.PillShape
 import ro.ak.vodunify.ui.watch.WatchChooserHost
 import ro.ak.vodunify.ui.watch.WatchChooserViewModel
 import ro.ak.vodunify.ui.watch.playbackRequest
@@ -165,6 +185,7 @@ private fun DetailsContent(
     val connected by viewModel.trackerConnected.collectAsStateWithLifecycle()
     val progress by viewModel.showProgress.collectAsStateWithLifecycle()
     val watch by viewModel.watchOptions.collectAsStateWithLifecycle()
+    val track by viewModel.trackState.collectAsStateWithLifecycle()
     val watchedEpisodes = if (connected) progress?.watched.orEmpty() else emptySet()
     var showingEpisodes by rememberSaveable(details.item.mediaKey) { mutableStateOf(false) }
     var backFromEpisodes by rememberSaveable(details.item.mediaKey) { mutableStateOf(false) }
@@ -191,9 +212,11 @@ private fun DetailsContent(
                 episodes = episodes,
                 watched = watchedEpisodes,
                 next = progress?.next?.let { n -> if (n.season != null && n.episode != null) EpisodeNumber(n.season, n.episode) else null },
+                resume = track?.resume,
                 canMark = connected,
                 onSelectSeason = viewModel::selectSeason,
                 onToggle = { ep -> viewModel.toggleEpisode(details, ep) },
+                onMarkUpTo = { ep -> viewModel.markUpToEpisode(details, ep) },
                 onToggleSeason = { n, seen -> viewModel.toggleSeason(details, n, seen) },
                 onPlay = { ep -> chooser.play(details.playbackRequest(ep), details.availability) },
                 message = viewModel.message.collectAsStateWithLifecycle().value,
@@ -207,6 +230,7 @@ private fun DetailsContent(
                 details = details,
                 viewModel = viewModel,
                 watch = watch,
+                track = track,
                 connected = connected,
                 progress = progress,
                 focusEpisodes = backFromEpisodes,
@@ -224,6 +248,7 @@ private fun Overview(
     details: TitleDetails,
     viewModel: DetailsViewModel,
     watch: WatchOptions?,
+    track: TitleTrackState?,
     connected: Boolean,
     progress: ShowProgress?,
     focusEpisodes: Boolean,
@@ -233,10 +258,10 @@ private fun Overview(
     onEpisodes: () -> Unit,
 ) {
     val spec = layoutSpec()
-    val track by viewModel.trackState.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val recs by viewModel.recsPaging.collectAsStateWithLifecycle()
+    val omdbExtras by viewModel.omdbExtras.collectAsStateWithLifecycle()
     val primaryFocus = remember { FocusRequester() }
     val episodesFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
@@ -256,14 +281,17 @@ private fun Overview(
     }
 
     val recItems = recs.items.ifEmpty { details.recommendations }
+    val collection = details.collection?.takeIf { it.parts.isNotEmpty() }
     val hasCast = details.cast.isNotEmpty()
     val hasCrew = details.crew.isNotEmpty()
+    val hasCollection = collection != null
     val hasRecs = recItems.isNotEmpty()
     val hasStudios = details.studios.isNotEmpty()
-    val lowerOrder = remember(hasCast, hasCrew, hasRecs, hasStudios) {
+    val lowerOrder = remember(hasCast, hasCrew, hasCollection, hasRecs, hasStudios) {
         listOfNotNull(
             "cast".takeIf { hasCast },
             "crew".takeIf { hasCrew },
+            "collection".takeIf { hasCollection },
             "recs".takeIf { hasRecs },
             "studios".takeIf { hasStudios },
         )
@@ -324,7 +352,7 @@ private fun Overview(
                             .tvSectionFocus(spec.isTv, "top", enterSection),
                         verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 10.dp else 12.dp),
                     ) {
-                        DetailsHero(details, heroHeight)
+                        DetailsHero(details, heroHeight, omdbExtras)
                         Header(details, watch, Modifier.padding(horizontal = spec.screenPadding)) {
                             PrimaryActions(watch, primaryFocus, onPlay, onChoose)
                             if (isTvShow) {
@@ -358,7 +386,7 @@ private fun Overview(
                                 if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                             }
                         }
-                        InfoLines(details, Modifier.padding(horizontal = spec.screenPadding))
+                        InfoLines(details, omdbExtras, Modifier.padding(horizontal = spec.screenPadding))
                         if (spec.isTv) AttributionNote()
                     }
                 }
@@ -373,6 +401,18 @@ private fun Overview(
                     item(key = "crew", contentType = "crew") {
                         Box(lowerBoxMod.tvSectionFocus(spec.isTv, "crew", enterSection)) {
                             PersonRow("Echipă", details.crew, rowKey = "crew", compactTitle = spec.isTv)
+                        }
+                    }
+                }
+                if (collection != null) {
+                    item(key = "collection", contentType = "collection") {
+                        Box(lowerBoxMod.tvSectionFocus(spec.isTv, "collection", enterSection)) {
+                            TitleRow(
+                                "Din colecția ${collection.name}",
+                                collection.parts,
+                                compactTitle = spec.isTv,
+                                showTitleLogoOnFocus = true,
+                            )
                         }
                     }
                 }
@@ -422,9 +462,74 @@ private fun WatchedToggle(
 @Composable
 private fun TrailerButton(details: TitleDetails) {
     val context = LocalContext.current
-    details.trailerYoutubeKey?.let { key ->
-        OutlinedButton(onClick = { context.openUrl("https://www.youtube.com/watch?v=$key") }) { Text("Trailer") }
+    val videos = remember(details.videos, details.trailerYoutubeKey) {
+        details.videos.ifEmpty {
+            listOfNotNull(details.trailerYoutubeKey?.let { TitleVideo(it, "Trailer", "Trailer") })
+        }
     }
+    if (videos.isEmpty()) return
+    var showDialog by remember { mutableStateOf(false) }
+    val primaryKey = videos.first().key
+    if (videos.size == 1) {
+        OutlinedButton(onClick = { context.openUrl("https://www.youtube.com/watch?v=$primaryKey") }) { Text("Trailer") }
+    } else {
+        var focused by remember { mutableStateOf(false) }
+        FocusCard(
+            onClick = { context.openUrl("https://www.youtube.com/watch?v=$primaryKey") },
+            onLongClick = { showDialog = true },
+            focusScale = 1f,
+            showFocusBorder = false,
+            shape = PillShape,
+            modifier = Modifier.onFocusChanged { focused = it.isFocused },
+        ) {
+            Box(
+                Modifier
+                    .defaultMinSize(minWidth = ButtonDefaults.MinWidth, minHeight = ButtonDefaults.MinHeight)
+                    .background(if (focused) FocusFill else GlassIdle)
+                    .padding(ButtonDefaults.ContentPadding),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Trailer",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (focused) OnFocusFill else Color.White,
+                    maxLines = 1,
+                )
+            }
+        }
+        OutlinedButton(onClick = { showDialog = true }) { Text("Clipuri (${videos.size})") }
+    }
+    if (showDialog) {
+        ChoiceDialog(
+            title = "Trailere și clipuri",
+            options = videos.map { v ->
+                ChoiceOption(
+                    label = v.name,
+                    detail = buildString {
+                        append(videoTypeLabelRo(v.type))
+                        if (v.official) append(" · Oficial")
+                    },
+                )
+            },
+            selected = null,
+            onPick = { index ->
+                videos.getOrNull(index)?.let { v ->
+                    context.openUrl("https://www.youtube.com/watch?v=${v.key}")
+                }
+            },
+            onDismiss = { showDialog = false },
+        )
+    }
+}
+
+private fun videoTypeLabelRo(type: String): String = when (type) {
+    "Trailer" -> "Trailer"
+    "Teaser" -> "Teaser"
+    "Clip" -> "Clip"
+    "Featurette" -> "Featurette"
+    "Behind the Scenes" -> "În culise"
+    else -> type
 }
 
 /**
@@ -444,24 +549,92 @@ private fun PrimaryActions(watch: WatchOptions?, focus: FocusRequester, onPlay: 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DetailsHero(details: TitleDetails, heroHeight: Dp) {
+private fun DetailsHero(details: TitleDetails, heroHeight: Dp, omdbExtras: OmdbExtras?) {
     val item = details.item
     val meta = remember(details) { metaLine(details) }
+    val actions = LocalCatalogActions.current
+    val genres = remember(details.genreItems) { details.genreItems.take(4) }
     TitleHero(item.title, details.logoUrl, heroHeight, Modifier.heightIn(min = heroHeight)) { lines ->
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PosterRatings(item.kind, item.id, item.rating)
-            Text(
-                meta,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            PosterRatings(item.kind, item.id, item.rating, Modifier.align(Alignment.CenterVertically))
+            omdbExtras?.rottenTomatoes?.let { rt ->
+                CompactOmdbBadge("RT $rt%", Color(0xFFFA320A), "Rotten Tomatoes $rt%", Modifier.align(Alignment.CenterVertically))
+            }
+            omdbExtras?.metacritic?.let { mc ->
+                CompactOmdbBadge("MC $mc", metacriticColor(mc), "Metacritic $mc", Modifier.align(Alignment.CenterVertically))
+            }
+            omdbExtras?.rated?.let { rated ->
+                PosterLabel(rated, Modifier.align(Alignment.CenterVertically))
+            }
+            if (meta.isNotBlank()) {
+                Text(
+                    meta,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            }
+        }
+        if (genres.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                genres.forEach { genre ->
+                    OutlinedButton(
+                        onClick = { actions.openDiscoverGenre(genre) },
+                        compact = true,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            genre.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
         val text = item.overview.ifBlank { details.tagline.orEmpty() }
         if (text.isNotBlank()) ExpandableText(text, collapsedLines = lines)
     }
+}
+
+@Composable
+private fun CompactOmdbBadge(text: String, accent: Color, description: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .height(BadgeHeight)
+            .background(BadgeBackground, BadgeShape)
+            .padding(horizontal = 4.dp)
+            .clearAndSetSemantics { contentDescription = description },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box(Modifier.size(6.dp).background(accent, RoundedCornerShape(2.dp)))
+        Text(
+            text,
+            fontSize = 10.sp,
+            lineHeight = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White,
+            maxLines = 1,
+        )
+    }
+}
+
+private fun metacriticColor(score: Int): Color = when {
+    score >= 61 -> Color(0xFF66CC33)
+    score >= 40 -> Color(0xFFFFCC33)
+    else -> Color(0xFFFF0000)
 }
 
 private fun Modifier.tvSectionFocus(isTv: Boolean, name: String, onEnter: (String) -> Unit): Modifier =
@@ -482,7 +655,7 @@ private fun Header(
         ) {
             actions()
         }
-        WhereToWatch(watch)
+        WhereToWatch(watch, details.availability)
         details.nextEpisode?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
         }
@@ -492,31 +665,78 @@ private fun Header(
     }
 }
 
+internal data class DigitalProvider(
+    val provider: ProviderInfo,
+    val market: Market,
+)
+
+internal fun extractDigitalProviders(
+    availability: List<MarketAvailability>,
+    limit: Int = 4,
+): List<DigitalProvider> {
+    if (availability.isEmpty() || limit <= 0) return emptyList()
+    val marketOrder = listOf(Market.RO, Market.US)
+    val ordered = marketOrder.mapNotNull { m -> availability.firstOrNull { it.market == m } } +
+        availability.filter { it.market !in marketOrder }
+    val seenIds = HashSet<Int>()
+    val result = ArrayList<DigitalProvider>(limit)
+    for (m in ordered) {
+        for (p in m.rent + m.buy) {
+            if (seenIds.add(p.id)) {
+                result += DigitalProvider(p, m.market)
+                if (result.size >= limit) return result
+            }
+        }
+    }
+    return result
+}
+
 /**
  * Unde e titlul, doar în bibliotecile tale (fiecare serviciu în țara setată, RO sau US): serviciile tale pe care
  * îl găsești; dacă nu e pe niciunul, unde se găsește (neinstalat) și playerul în care îl poți porni.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WhereToWatch(watch: WatchOptions?) {
+private fun WhereToWatch(watch: WatchOptions?, availability: List<MarketAvailability>) {
     watch ?: return
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    when {
-        watch.services.isNotEmpty() -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Pe serviciile tale:", style = MaterialTheme.typography.bodyMedium, color = muted)
-            watch.services.forEach { s -> ServiceBadge(s.provider.logoUrl, s.label) }
-        }
-        watch.elsewhere.isNotEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Nu e pe serviciile tale. Se găsește pe:", style = MaterialTheme.typography.bodyMedium, color = muted)
-                watch.elsewhere.forEach { s -> ServiceBadge(s.provider.logoUrl, "${s.label} · neinstalat") }
+    val digital = remember(availability, watch.services) {
+        if (watch.services.isEmpty()) extractDigitalProviders(availability) else emptyList()
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        when {
+            watch.services.isNotEmpty() -> FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("Pe serviciile tale:", style = MaterialTheme.typography.bodyMedium, color = muted, modifier = Modifier.align(Alignment.CenterVertically))
+                watch.services.forEach { s -> ServiceBadge(s.provider.logoUrl, s.label, Modifier.align(Alignment.CenterVertically)) }
             }
-            playerHint(watch)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
+            watch.elsewhere.isNotEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("Nu e pe serviciile tale. Se găsește pe:", style = MaterialTheme.typography.bodyMedium, color = muted, modifier = Modifier.align(Alignment.CenterVertically))
+                    watch.elsewhere.forEach { s -> ServiceBadge(s.provider.logoUrl, "${s.label} · neinstalat", Modifier.align(Alignment.CenterVertically)) }
+                }
+                playerHint(watch)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = muted) }
+            }
+            else -> Text(
+                listOfNotNull("Nu e pe niciun serviciu de streaming din bibliotecile tale (RO / US).", playerHint(watch)).joinToString(" "),
+                style = MaterialTheme.typography.bodySmall,
+                color = muted,
+            )
         }
-        else -> Text(
-            listOfNotNull("Nu e pe niciun serviciu de streaming din bibliotecile tale (RO / US).", playerHint(watch)).joinToString(" "),
-            style = MaterialTheme.typography.bodySmall,
-            color = muted,
-        )
+        if (digital.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("Disponibil digital (închiriere / cumpărare):", style = MaterialTheme.typography.bodyMedium, color = muted, modifier = Modifier.align(Alignment.CenterVertically))
+                digital.forEach { d -> ServiceBadge(d.provider.logoUrl, "${d.provider.name} (${d.market.code})", Modifier.align(Alignment.CenterVertically)) }
+            }
+        }
     }
 }
 
@@ -525,9 +745,9 @@ private fun playerHint(watch: WatchOptions): String? =
         ?: "Instalează un player (Stremio, Nuvio, DebridStream…) ca să-l poți porni."
 
 @Composable
-private fun ServiceBadge(logo: String?, label: String) {
+private fun ServiceBadge(logo: String?, label: String, modifier: Modifier = Modifier) {
     Row(
-        Modifier
+        modifier
             .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
             .padding(end = 8.dp),
@@ -544,7 +764,6 @@ private fun metaLine(d: TitleDetails): String = listOfNotNull(
     d.item.kind.label,
     d.runtimeMinutes?.takeIf { it > 0 }?.let { m -> if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m" },
     d.seasonCount?.let { if (it == 1) "1 sezon" else "$it sezoane" },
-    d.genres.takeIf { it.isNotEmpty() }?.take(3)?.joinToString(", "),
 ).joinToString(" · ")
 
 private fun trackSummary(isMovie: Boolean, state: TitleTrackState?, progress: ShowProgress?): String? {
@@ -564,16 +783,17 @@ private fun trackSummary(isMovie: Boolean, state: TitleTrackState?, progress: Sh
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 
-/** Regia, scenariul, creatorii (ca „Informații” din AK VOD Hub), pe două coloane. */
+/** Regia, scenariul, creatorii, studiourile și premiile (ca „Informații” din AK VOD Hub), pe două coloane. */
 @Composable
-private fun InfoLines(details: TitleDetails, modifier: Modifier = Modifier) {
-    val lines = remember(details.crew, details.studios) {
+private fun InfoLines(details: TitleDetails, omdbExtras: OmdbExtras?, modifier: Modifier = Modifier) {
+    val lines = remember(details.crew, details.studios, omdbExtras?.awards) {
         val list = details.crew
             .groupBy { it.role.orEmpty() }
             .filterKeys { it.isNotBlank() }
             .map { (role, people) -> role to people.take(3).joinToString(", ") { it.name } }
             .toMutableList()
         details.studios.takeIf { it.isNotEmpty() }?.let { s -> list += "Studiouri" to s.take(3).joinToString(", ") { it.name } }
+        omdbExtras?.awards?.takeIf { it.isNotBlank() }?.let { a -> list += "Premii" to a }
         list
     }
     if (lines.isEmpty()) return
@@ -602,9 +822,11 @@ private fun EpisodesPane(
     episodes: LoadState<Season>?,
     watched: Set<EpisodeNumber>,
     next: EpisodeNumber?,
+    resume: ResumePointEntity?,
     canMark: Boolean,
     onSelectSeason: (Int) -> Unit,
     onToggle: (Episode) -> Unit,
+    onMarkUpTo: (Episode) -> Unit,
     onToggleSeason: (Int, Boolean) -> Unit,
     onPlay: (Episode) -> Unit,
     message: String?,
@@ -632,7 +854,7 @@ private fun EpisodesPane(
         Column(Modifier.fillMaxSize().padding(horizontal = spec.screenPadding, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onBack) { Text("Înapoi la fișă") }
             Dropdown("Sezonul", current, seasons, ::seasonLabel, { onSelectSeason(it.number) })
-            SeasonEpisodes(current, episodes, watched, next, canMark, onToggle, onToggleSeason, onPlay, message, Modifier.weight(1f))
+            SeasonEpisodes(current, episodes, watched, next, resume, canMark, onToggle, onMarkUpTo, onToggleSeason, onPlay, message, Modifier.weight(1f))
         }
         return
     }
@@ -665,7 +887,7 @@ private fun EpisodesPane(
                 }
             }
         }
-        SeasonEpisodes(current, episodes, watched, next, canMark, onToggle, onToggleSeason, onPlay, message, Modifier.weight(0.72f))
+        SeasonEpisodes(current, episodes, watched, next, resume, canMark, onToggle, onMarkUpTo, onToggleSeason, onPlay, message, Modifier.weight(0.72f))
     }
 }
 
@@ -701,8 +923,10 @@ private fun SeasonEpisodes(
     episodes: LoadState<Season>?,
     watched: Set<EpisodeNumber>,
     next: EpisodeNumber?,
+    resume: ResumePointEntity?,
     canMark: Boolean,
     onToggle: (Episode) -> Unit,
+    onMarkUpTo: (Episode) -> Unit,
     onToggleSeason: (Int, Boolean) -> Unit,
     onPlay: (Episode) -> Unit,
     message: String?,
@@ -734,11 +958,31 @@ private fun SeasonEpisodes(
                 Text("Nu există episoade listate pentru acest sezon.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 key(episodes.value.number) {
-                    EpisodeList(episodes.value.episodes, watched, next, canMark, onToggle, onPlay)
+                    EpisodeList(episodes.value.episodes, watched, next, resume, canMark, onToggle, onMarkUpTo, onPlay)
                 }
             }
         }
     }
+}
+
+internal data class EpisodeResumeInfo(
+    val progress: Float,
+    val label: String,
+)
+
+internal fun episodeResumeInfo(episode: Episode, resume: ResumePointEntity?): EpisodeResumeInfo? {
+    val r = resume ?: return null
+    if (r.ref.type != "EPISODE" || r.ref.season != episode.season || r.ref.episode != episode.number) return null
+    val prog = r.progress?.coerceIn(0f, 1f)
+    val posMs = r.positionMs
+    val runtime = episode.runtimeMinutes?.takeIf { it > 0 }
+    val label = when {
+        posMs != null && posMs > 0L -> "În curs · min. ${posMs / 60_000L}"
+        prog != null && runtime != null -> "În curs · min. ${(prog * runtime).roundToInt()}"
+        prog != null -> "În curs · ${(prog * 100).roundToInt()}%"
+        else -> "În curs"
+    }
+    return EpisodeResumeInfo(progress = prog ?: 0f, label = label)
 }
 
 @Composable
@@ -746,8 +990,10 @@ private fun EpisodeList(
     list: List<Episode>,
     watched: Set<EpisodeNumber>,
     next: EpisodeNumber?,
+    resume: ResumePointEntity?,
     canMark: Boolean,
     onToggle: (Episode) -> Unit,
+    onMarkUpTo: (Episode) -> Unit,
     onPlay: (Episode) -> Unit,
 ) {
     val spec = layoutSpec()
@@ -755,6 +1001,7 @@ private fun EpisodeList(
     val initial = remember(list, next) { list.indexOfFirst { EpisodeNumber(it.season, it.number) == next }.coerceAtLeast(0) }
     val focus = remember { FocusRequester() }
     val state = rememberLazyListState(initial)
+    var menuEpisode by remember { mutableStateOf<Episode?>(null) }
     if (spec.isTv) {
         LaunchedEffect(Unit) {
             withFrameNanos { }
@@ -768,13 +1015,16 @@ private fun EpisodeList(
     ) {
         items(list, key = { "ep_${it.season}_${it.number}" }, contentType = { "episode" }) { ep ->
             val number = EpisodeNumber(ep.season, ep.number)
+            val resumeInfo = episodeResumeInfo(ep, resume)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 EpisodeRow(
                     episode = ep,
                     watched = number in watched,
                     isNext = number == next,
+                    resumeInfo = resumeInfo,
                     modifier = Modifier.weight(1f).then(if (ep == list.getOrNull(initial)) Modifier.focusRequester(focus) else Modifier),
                     onClick = { onPlay(ep) },
+                    onLongClick = { menuEpisode = ep },
                 )
                 if (canMark) {
                     WatchedToggle(number in watched) { onToggle(ep) }
@@ -782,12 +1032,49 @@ private fun EpisodeList(
             }
         }
     }
+    menuEpisode?.let { ep ->
+        val isWatched = EpisodeNumber(ep.season, ep.number) in watched
+        val options = buildList {
+            add(ChoiceOption("Redă"))
+            if (canMark) {
+                add(ChoiceOption(if (isWatched) "Marchează nevăzut" else "Marchează văzut"))
+                add(ChoiceOption("Marchează văzut până la E%02d".format(ep.number)))
+            }
+        }
+        ChoiceDialog(
+            title = "S%02dE%02d · %s".format(ep.season, ep.number, ep.name),
+            options = options,
+            selected = null,
+            onPick = { index ->
+                when (index) {
+                    0 -> onPlay(ep)
+                    1 -> onToggle(ep)
+                    2 -> onMarkUpTo(ep)
+                }
+            },
+            onDismiss = { menuEpisode = null },
+        )
+    }
 }
 
 @Composable
-private fun EpisodeRow(episode: Episode, watched: Boolean, isNext: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun EpisodeRow(
+    episode: Episode,
+    watched: Boolean,
+    isNext: Boolean,
+    resumeInfo: EpisodeResumeInfo? = null,
+    modifier: Modifier,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+) {
     val c = MaterialTheme.colorScheme
-    FocusCard(onClick = onClick, focusScale = 1.01f, shape = MaterialTheme.shapes.small, modifier = modifier) {
+    FocusCard(
+        onClick = onClick,
+        onLongClick = onLongClick,
+        focusScale = 1.01f,
+        shape = MaterialTheme.shapes.small,
+        modifier = modifier,
+    ) {
         Row(
             Modifier.fillMaxWidth().background(c.surface.copy(alpha = 0.92f)).padding(10.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -802,8 +1089,13 @@ private fun EpisodeRow(episode: Episode, watched: Boolean, isNext: Boolean, modi
                     contentScale = ContentScale.Crop,
                     targetSize = 136.dp to 77.dp,
                 )
-                if (watched) {
-                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(c.primary))
+                when {
+                    watched -> Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(c.primary))
+                    resumeInfo != null && resumeInfo.progress > 0f -> {
+                        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color.Black.copy(alpha = 0.6f))) {
+                            Box(Modifier.fillMaxHeight().fillMaxWidth(resumeInfo.progress.coerceIn(0f, 1f)).background(c.primary))
+                        }
+                    }
                 }
             }
             Column(Modifier.weight(1f).heightIn(min = 70.dp), verticalArrangement = Arrangement.Center) {
@@ -825,6 +1117,7 @@ private fun EpisodeRow(episode: Episode, watched: Boolean, isNext: Boolean, modi
                 }
                 val info = listOfNotNull(
                     "Următorul de văzut".takeIf { isNext },
+                    resumeInfo?.label,
                     "Văzut".takeIf { watched },
                     episode.airDate,
                 ).joinToString(" · ")

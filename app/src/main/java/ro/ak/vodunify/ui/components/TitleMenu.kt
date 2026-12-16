@@ -23,7 +23,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,22 +37,46 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import ro.ak.vodunify.core.catalog.CatalogItem
+import ro.ak.vodunify.core.catalog.CatalogRepository
+import ro.ak.vodunify.core.catalog.MarketAvailability
+import ro.ak.vodunify.core.catalog.TitleDetails
 import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.connector.ExternalIds
 import ro.ak.vodunify.core.connector.MediaRef
 import ro.ak.vodunify.core.connector.MediaType
+import ro.ak.vodunify.core.playback.PlaybackRequest
+import ro.ak.vodunify.core.prefs.CatalogPreferences
 import ro.ak.vodunify.core.tracking.TitleTrackState
 import ro.ak.vodunify.core.tracking.TrackingRepository
+import ro.ak.vodunify.ui.watch.playbackRequest
 import javax.inject.Inject
 
-/** Meniul rapid al unui titlu (apăsare lungă pe orice poster): Lista mea, văzut, pagina titlului. */
+/** Meniul rapid al unui titlu (apăsare lungă pe orice poster): redare, trailer, Lista mea, văzut, pagina titlului. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class TitleMenuViewModel @Inject constructor(
     private val tracking: TrackingRepository,
     private val seriesMarker: ro.ak.vodunify.core.tracking.SeriesMarker,
     private val correction: ro.ak.vodunify.core.scrobble.TitleCorrection,
+    private val catalog: CatalogRepository,
+    private val catalogPrefs: CatalogPreferences,
 ) : ViewModel() {
+    data class WatchTarget(
+        val request: PlaybackRequest,
+        val availability: List<MarketAvailability>,
+        val direct: Boolean,
+    )
+
+    private val controller = TitleMenuController(
+        scope = viewModelScope,
+        titleState = { mediaKey -> tracking.titleState(mediaKey) },
+        setInWatchlist = { ref, inList -> tracking.setInWatchlist(ref, inList) },
+        setWatched = { ref, watched -> tracking.setWatched(ref, watched) },
+        removeFromContinueWatching = { key -> tracking.removeFromContinueWatching(key) },
+        markSeries = { item, watched -> seriesMarker.mark(item.id, item.title, item.year, null, watched) },
+        loadDetails = { kind, id -> resolveDetails(kind, id) },
+    )
+
     /** „Titlu greșit”: lista de variante cu același nume (null = închisă). */
     data class FixUi(
         val item: CatalogItem,
@@ -63,10 +90,10 @@ class TitleMenuViewModel @Inject constructor(
     val fix: StateFlow<FixUi?> = _fix.asStateFlow()
 
     fun openFix() {
-        val i = _item.value ?: return
+        val i = item.value ?: return
         val s = state.value
         close()
-        val key = ref(i).titleKey
+        val key = TitleMenuController.ref(i).titleKey
         val name = correction.searchName(key, i.title, s?.resume)
         val ui = FixUi(i, s?.resume, s?.watched == true, name)
         _fix.value = ui
@@ -85,9 +112,142 @@ class TitleMenuViewModel @Inject constructor(
         val f = _fix.value ?: return
         _fix.value = null
         viewModelScope.launch {
+            controller.postMessage(
+                try {
+                    correction.apply(TitleMenuController.ref(f.item), f.resume, f.watched, option.media, option.runtimeMs)
+                    "Corectat: ${option.label}"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "Eroare: ${e.message ?: e.javaClass.simpleName}"
+                },
+            )
+        }
+    }
+
+    val item: StateFlow<CatalogItem?> = controller.item
+    val state: StateFlow<TitleTrackState?> = controller.state
+    val message: StateFlow<String?> = controller.message
+    val watchRequest: StateFlow<WatchTarget?> = controller.watchRequest
+    val trailerUrl: StateFlow<String?> = controller.trailerUrl
+    val confirmUnwatchSeries: StateFlow<CatalogItem?> = controller.confirmUnwatchSeries
+
+    fun open(item: CatalogItem) = controller.open(item)
+    fun close() = controller.close()
+    fun toggleList() = controller.toggleList()
+    fun toggleWatched() = controller.toggleWatched()
+    fun markSeries(watched: Boolean) = controller.markSeries(watched)
+    fun requestMarkSeriesUnwatched() = controller.requestMarkSeriesUnwatched()
+    fun cancelMarkSeriesUnwatched() = controller.cancelMarkSeriesUnwatched()
+    fun confirmMarkSeriesUnwatched() = controller.confirmMarkSeriesUnwatched()
+    fun chooseWhere() = controller.chooseWhere()
+    fun chooseWhereFor(item: CatalogItem) = controller.chooseWhereFor(item)
+    fun playItem(
+        item: CatalogItem,
+        season: Int? = null,
+        episode: Int? = null,
+        episodeTitle: String? = null,
+    ) = controller.playItem(item, season, episode, episodeTitle)
+    fun openTrailer() = controller.openTrailer()
+    fun removeFromContinue() = controller.removeFromContinue()
+    fun consumeMessage() = controller.consumeMessage()
+    fun consumeWatchRequest() = controller.consumeWatchRequest()
+    fun consumeTrailerUrl() = controller.consumeTrailerUrl()
+
+    private suspend fun resolveDetails(kind: TitleKind, id: Long): TitleDetails {
+        val settings = catalogPrefs.settings.first()
+        val cached = runCatching { catalog.cachedDetails(kind, id, settings) }.getOrNull()
+        if (cached != null && cached.fresh) return cached.value
+        return try {
+            catalog.detailsFast(kind, id, settings)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            cached?.value ?: throw e
+        }
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class TitleMenuController(
+    private val scope: CoroutineScope,
+    private val titleState: (String) -> Flow<TitleTrackState?>,
+    private val setInWatchlist: suspend (MediaRef, Boolean) -> Unit,
+    private val setWatched: suspend (MediaRef, Boolean) -> Unit,
+    private val removeFromContinueWatching: suspend (String) -> Unit,
+    private val markSeries: suspend (CatalogItem, Boolean) -> Int,
+    private val loadDetails: suspend (TitleKind, Long) -> TitleDetails,
+) {
+    private val _item = MutableStateFlow<CatalogItem?>(null)
+    val item: StateFlow<CatalogItem?> = _item.asStateFlow()
+
+    val state: StateFlow<TitleTrackState?> = _item
+        .flatMapLatest { it?.let { i -> titleState(i.mediaKey) } ?: flowOf(null) }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val _watchRequest = MutableStateFlow<TitleMenuViewModel.WatchTarget?>(null)
+    val watchRequest: StateFlow<TitleMenuViewModel.WatchTarget?> = _watchRequest.asStateFlow()
+
+    private val _trailerUrl = MutableStateFlow<String?>(null)
+    val trailerUrl: StateFlow<String?> = _trailerUrl.asStateFlow()
+
+    private val _confirmUnwatchSeries = MutableStateFlow<CatalogItem?>(null)
+    val confirmUnwatchSeries: StateFlow<CatalogItem?> = _confirmUnwatchSeries.asStateFlow()
+
+    private var mediaJob: Job? = null
+
+    fun open(item: CatalogItem) {
+        _confirmUnwatchSeries.value = null
+        _item.value = item
+    }
+
+    fun close() {
+        _confirmUnwatchSeries.value = null
+        _item.value = null
+    }
+
+    fun postMessage(text: String) {
+        _message.value = text
+    }
+
+    fun toggleList() = act { i, s ->
+        val inList = s?.inMyList == true
+        setInWatchlist(ref(i), !inList)
+        if (inList) "„${i.title}” scos din Lista mea" else "„${i.title}” adăugat în Lista mea"
+    }
+
+    fun toggleWatched() = act { i, s ->
+        val watched = s?.watched == true
+        setWatched(ref(i), !watched)
+        if (watched) "„${i.title}” marcat ca nevăzut" else "„${i.title}” marcat ca văzut"
+    }
+
+    fun markSeries(watched: Boolean) = act { i, _ ->
+        val n = markSeries(i, watched)
+        if (watched) "„${i.title}”: $n episoade marcate ca văzute" else "„${i.title}” marcat ca nevăzut"
+    }
+
+    fun requestMarkSeriesUnwatched() {
+        val i = _item.value ?: return
+        if (i.kind != TitleKind.TV) return
+        _confirmUnwatchSeries.value = i
+    }
+
+    fun cancelMarkSeriesUnwatched() {
+        _confirmUnwatchSeries.value = null
+    }
+
+    fun confirmMarkSeriesUnwatched() {
+        val i = _confirmUnwatchSeries.value ?: return
+        _confirmUnwatchSeries.value = null
+        _item.value = null
+        scope.launch {
             _message.value = try {
-                correction.apply(ref(f.item), f.resume, f.watched, option.media, option.runtimeMs)
-                "Corectat: ${option.label}"
+                markSeries(i, false)
+                "„${i.title}” marcat ca nevăzut"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -96,51 +256,77 @@ class TitleMenuViewModel @Inject constructor(
         }
     }
 
-    private val _item = MutableStateFlow<CatalogItem?>(null)
-    val item: StateFlow<CatalogItem?> = _item.asStateFlow()
-
-    val state: StateFlow<TitleTrackState?> = _item
-        .flatMapLatest { it?.let { i -> tracking.titleState(i.mediaKey) } ?: flowOf(null) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-    private val _message = MutableStateFlow<String?>(null)
-    val message: StateFlow<String?> = _message.asStateFlow()
-
-    fun open(item: CatalogItem) {
-        _item.value = item
+    fun chooseWhere() {
+        val i = _item.value ?: return
+        close()
+        chooseWhereFor(i)
     }
 
-    fun close() {
-        _item.value = null
+    fun chooseWhereFor(item: CatalogItem) {
+        loadWatchTarget(item, season = null, episode = null, episodeTitle = null, direct = false)
     }
 
-    private fun ref(i: CatalogItem) = MediaRef(
-        type = if (i.kind == TitleKind.MOVIE) MediaType.MOVIE else MediaType.SHOW,
-        ids = ExternalIds(tmdb = i.id),
-        title = i.title,
-        year = i.year,
-    )
-
-    fun toggleList() = act { i, s ->
-        val inList = s?.inMyList == true
-        tracking.setInWatchlist(ref(i), !inList)
-        if (inList) "„${i.title}” scos din Lista mea" else "„${i.title}” adăugat în Lista mea"
+    fun playItem(
+        item: CatalogItem,
+        season: Int? = null,
+        episode: Int? = null,
+        episodeTitle: String? = null,
+    ) {
+        loadWatchTarget(item, season = season, episode = episode, episodeTitle = episodeTitle, direct = true)
     }
 
-    fun toggleWatched() = act { i, s ->
-        val watched = s?.watched == true
-        tracking.setWatched(ref(i), !watched)
-        if (watched) "„${i.title}” marcat ca nevăzut" else "„${i.title}” marcat ca văzut"
+    fun openTrailer() {
+        val i = _item.value ?: return
+        close()
+        mediaJob?.cancel()
+        mediaJob = scope.launch {
+            val details = runCatching { loadDetails(i.kind, i.id) }.getOrNull()
+            val key = details?.videos?.firstOrNull()?.key ?: details?.trailerYoutubeKey
+            if (!key.isNullOrBlank()) {
+                _trailerUrl.value = "https://www.youtube.com/watch?v=$key"
+            } else {
+                _message.value = "Nu există trailer disponibil."
+            }
+        }
     }
 
-    /** Tot serialul (episoadele apărute) văzut / nevăzut. */
-    fun markSeries(watched: Boolean) = act { i, _ ->
-        val n = seriesMarker.mark(i.id, i.title, i.year, null, watched)
-        if (watched) "„${i.title}”: $n episoade marcate ca văzute" else "„${i.title}” marcat ca nevăzut"
+    private fun loadWatchTarget(
+        item: CatalogItem,
+        season: Int?,
+        episode: Int?,
+        episodeTitle: String?,
+        direct: Boolean,
+    ) {
+        mediaJob?.cancel()
+        mediaJob = scope.launch {
+            try {
+                val details = loadDetails(item.kind, item.id)
+                val base = details.playbackRequest()
+                val request = if (season != null && episode != null) {
+                    base.copy(
+                        type = PlaybackRequest.Type.EPISODE,
+                        season = season,
+                        episode = episode,
+                        episodeTitle = episodeTitle ?: base.episodeTitle,
+                    )
+                } else {
+                    base
+                }
+                _watchRequest.value = TitleMenuViewModel.WatchTarget(request, details.availability, direct = direct)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _message.value = if (direct) {
+                    "Nu am putut porni redarea. Verifică conexiunea."
+                } else {
+                    "Nu am putut încărca opțiunile de redare. Verifică conexiunea."
+                }
+            }
+        }
     }
 
     fun removeFromContinue() = act { i, _ ->
-        tracking.removeFromContinueWatching(i.mediaKey)
+        removeFromContinueWatching(i.mediaKey)
         "„${i.title}” scos din Continuă vizionarea"
     }
 
@@ -148,9 +334,9 @@ class TitleMenuViewModel @Inject constructor(
         val i = _item.value ?: return
         val cached = state.value
         close()
-        viewModelScope.launch {
+        scope.launch {
             _message.value = try {
-                val resolved = cached ?: runCatching { tracking.titleState(i.mediaKey).first() }.getOrNull()
+                val resolved = cached ?: runCatching { titleState(i.mediaKey).first() }.getOrNull()
                 block(i, resolved)
             } catch (e: CancellationException) {
                 throw e
@@ -163,6 +349,23 @@ class TitleMenuViewModel @Inject constructor(
     fun consumeMessage() {
         _message.value = null
     }
+
+    fun consumeWatchRequest() {
+        _watchRequest.value = null
+    }
+
+    fun consumeTrailerUrl() {
+        _trailerUrl.value = null
+    }
+
+    companion object {
+        fun ref(i: CatalogItem) = MediaRef(
+            type = if (i.kind == TitleKind.MOVIE) MediaType.MOVIE else MediaType.SHOW,
+            ids = ExternalIds(tmdb = i.id),
+            title = i.title,
+            year = i.year,
+        )
+    }
 }
 
 @Composable
@@ -171,6 +374,7 @@ fun TitleMenuHost(viewModel: TitleMenuViewModel, onOpen: (TitleKind, Long) -> Un
     val state by viewModel.state.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val fix by viewModel.fix.collectAsStateWithLifecycle()
+    val confirmUnwatch by viewModel.confirmUnwatchSeries.collectAsStateWithLifecycle()
     val context = LocalContext.current
     LaunchedEffect(message) {
         message?.let {
@@ -179,6 +383,14 @@ fun TitleMenuHost(viewModel: TitleMenuViewModel, onOpen: (TitleKind, Long) -> Un
         }
     }
     fix?.let { FixDialog(it, viewModel) }
+    confirmUnwatch?.let { target ->
+        ConfirmUnwatchSeriesDialog(
+            item = target,
+            onConfirm = viewModel::confirmMarkSeriesUnwatched,
+            onDismiss = viewModel::cancelMarkSeriesUnwatched,
+        )
+        return
+    }
     val i = item ?: return
     val first = remember(i.mediaKey) { FocusRequester() }
     LaunchedEffect(i.mediaKey) { runCatching { first.requestFocus() } }
@@ -188,9 +400,18 @@ fun TitleMenuHost(viewModel: TitleMenuViewModel, onOpen: (TitleKind, Long) -> Un
         modifier = Modifier.ignoreHeldOk(),
         title = { Text(i.title + (i.year?.let { " ($it)" } ?: "")) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 val inList = state?.inMyList == true
-                Button(onClick = viewModel::toggleList, modifier = Modifier.fillMaxWidth().focusRequester(first)) {
+                Button(onClick = viewModel::chooseWhere, modifier = Modifier.fillMaxWidth().focusRequester(first)) {
+                    Text("Redă / Alege unde vezi")
+                }
+                OutlinedButton(onClick = viewModel::openTrailer, modifier = Modifier.fillMaxWidth()) {
+                    Text("Trailer")
+                }
+                OutlinedButton(onClick = viewModel::toggleList, modifier = Modifier.fillMaxWidth()) {
                     Text(if (inList) "Scoate din Lista mea" else "+ Lista mea (De văzut)")
                 }
                 if (state?.resume != null) {
@@ -206,7 +427,7 @@ fun TitleMenuHost(viewModel: TitleMenuViewModel, onOpen: (TitleKind, Long) -> Un
                     OutlinedButton(onClick = { viewModel.markSeries(true) }, modifier = Modifier.fillMaxWidth()) {
                         Text("Marchează tot serialul văzut")
                     }
-                    OutlinedButton(onClick = { viewModel.markSeries(false) }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = viewModel::requestMarkSeriesUnwatched, modifier = Modifier.fillMaxWidth()) {
                         Text("Marchează tot serialul nevăzut")
                     }
                 }
@@ -226,6 +447,35 @@ fun TitleMenuHost(viewModel: TitleMenuViewModel, onOpen: (TitleKind, Long) -> Un
         },
         confirmButton = {},
         dismissButton = { TextButton(onClick = viewModel::close) { Text("Închide") } },
+    )
+}
+
+@Composable
+private fun ConfirmUnwatchSeriesDialog(
+    item: CatalogItem,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cancelFocus = remember(item.mediaKey) { FocusRequester() }
+    LaunchedEffect(item.mediaKey) { runCatching { cancelFocus.requestFocus() } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.ignoreHeldOk(),
+        title = { Text("Marchezi „${item.title}” nevăzut?") },
+        text = { Text("Se șterg toate episoadele marcate ca văzute pentru acest serial din istoricul local.") },
+        confirmButton = {
+            OutlinedButton(onClick = onConfirm) {
+                Text("Marchează nevăzut")
+            }
+        },
+        dismissButton = {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.focusRequester(cancelFocus),
+            ) {
+                Text("Renunță")
+            }
+        },
     )
 }
 
