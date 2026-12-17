@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.DiscoverFilters
+import ro.ak.vodunify.core.catalog.DiscoverGenreResolver
 import ro.ak.vodunify.core.catalog.DiscoverPeriod
 import ro.ak.vodunify.core.catalog.DiscoverService
 import ro.ak.vodunify.core.catalog.DiscoverSort
@@ -126,7 +127,7 @@ internal object SearchFilterLogic {
         voyoIds: Set<Long>? = null,
         availabilityByKey: Map<String, List<MarketAvailability>>? = null,
     ): Boolean {
-        if (filters.genreId != null && filters.genreId !in item.genreIds) return false
+        if (!DiscoverGenreResolver.matchesGenre(filters.genreId, item.genreIds, item.kind)) return false
         if (filters.minRating != null && (item.rating == null || item.rating < filters.minRating)) return false
         if (filters.minVotes != null && (item.voteCount == null || item.voteCount < filters.minVotes)) return false
         val y = item.year

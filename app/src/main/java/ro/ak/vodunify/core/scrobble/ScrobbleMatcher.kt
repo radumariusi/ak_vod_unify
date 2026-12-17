@@ -1,6 +1,12 @@
 package ro.ak.vodunify.core.scrobble
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -21,6 +27,7 @@ import ro.ak.vodunify.core.tmdb.TmdbPage
 import ro.ak.vodunify.core.tmdb.TmdbSeasonDetails
 import ro.ak.vodunify.core.tmdb.TmdbTitleDetails
 import ro.ak.vodunify.core.tmdb.TmdbWatchProviders
+import java.io.IOException
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.concurrent.TimeUnit
@@ -41,6 +48,24 @@ object MatchRules {
         if (year != null) exact.firstOrNull { it.year == year }?.let { return it }
         if (country != null) exact.firstOrNull { country in it.countries }?.let { return it }
         return exact.firstOrNull()
+    }
+
+    fun pickAllExact(
+        query: String,
+        candidates: List<Candidate>,
+        year: Int? = null,
+        country: String? = null,
+        limit: Int = 3,
+    ): List<Candidate> {
+        val q = TitleParser.normalize(query)
+        if (q.isEmpty() || limit <= 0) return emptyList()
+        val exact = candidates.filter { c -> c.names.any { it != null && TitleParser.normalize(it) == q } }
+        if (exact.isEmpty()) return emptyList()
+        val sorted = exact.sortedWith(
+            compareByDescending<Candidate> { year != null && it.year == year }
+                .thenByDescending { country != null && country in it.countries },
+        )
+        return sorted.distinctBy { it.id }.take(limit)
     }
 
     private val QUALIFIER = Regex("""^(.*\S)\s*\(([^()]{1,12})\)$""")
@@ -128,8 +153,23 @@ class ScrobbleMatcher @Inject constructor(
     private val http: OkHttpClient,
     private val json: Json,
 ) {
+    private sealed interface FetchOutcome {
+        data class Ok(val body: String?) : FetchOutcome
+        data object NetworkError : FetchOutcome
+    }
+
+    private class ExternalSearchTracker {
+        var hadNetworkError: Boolean = false
+    }
+
+    internal var nowMs: () -> Long = { System.currentTimeMillis() }
+
     private val extClient by lazy { http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build() }
-    private val externalMisses = Collections.synchronizedSet(HashSet<String>())
+    private val externalMisses = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > 500
+        },
+    )
 
     private val memo = Collections.synchronizedMap(
         object : LinkedHashMap<String, ScrobbleMatch>(256, 0.75f, true) {
@@ -150,56 +190,87 @@ class ScrobbleMatcher @Inject constructor(
         memo[key]?.let { return it }
         // Aceeași căutare eșuată (ex. un serial fără sezon, scanat în 50 de sezoane) nu o repetăm
         // pentru fiecare eveniment al aceleiași vizionări: altfel un lot din coadă durează minute.
-        val now = System.currentTimeMillis()
+        val now = nowMs()
         misses[key]?.let { at -> if (now - at < MISS_TTL_MS) return null else misses.remove(key) }
+        val tracker = ExternalSearchTracker()
         var result: ScrobbleMatch? = null
         // Episoade numerotate: întâi ipotezele în care și numele episodului se potrivește cu TMDb
         // (așa alegem corect care câmp e serialul), apoi oricare cu sezon/episod valid.
         val numberedGuesses = guesses.filterIsInstance<TitleGuess.NumberedEpisode>()
         for (g in numberedGuesses.filter { it.episodeTitle != null }) {
-            result = numbered(g, strict = true)
+            result = numbered(g, strict = true, tracker = tracker)
             if (result != null) break
         }
         if (result == null) {
             for (g in guesses) {
                 result = when (g) {
-                    is TitleGuess.NumberedEpisode -> numbered(g, strict = false)
-                    is TitleGuess.NamedEpisode -> named(g)
-                    is TitleGuess.SeasonNamedEpisode -> seasonNamed(g)
-                    is TitleGuess.Movie -> movie(g, durationMs)
+                    is TitleGuess.NumberedEpisode -> numbered(g, strict = false, tracker = tracker)
+                    is TitleGuess.NamedEpisode -> named(g, tracker = tracker)
+                    is TitleGuess.SeasonNamedEpisode -> seasonNamed(g, tracker = tracker)
+                    is TitleGuess.Movie -> movie(g, durationMs, tracker = tracker)
                 }
                 if (result != null) break
             }
         }
-        if (result != null) memo[key] = result else misses[key] = now
+        if (result != null) {
+            memo[key] = result
+        } else if (!tracker.hadNetworkError) {
+            misses[key] = now
+        }
         return result
     }
 
-    private suspend fun searchShow(name: String): TvShow? {
-        searchShowExact(name, null)?.let { return it }
+    private suspend fun searchShows(
+        name: String,
+        limit: Int = 3,
+        tracker: ExternalSearchTracker? = null,
+    ): List<TvShow> {
+        val direct = searchShowsExact(name, country = null, limit = limit, tracker = tracker)
+        if (direct.isNotEmpty()) return direct
         // „The Office (U.S.)”: căutăm „The Office” și preferăm varianta din țara aceea.
-        val (base, country) = MatchRules.countryQualifier(name) ?: return null
-        return searchShowExact(base, country)
+        val (base, country) = MatchRules.countryQualifier(name) ?: return emptyList()
+        return searchShowsExact(base, country = country, limit = limit, tracker = tracker)
     }
 
-    private suspend fun searchShowExact(name: String, country: String?): TvShow? {
+    private suspend fun searchShowsExact(
+        name: String,
+        country: String?,
+        limit: Int = 3,
+        tracker: ExternalSearchTracker? = null,
+    ): List<TvShow> {
         val suggestions = linkedMapOf<Long, TmdbListItem>()
+        val exactById = linkedMapOf<Long, TmdbListItem>()
         for (lang in LANGUAGES) {
             val page = tmdb.get("search/tv", mapOf("query" to name, "language" to lang), TmdbPage.serializer(TmdbListItem.serializer()))
             page.results.take(5).forEach { suggestions.putIfAbsent(it.id, it) }
-            val pick = MatchRules.pickExact(
+            val picks = MatchRules.pickAllExact(
                 name,
                 page.results.map { MatchRules.Candidate(it.id, listOf(it.name, it.originalName), MatchRules.yearOf(it.firstAirDate), it.originCountry) },
                 country = country,
-            ) ?: continue
-            val details = tmdb.get("tv/${pick.id}", mapOf("language" to "en-US"), TmdbTitleDetails.serializer(), TmdbClient.LONG_TTL)
-            return TvShow(details, page.results.first { it.id == pick.id })
+                limit = limit,
+            )
+            for (p in picks) {
+                exactById.putIfAbsent(p.id, page.results.first { it.id == p.id })
+            }
+            if (exactById.size >= limit && (country == null || exactById.values.any { country in it.originCountry })) break
+        }
+        if (exactById.isNotEmpty()) {
+            val ordered = MatchRules.pickAllExact(
+                name,
+                exactById.values.map { MatchRules.Candidate(it.id, listOf(it.name, it.originalName), MatchRules.yearOf(it.firstAirDate), it.originCountry) },
+                country = country,
+                limit = limit,
+            ).map { c -> exactById.getValue(c.id) }
+            return ordered.map { item ->
+                val details = tmdb.get("tv/${item.id}", mapOf("language" to "en-US"), TmdbTitleDetails.serializer(), TmdbClient.LONG_TTL)
+                TvShow(details, item)
+            }
         }
         val aliases = suggestions.values.filter { country == null || country in it.originCountry }
         val aliasMatch = matchingAlias("tv", name, aliases)
-        val item = aliasMatch ?: (if (country == null) externalTvItem(name) else null) ?: return null
+        val item = aliasMatch ?: (if (country == null) externalTvItem(name, tracker) else null) ?: return emptyList()
         val details = tmdb.get("tv/${item.id}", mapOf("language" to "en-US"), TmdbTitleDetails.serializer(), TmdbClient.LONG_TTL)
-        return TvShow(details, item)
+        return listOf(TvShow(details, item))
     }
 
     private data class TvShow(val details: TmdbTitleDetails, val item: TmdbListItem) {
@@ -217,27 +288,39 @@ class ScrobbleMatcher @Inject constructor(
     }
 
     /** [strict] = numele episodului trebuie să fie cel din TMDb (în engleză sau română). */
-    private suspend fun numbered(g: TitleGuess.NumberedEpisode, strict: Boolean): ScrobbleMatch? {
-        val show = searchShow(g.show) ?: return null
-        val seasons = show.details.seasons.filter { it.seasonNumber > 0 }
-        val seasonNumber = g.season?.let { remapSeason(show, it) } ?: when {
-            seasons.size == 1 -> seasons.first().seasonNumber
-            // Fără sezon, dar cu numele episodului: îl căutăm după nume.
-            g.episodeTitle != null -> return findByName(show, g.episodeTitle)
-            else -> return null
+    private suspend fun numbered(
+        g: TitleGuess.NumberedEpisode,
+        strict: Boolean,
+        tracker: ExternalSearchTracker? = null,
+    ): ScrobbleMatch? {
+        for (show in searchShows(g.show, limit = 3, tracker = tracker)) {
+            val seasons = show.details.seasons.filter { it.seasonNumber > 0 }
+            val seasonNumber = g.season?.let { remapSeason(show, it) } ?: when {
+                seasons.size == 1 -> seasons.first().seasonNumber
+                // Fără sezon, dar cu numele episodului: îl căutăm după nume.
+                g.episodeTitle != null -> {
+                    findByName(show, g.episodeTitle)?.let { return it }
+                    continue
+                }
+                else -> continue
+            }
+            val s = season(show.id, seasonNumber, "en-US") ?: continue
+            val ep = s.episodes.firstOrNull { it.episodeNumber == g.episode }
+            if (ep == null) {
+                if (!strict) notYetListed(show, s, g, seasons)?.let { return it }
+                continue
+            }
+            if (strict) {
+                val title = g.episodeTitle ?: continue
+                val nameMatches = MatchRules.sameName(ep.name, title) ||
+                    season(show.id, seasonNumber, "ro-RO")?.episodes
+                        ?.firstOrNull { it.episodeNumber == g.episode }
+                        ?.let { MatchRules.sameName(it.name, title) } == true
+                if (!nameMatches) continue
+            }
+            return episodeMatch(show, seasonNumber, ep.episodeNumber, ep.name, ep.runtime)
         }
-        val s = season(show.id, seasonNumber, "en-US") ?: return null
-        val ep = s.episodes.firstOrNull { it.episodeNumber == g.episode }
-            ?: return if (strict) null else notYetListed(show, s, g, seasons)
-        if (strict) {
-            val title = g.episodeTitle ?: return null
-            val nameMatches = MatchRules.sameName(ep.name, title) ||
-                season(show.id, seasonNumber, "ro-RO")?.episodes
-                    ?.firstOrNull { it.episodeNumber == g.episode }
-                    ?.let { MatchRules.sameName(it.name, title) } == true
-            if (!nameMatches) return null
-        }
-        return episodeMatch(show, seasonNumber, ep.episodeNumber, ep.name, ep.runtime)
+        return null
     }
 
     /** Sezonul din aplicație → sezonul TMDb, pentru serialele numerotate altfel (vezi [MatchRules.remapSeason]). */
@@ -285,14 +368,15 @@ class ScrobbleMatcher @Inject constructor(
         if (title.length < 2 || providerIds.isEmpty()) return null
         val key = "ep-only|$region|${durationMs?.div(60_000)}|${title.lowercase()}|$airDate"
         memo[key]?.let { return it }
-        val now = System.currentTimeMillis()
+        val now = nowMs()
         misses[key]?.let { at -> if (now - at < MISS_TTL_MS) return null else misses.remove(key) }
         // Data apariției de la Peacock bate Wikidata: „Talk Dirty to Me” e și Silk Stalkings S6E7 (1997),
         // dar Ted S2E1 (2026) a apărut la data trimisă (29.11). Wikidata nu știe încă episoadele noi.
         if (airDate != null) {
             byAirDate(title, durationMs, providerIds, region, airDate, lookbackDays)?.let { memo[key] = it; return it }
         }
-        val candidates = wikidataSeriesForEpisode(title)
+        val tracker = ExternalSearchTracker()
+        val candidates = wikidataSeriesForEpisode(title, tracker)
         val onService = candidates.filter { c ->
             val providers = runCatching {
                 tmdb.get("tv/${c.tmdbId}/watch/providers", emptyMap(), TmdbWatchProviders.serializer(), TmdbClient.LONG_TTL)
@@ -322,7 +406,11 @@ class ScrobbleMatcher @Inject constructor(
                 sorted[0].takeIf { d1 - d0 >= 60_000L }
             }
         }
-        if (result != null) memo[key] = result else misses[key] = now
+        if (result != null) {
+            memo[key] = result
+        } else if (!tracker.hadNetworkError) {
+            misses[key] = now
+        }
         return result
     }
 
@@ -364,7 +452,7 @@ class ScrobbleMatcher @Inject constructor(
             if (page >= r.totalPages) break
         }
         val found = mutableListOf<ScrobbleMatch>()
-        for (id in shows) {
+        for (id in shows.take(MAX_AIR_DATE_SHOWS)) {
             val details = runCatching {
                 tmdb.get("tv/$id", mapOf("language" to "en-US"), TmdbTitleDetails.serializer(), TmdbClient.LONG_TTL)
             }.getOrNull() ?: continue
@@ -431,7 +519,7 @@ class ScrobbleMatcher @Inject constructor(
         out.distinctBy { it.media.itemKey }
     }
 
-    private suspend fun wikidataSeriesForEpisode(title: String): List<EpisodeSeries> {
+    private suspend fun wikidataSeriesForEpisode(title: String, tracker: ExternalSearchTracker? = null): List<EpisodeSeries> {
         val escaped = title.replace("\\", "\\\\").replace("\"", "\\\"")
         val sparql = """
             SELECT DISTINCT ?tmdb ?sn WHERE {
@@ -443,7 +531,13 @@ class ScrobbleMatcher @Inject constructor(
             } LIMIT 60
         """.trimIndent()
         val url = "https://query.wikidata.org/sparql?format=json&query=" + URLEncoder.encode(sparql, "UTF-8")
-        val body = httpGet(url) ?: return emptyList()
+        val body = when (val outcome = httpGet(url)) {
+            is FetchOutcome.Ok -> outcome.body
+            is FetchOutcome.NetworkError -> {
+                tracker?.hadNetworkError = true
+                null
+            }
+        } ?: return emptyList()
         return parseWikidataEpisodeSeries(body)
     }
 
@@ -456,23 +550,27 @@ class ScrobbleMatcher @Inject constructor(
         }.groupBy { it.tmdbId }.map { (id, list) -> EpisodeSeries(id, list.firstNotNullOfOrNull { it.season }) }
     }.getOrDefault(emptyList())
 
-    private suspend fun named(g: TitleGuess.NamedEpisode): ScrobbleMatch? {
-        val show = searchShow(g.show) ?: return null
-        return findByName(show, g.episodeTitle)
+    private suspend fun named(g: TitleGuess.NamedEpisode, tracker: ExternalSearchTracker? = null): ScrobbleMatch? {
+        for (show in searchShows(g.show, limit = 3, tracker = tracker)) {
+            findByName(show, g.episodeTitle)?.let { return it }
+        }
+        return null
     }
 
-    private suspend fun seasonNamed(g: TitleGuess.SeasonNamedEpisode): ScrobbleMatch? {
-        val show = searchShow(g.show) ?: return null
-        val season = g.season
-        if (season != null && show.details.seasons.any { it.seasonNumber == season }) {
-            for (lang in LANGUAGES) {
-                val episodes = season(show.id, season, lang)?.episodes ?: continue
-                val ep = pickEpisodeByName(episodes, g.episodeTitle) ?: continue
-                return episodeMatch(show, season, ep.episodeNumber, ep.name, ep.runtime)
+    private suspend fun seasonNamed(g: TitleGuess.SeasonNamedEpisode, tracker: ExternalSearchTracker? = null): ScrobbleMatch? {
+        for (show in searchShows(g.show, limit = 3, tracker = tracker)) {
+            val season = g.season
+            if (season != null && show.details.seasons.any { it.seasonNumber == season }) {
+                for (lang in LANGUAGES) {
+                    val episodes = season(show.id, season, lang)?.episodes ?: continue
+                    val ep = pickEpisodeByName(episodes, g.episodeTitle) ?: continue
+                    return episodeMatch(show, season, ep.episodeNumber, ep.name, ep.runtime)
+                }
             }
+            // Netflix numerotează uneori altfel („Partea 2”): căutăm în toate sezoanele.
+            findByName(show, g.episodeTitle, preferred = season)?.let { return it }
         }
-        // Netflix numerotează uneori altfel („Partea 2”): căutăm în toate sezoanele.
-        return findByName(show, g.episodeTitle, preferred = season)
+        return null
     }
 
     private suspend fun findByName(show: TvShow, episodeTitle: String, preferred: Int? = null): ScrobbleMatch? {
@@ -480,12 +578,29 @@ class ScrobbleMatcher @Inject constructor(
             .filter { it.seasonNumber > 0 && it.seasonNumber != preferred }
             .sortedByDescending { it.seasonNumber }
             .take(MAX_SEASONS_SCANNED)
-        for (lang in LANGUAGES) {
-            for (s in seasons) {
-                val details = season(show.id, s.seasonNumber, lang) ?: continue
-                val ep = pickEpisodeByName(details.episodes, episodeTitle) ?: continue
-                return episodeMatch(show, s.seasonNumber, ep.episodeNumber, ep.name, ep.runtime)
+        if (seasons.isEmpty()) return null
+        val semaphore = Semaphore(3)
+        for (lang in FIND_BY_NAME_LANGUAGES) {
+            val matched = coroutineScope {
+                val jobs = seasons.map { s ->
+                    async {
+                        semaphore.withPermit {
+                            val details = season(show.id, s.seasonNumber, lang) ?: return@withPermit null
+                            val ep = pickEpisodeByName(details.episodes, episodeTitle) ?: return@withPermit null
+                            episodeMatch(show, s.seasonNumber, ep.episodeNumber, ep.name, ep.runtime)
+                        }
+                    }
+                }
+                for (job in jobs) {
+                    val result = job.await()
+                    if (result != null) {
+                        jobs.forEach { if (it != job) it.cancel() }
+                        return@coroutineScope result
+                    }
+                }
+                null
             }
+            if (matched != null) return matched
         }
         return null
     }
@@ -513,31 +628,51 @@ class ScrobbleMatcher @Inject constructor(
         runtimeMs = runtime?.let { TimeUnit.MINUTES.toMillis(it.toLong()) } ?: show.runtimeMs,
     )
 
-    private suspend fun movie(g: TitleGuess.Movie, durationMs: Long?): ScrobbleMatch? {
-        val suggestions = linkedMapOf<Long, TmdbListItem>()
-        for (lang in LANGUAGES) {
-            val page = tmdb.get("search/movie", mapOf("query" to g.title, "language" to lang, "year" to g.year?.toString()), TmdbPage.serializer(TmdbListItem.serializer()))
-            page.results.filterNot { it.adult }.take(5).forEach { suggestions.putIfAbsent(it.id, it) }
-            val candidates = page.results.filter { !it.adult }
-                .map { MatchRules.Candidate(it.id, listOf(it.title, it.originalTitle), MatchRules.yearOf(it.releaseDate)) }
-            val exact = candidates.filter { c -> c.names.any { MatchRules.sameName(it, g.title) } }
-            if (exact.isEmpty()) continue
+    private suspend fun movie(
+        g: TitleGuess.Movie,
+        durationMs: Long?,
+        tracker: ExternalSearchTracker? = null,
+    ): ScrobbleMatch? {
+        val runtimes = HashMap<Long, Long?>()
+        suspend fun cachedMovieRuntime(id: Long): Long? =
+            if (runtimes.containsKey(id)) runtimes[id] else movieRuntime(id).also { runtimes[id] = it }
+
+        suspend fun pickMovieMatch(
+            results: List<TmdbListItem>,
+            targetYear: Int?,
+            maxYearDiff: Int,
+        ): ScrobbleMatch? {
+            val nonAdult = results.filterNot { it.adult }
+            val candidates = nonAdult.map {
+                MatchRules.Candidate(it.id, listOf(it.title, it.originalTitle), MatchRules.yearOf(it.releaseDate))
+            }
+            val exact = candidates.filter { c ->
+                c.names.any { MatchRules.sameName(it, g.title) } &&
+                    (targetYear == null || (c.year != null && kotlin.math.abs(c.year - targetYear) <= maxYearDiff))
+            }
+            if (exact.isEmpty()) return null
             val compatible = if (durationMs != null && exact.size > 1) {
-                exact.take(4).filter { MatchRules.compatibleDuration(movieRuntime(it.id), durationMs) }.ifEmpty { exact }
+                exact.take(4).filter { MatchRules.compatibleDuration(cachedMovieRuntime(it.id), durationMs) }.ifEmpty { exact }
             } else {
                 exact
             }
-            // Mai multe filme cu același nume: anul, apoi durata cea mai apropiată.
-            val byYear = g.year?.let { y -> compatible.firstOrNull { it.year == y } }
-            val closest = if (compatible.size > 1 && durationMs != null) {
-                compatible.take(4).minByOrNull { c -> kotlin.math.abs((movieRuntime(c.id) ?: (Long.MAX_VALUE / 2)) - durationMs) }
+            // Mai multe filme cu același nume: diferența minimă de an, apoi durata cea mai apropiată.
+            val ordered = if (targetYear != null) {
+                val minDiff = compatible.minOf { kotlin.math.abs(it.year!! - targetYear) }
+                compatible.filter { kotlin.math.abs(it.year!! - targetYear) == minDiff }
             } else {
-                null
+                compatible
             }
-            val pick = byYear ?: closest ?: compatible.first()
-            val runtime = movieRuntime(pick.id)
-            if (!MatchRules.compatibleDuration(runtime, durationMs)) continue
-            val item = page.results.first { it.id == pick.id }
+            val pick = if (ordered.size > 1 && durationMs != null) {
+                ordered.take(4).minByOrNull { c ->
+                    kotlin.math.abs((cachedMovieRuntime(c.id) ?: (Long.MAX_VALUE / 2)) - durationMs)
+                } ?: ordered.first()
+            } else {
+                ordered.first()
+            }
+            val runtime = cachedMovieRuntime(pick.id)
+            if (!MatchRules.compatibleDuration(runtime, durationMs)) return null
+            val item = nonAdult.first { it.id == pick.id }
             return ScrobbleMatch(
                 media = MediaRef(
                     type = MediaType.MOVIE,
@@ -548,47 +683,126 @@ class ScrobbleMatcher @Inject constructor(
                 runtimeMs = runtime,
             )
         }
+
+        val suggestions = linkedMapOf<Long, TmdbListItem>()
+        for (lang in LANGUAGES) {
+            val page = tmdb.get(
+                "search/movie",
+                mapOf("query" to g.title, "language" to lang, "year" to g.year?.toString()),
+                TmdbPage.serializer(TmdbListItem.serializer()),
+            )
+            page.results.filterNot { it.adult }.take(5).forEach { suggestions.putIfAbsent(it.id, it) }
+            pickMovieMatch(page.results, targetYear = g.year, maxYearDiff = 0)?.let { return it }
+        }
+        if (g.year != null) {
+            for (lang in LANGUAGES) {
+                val page = tmdb.get(
+                    "search/movie",
+                    mapOf("query" to g.title, "language" to lang),
+                    TmdbPage.serializer(TmdbListItem.serializer()),
+                )
+                page.results.filterNot { it.adult }.take(5).forEach { suggestions.putIfAbsent(it.id, it) }
+                pickMovieMatch(page.results, targetYear = g.year, maxYearDiff = 1)?.let { return it }
+            }
+        }
         val item = matchingAlias("movie", g.title, suggestions.values)
-            ?: externalMovieItem(g.title, g.year)
+            ?: externalMovieItem(g.title, g.year, tracker)
             ?: return null
-        val runtime = movieRuntime(item.id)
+        val runtime = cachedMovieRuntime(item.id)
         if (!MatchRules.compatibleDuration(runtime, durationMs)) return null
         return ScrobbleMatch(
-            MediaRef(MediaType.MOVIE, ExternalIds(tmdb = item.id), item.title ?: item.originalTitle ?: g.title,
-                MatchRules.yearOf(item.releaseDate)),
+            MediaRef(
+                MediaType.MOVIE,
+                ExternalIds(tmdb = item.id),
+                item.title ?: item.originalTitle ?: g.title,
+                MatchRules.yearOf(item.releaseDate),
+            ),
             runtime,
         )
     }
 
     // ---------- Rezervă documentare / titluri localizate: IMDb + Wikidata → TMDb ----------
 
-    private suspend fun externalTvItem(name: String): TmdbListItem? {
+    private fun isTransientError(t: Throwable): Boolean =
+        t is IOException || (t is TmdbHttpException && (t.code == 429 || t.code >= 500))
+
+    private suspend fun externalTvItem(name: String, tracker: ExternalSearchTracker? = null): TmdbListItem? {
         val key = "tv:${TitleParser.normalize(name)}"
-        if (key in externalMisses) return null
-        val imdbId = imdbSuggestionId(name, isTv = true, year = null)
-        imdbId?.let { tmdbFind(it, isTv = true) }?.let { return it }
-        val (tmdbTvId, wdImdbId) = wikidataExternalIds(name, isTv = true)
-        tmdbTvId?.let { id ->
-            runCatching { tmdb.get("tv/$id", mapOf("language" to "en-US"), TmdbListItem.serializer(), TmdbClient.LONG_TTL) }
-                .getOrNull()?.let { return it }
+        val now = nowMs()
+        if (isExternalMiss(key, now)) return null
+        val localTracker = tracker ?: ExternalSearchTracker()
+        val imdbId = imdbSuggestionId(name, isTv = true, year = null, tracker = localTracker)
+        val fromImdb = try {
+            imdbId?.let { tmdbFind(it, isTv = true) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isTransientError(e)) localTracker.hadNetworkError = true
+            null
         }
-        wdImdbId?.let { tmdbFind(it, isTv = true) }?.let { return it }
-        recordExternalMiss(key)
+        if (fromImdb != null) return fromImdb
+        val (tmdbTvId, wdImdbId) = wikidataExternalIds(name, isTv = true, tracker = localTracker)
+        if (tmdbTvId != null) {
+            try {
+                tmdb.get("tv/$tmdbTvId", mapOf("language" to "en-US"), TmdbListItem.serializer(), TmdbClient.LONG_TTL)
+                    .let { return it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isTransientError(e)) localTracker.hadNetworkError = true
+                else if (e !is TmdbHttpException) throw e
+            }
+        }
+        val fromWd = try {
+            wdImdbId?.let { tmdbFind(it, isTv = true) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isTransientError(e)) localTracker.hadNetworkError = true
+            null
+        }
+        if (fromWd != null) return fromWd
+        if (!localTracker.hadNetworkError) recordExternalMiss(key, now)
         return null
     }
 
-    private suspend fun externalMovieItem(name: String, year: Int?): TmdbListItem? {
+    private suspend fun externalMovieItem(name: String, year: Int?, tracker: ExternalSearchTracker? = null): TmdbListItem? {
         val key = "movie:${TitleParser.normalize(name)}:${year ?: 0}"
-        if (key in externalMisses) return null
-        val imdbId = imdbSuggestionId(name, isTv = false, year = year)
-        imdbId?.let { tmdbFind(it, isTv = false) }?.let { return it }
-        val (tmdbMovieId, wdImdbId) = wikidataExternalIds(name, isTv = false)
-        tmdbMovieId?.let { id ->
-            runCatching { tmdb.get("movie/$id", mapOf("language" to "en-US"), TmdbListItem.serializer(), TmdbClient.LONG_TTL) }
-                .getOrNull()?.takeIf { !it.adult }?.let { return it }
+        val now = nowMs()
+        if (isExternalMiss(key, now)) return null
+        val localTracker = tracker ?: ExternalSearchTracker()
+        val imdbId = imdbSuggestionId(name, isTv = false, year = year, tracker = localTracker)
+        val fromImdb = try {
+            imdbId?.let { tmdbFind(it, isTv = false) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isTransientError(e)) localTracker.hadNetworkError = true
+            null
         }
-        wdImdbId?.let { tmdbFind(it, isTv = false) }?.let { return it }
-        recordExternalMiss(key)
+        if (fromImdb != null) return fromImdb
+        val (tmdbMovieId, wdImdbId) = wikidataExternalIds(name, isTv = false, tracker = localTracker)
+        if (tmdbMovieId != null) {
+            try {
+                tmdb.get("movie/$tmdbMovieId", mapOf("language" to "en-US"), TmdbListItem.serializer(), TmdbClient.LONG_TTL)
+                    .takeIf { !it.adult }?.let { return it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isTransientError(e)) localTracker.hadNetworkError = true
+                else if (e !is TmdbHttpException) throw e
+            }
+        }
+        val fromWd = try {
+            wdImdbId?.let { tmdbFind(it, isTv = false) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isTransientError(e)) localTracker.hadNetworkError = true
+            null
+        }
+        if (fromWd != null) return fromWd
+        if (!localTracker.hadNetworkError) recordExternalMiss(key, now)
         return null
     }
 
@@ -601,37 +815,86 @@ class ScrobbleMatcher @Inject constructor(
         return if (isTv) res.tvResults.firstOrNull() else res.movieResults.firstOrNull { !it.adult }
     }
 
-    private suspend fun imdbSuggestionId(name: String, isTv: Boolean, year: Int?): String? {
+    private suspend fun imdbSuggestionId(
+        name: String,
+        isTv: Boolean,
+        year: Int?,
+        tracker: ExternalSearchTracker? = null,
+    ): String? {
         val encoded = URLEncoder.encode(name.trim().lowercase(), "UTF-8").replace("+", "%20")
-        val body = httpGet("https://v3.sg.media-imdb.com/suggestion/x/$encoded.json") ?: return null
-        return parseImdbSuggestion(body, name, isTv, year)
+        return when (val outcome = httpGet("https://v3.sg.media-imdb.com/suggestion/x/$encoded.json")) {
+            is FetchOutcome.Ok -> outcome.body?.let { parseImdbSuggestion(it, name, isTv, year) }
+            is FetchOutcome.NetworkError -> {
+                tracker?.hadNetworkError = true
+                null
+            }
+        }
     }
 
-    private suspend fun wikidataExternalIds(name: String, isTv: Boolean): Pair<Long?, String?> {
+    private suspend fun wikidataExternalIds(
+        name: String,
+        isTv: Boolean,
+        tracker: ExternalSearchTracker? = null,
+    ): Pair<Long?, String?> {
         val encoded = URLEncoder.encode(name.trim(), "UTF-8")
         var qid: String? = null
         for (lang in listOf("ro", "en")) {
-            val searchBody = httpGet("https://www.wikidata.org/w/api.php?action=wbsearchentities&search=$encoded&language=$lang&format=json&limit=5")
-                ?: continue
-            qid = parseWikidataSearchEntityId(searchBody, name)
-            if (qid != null) break
+            when (val outcome = httpGet("https://www.wikidata.org/w/api.php?action=wbsearchentities&search=$encoded&language=$lang&format=json&limit=5")) {
+                is FetchOutcome.Ok -> {
+                    val searchBody = outcome.body ?: continue
+                    qid = parseWikidataSearchEntityId(searchBody, name)
+                    if (qid != null) break
+                }
+                is FetchOutcome.NetworkError -> {
+                    tracker?.hadNetworkError = true
+                }
+            }
         }
         qid ?: return null to null
-        val entityBody = httpGet("https://www.wikidata.org/w/api.php?action=wbgetentities&ids=$qid&props=claims&format=json")
-            ?: return null to null
-        return parseWikidataClaims(entityBody, qid, isTv)
+        return when (val outcome = httpGet("https://www.wikidata.org/w/api.php?action=wbgetentities&ids=$qid&props=claims&format=json")) {
+            is FetchOutcome.Ok -> {
+                val entityBody = outcome.body ?: return null to null
+                parseWikidataClaims(entityBody, qid, isTv)
+            }
+            is FetchOutcome.NetworkError -> {
+                tracker?.hadNetworkError = true
+                null to null
+            }
+        }
     }
 
-    private suspend fun httpGet(url: String): String? = withContext(Dispatchers.IO) {
-        runCatching {
+    private suspend fun httpGet(url: String): FetchOutcome = withContext(Dispatchers.IO) {
+        try {
             val req = Request.Builder().url(url).header("User-Agent", "AKVodUnify/1.0").build()
-            extClient.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
-        }.getOrNull()
+            extClient.newCall(req).execute().use { r ->
+                when {
+                    r.isSuccessful -> FetchOutcome.Ok(r.body?.string())
+                    r.code == 404 -> FetchOutcome.Ok(null)
+                    r.code == 429 || r.code >= 500 -> FetchOutcome.NetworkError
+                    else -> FetchOutcome.Ok(null)
+                }
+            }
+        } catch (_: IOException) {
+            FetchOutcome.NetworkError
+        }
     }
 
-    private fun recordExternalMiss(key: String) {
-        if (externalMisses.size > 500) externalMisses.clear()
-        externalMisses.add(key)
+    internal fun hasExternalMiss(key: String): Boolean = synchronized(externalMisses) {
+        externalMisses.containsKey(key)
+    }
+
+    private fun isExternalMiss(key: String, now: Long): Boolean = synchronized(externalMisses) {
+        val at = externalMisses[key] ?: return false
+        if (now - at < EXTERNAL_MISS_TTL_MS) {
+            true
+        } else {
+            externalMisses.remove(key)
+            false
+        }
+    }
+
+    private fun recordExternalMiss(key: String, now: Long = nowMs()) {
+        externalMisses[key] = now
     }
 
     internal fun parseImdbSuggestion(body: String, name: String, isTv: Boolean, year: Int?): String? = runCatching {
@@ -726,11 +989,14 @@ class ScrobbleMatcher @Inject constructor(
 
     private companion object {
         val LANGUAGES = listOf("ro-RO", "en-US")
+        val FIND_BY_NAME_LANGUAGES = listOf("en-US", "ro-RO")
         const val MAX_SEASONS_SCANNED = 50
         const val MAX_EPISODE_ONLY_SHOWS = 5
+        const val MAX_AIR_DATE_SHOWS = 30
         private const val MAX_ALTERNATIVE_SHOWS = 8
         private const val MAX_ALTERNATIVE_MOVIES = 10
         const val MISS_TTL_MS = 10 * 60_000L
+        val EXTERNAL_MISS_TTL_MS = TimeUnit.MINUTES.toMillis(30)
         const val AIR_DATE_WINDOW_DAYS = 3L
         const val AIR_DATE_PAGES = 3
         const val AIR_DATE_PAGES_WIDE = 6

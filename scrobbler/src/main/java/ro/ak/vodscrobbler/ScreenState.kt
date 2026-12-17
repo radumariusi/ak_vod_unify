@@ -98,6 +98,9 @@ object ScreenState {
     private const val PREFS = "screen"
     private const val KEY_MEDIA_APPS = "media_apps"
 
+    @Volatile private var mediaAppsCache: Set<String>? = null
+    private val mediaAppsLock = Any()
+
     fun publish(s: ScreenSnapshot) {
         main.post {
             latest[s.packageName] = s
@@ -125,13 +128,31 @@ object ScreenState {
 
     /** Aplicațiile care au redat vreodată ceva: pe acestea le citim și înainte de redare. */
     fun rememberMediaApp(context: Context, pkg: String) {
-        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val set = p.getStringSet(KEY_MEDIA_APPS, emptySet()).orEmpty()
-        if (pkg !in set) p.edit().putStringSet(KEY_MEDIA_APPS, set + pkg).apply()
+        val current = mediaApps(context)
+        if (pkg in current) return
+        synchronized(mediaAppsLock) {
+            val latest = mediaApps(context)
+            if (pkg !in latest) {
+                val updated = latest + pkg
+                mediaAppsCache = updated
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putStringSet(KEY_MEDIA_APPS, updated)
+                    .apply()
+            }
+        }
     }
 
-    fun mediaApps(context: Context): Set<String> =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet(KEY_MEDIA_APPS, emptySet()).orEmpty()
+    fun mediaApps(context: Context): Set<String> {
+        mediaAppsCache?.let { return it }
+        return synchronized(mediaAppsLock) {
+            mediaAppsCache ?: context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getStringSet(KEY_MEDIA_APPS, emptySet())
+                .orEmpty()
+                .toSet()
+                .also { mediaAppsCache = it }
+        }
+    }
 
     /** Aplicații video cunoscute (le citim chiar înainte de prima redare). */
     val KNOWN_VIDEO_PREFIXES = listOf(

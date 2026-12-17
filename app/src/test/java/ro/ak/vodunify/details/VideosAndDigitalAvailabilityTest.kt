@@ -24,6 +24,7 @@ import ro.ak.vodunify.core.db.MediaDao
 import ro.ak.vodunify.core.db.MediaEntity
 import ro.ak.vodunify.core.db.TmdbCacheDao
 import ro.ak.vodunify.core.db.TmdbCacheEntity
+import ro.ak.vodunify.core.playback.PlaybackSettings
 import ro.ak.vodunify.core.prefs.CatalogSettings
 import ro.ak.vodunify.core.prefs.Market
 import ro.ak.vodunify.core.tmdb.TmdbClient
@@ -141,9 +142,108 @@ class VideosAndDigitalAvailabilityTest {
                 DigitalProvider(apple, Market.RO),
                 DigitalProvider(google, Market.RO),
                 DigitalProvider(rakuten, Market.RO),
-                DigitalProvider(amazon, Market.US),
+                DigitalProvider(vudu, Market.US),
             ),
             extractDigitalProviders(availability, limit = 4),
         )
+    }
+
+    @Test
+    fun `extractDigitalProviders respects configured playbackSettings markets for streaming services`() {
+        val apple = ProviderInfo(2, "Apple TV", null)
+        val google = ProviderInfo(3, "Google Play Movies", null)
+        val rakuten = ProviderInfo(35, "Rakuten TV", null)
+        val amazon = ProviderInfo(10, "Amazon Video", null)
+        val vudu = ProviderInfo(7, "Fandango At Home", null)
+
+        val availability = listOf(
+            MarketAvailability(
+                market = Market.US,
+                link = null,
+                flatrate = emptyList(),
+                free = emptyList(),
+                rent = listOf(apple, amazon),
+                buy = listOf(vudu),
+            ),
+            MarketAvailability(
+                market = Market.RO,
+                link = null,
+                flatrate = emptyList(),
+                free = emptyList(),
+                rent = listOf(apple, google),
+                buy = listOf(google, rakuten),
+            ),
+        )
+
+        val usPrimeSettings = PlaybackSettings(serviceMarkets = mapOf(ro.ak.vodunify.core.playback.StreamingService.PRIME_VIDEO.id to Market.US))
+        assertEquals(
+            listOf(
+                DigitalProvider(apple, Market.RO),
+                DigitalProvider(google, Market.RO),
+                DigitalProvider(rakuten, Market.RO),
+                DigitalProvider(amazon, Market.US),
+            ),
+            extractDigitalProviders(availability, playbackSettings = usPrimeSettings, limit = 4),
+        )
+
+        val usAppleSettings = PlaybackSettings(serviceMarkets = mapOf(ro.ak.vodunify.core.playback.StreamingService.APPLE_TV.id to Market.US))
+        assertEquals(
+            listOf(
+                DigitalProvider(google, Market.RO),
+                DigitalProvider(rakuten, Market.RO),
+                DigitalProvider(apple, Market.US),
+                DigitalProvider(vudu, Market.US),
+            ),
+            extractDigitalProviders(availability, playbackSettings = usAppleSettings, limit = 4),
+        )
+    }
+
+    @Test
+    fun `extractDigitalProviders handles edge cases empty list zero limit unknown services and duplicates`() {
+        // 1. Empty availability returns empty list
+        assertEquals(emptyList<DigitalProvider>(), extractDigitalProviders(emptyList()))
+
+        // 2. Limit <= 0 returns empty list
+        val apple = ProviderInfo(2, "Apple TV", null)
+        val singleAvail = listOf(
+            MarketAvailability(Market.RO, null, emptyList(), emptyList(), listOf(apple), emptyList()),
+        )
+        assertEquals(emptyList<DigitalProvider>(), extractDigitalProviders(singleAvail, limit = 0))
+        assertEquals(emptyList<DigitalProvider>(), extractDigitalProviders(singleAvail, limit = -1))
+
+        // 3. Duplicate providers within rent + buy of same market deduplicated
+        val duplicateAvail = listOf(
+            MarketAvailability(
+                market = Market.RO,
+                link = null,
+                flatrate = emptyList(),
+                free = emptyList(),
+                rent = listOf(apple, apple),
+                buy = listOf(apple),
+            ),
+        )
+        val deduplicated = extractDigitalProviders(duplicateAvail, limit = 4)
+        assertEquals(1, deduplicated.size)
+        assertEquals(DigitalProvider(apple, Market.RO), deduplicated.single())
+
+        // 4. Unknown digital providers (not matching any StreamingService)
+        val unknown1 = ProviderInfo(9991, "Cinepub", null)
+        val unknown2 = ProviderInfo(9992, "Sweet.tv", null)
+        val unknownAvail = listOf(
+            MarketAvailability(Market.US, null, emptyList(), emptyList(), listOf(unknown1, unknown2), emptyList()),
+            MarketAvailability(Market.RO, null, emptyList(), emptyList(), listOf(unknown1), emptyList()),
+        )
+        // RO takes precedence: unknown1 is picked in RO; unknown2 (only in US) is picked in US
+        assertEquals(
+            listOf(
+                DigitalProvider(unknown1, Market.RO),
+                DigitalProvider(unknown2, Market.US),
+            ),
+            extractDigitalProviders(unknownAvail, limit = 4),
+        )
+
+        // 5. Huge limit does not crash and returns all available
+        val allProviders = extractDigitalProviders(unknownAvail, limit = 100)
+        assertEquals(2, allProviders.size)
     }
 }

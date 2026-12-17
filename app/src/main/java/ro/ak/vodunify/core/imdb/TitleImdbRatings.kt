@@ -84,9 +84,13 @@ class TitleImdbRatings internal constructor(
     @Volatile private var loaded = false
     private var saveJob: Job? = null
 
-    private class ExtrasSlot(val value: OmdbExtras?)
+    private class ExtrasSlot(val value: OmdbExtras?, val extended: Boolean)
 
-    private data class LookupResult(val rating: Double, val extras: OmdbExtras?)
+    private data class LookupResult(
+        val rating: Double,
+        val extras: OmdbExtras?,
+        val hasExtendedSchema: Boolean,
+    )
 
     private data class DiskEntry(
         val rating: Double,
@@ -96,9 +100,10 @@ class TitleImdbRatings internal constructor(
         val metacritic: Int? = null,
         val rated: String? = null,
         val awards: String? = null,
+        val hasExtendedSchema: Boolean = false,
     ) {
         fun hasExtras(): Boolean =
-            rottenTomatoes != null || metacritic != null || rated != null || awards != null
+            rottenTomatoes != null || metacritic != null || !rated.isNullOrBlank() || !awards.isNullOrBlank()
 
         fun toExtras(): OmdbExtras? {
             val imdb = rating.takeIf { it > 0 }
@@ -107,8 +112,8 @@ class TitleImdbRatings internal constructor(
                 imdbRating = imdb,
                 rottenTomatoes = rottenTomatoes,
                 metacritic = metacritic,
-                rated = rated,
-                awards = awards,
+                rated = rated?.takeIf { it.isNotBlank() },
+                awards = awards?.takeIf { it.isNotBlank() },
             )
         }
     }
@@ -124,29 +129,37 @@ class TitleImdbRatings internal constructor(
     suspend fun rating(kind: TitleKind, id: Long): Double? {
         val key = "${kind.path}:$id"
         known[key]?.let { return it.takeIf { r -> r > 0 } }
-        return resolveLookup(kind, id, key)?.rating?.takeIf { it > 0 }
+        return resolveLookup(kind, id, key, requireExtended = false)?.rating?.takeIf { it > 0 }
     }
 
-    /** Datele extinse OMDb (RT, Metacritic, clasificare vârstă, premii) partajate cu [rating], fără apeluri extra. */
+    /** Datele extinse OMDb (RT, Metacritic, clasificare vârstă, premii) partajate cu [rating]; upgradează o singură dată intrările legacy. */
     suspend fun extras(kind: TitleKind, id: Long): OmdbExtras? {
         val key = "${kind.path}:$id"
-        knownExtras[key]?.let { return it.value }
-        return resolveLookup(kind, id, key)?.extras
+        knownExtras[key]?.takeIf { it.extended }?.let { return it.value }
+        return resolveLookup(kind, id, key, requireExtended = true)?.extras
     }
 
-    private suspend fun resolveLookup(kind: TitleKind, id: Long, key: String): LookupResult? {
-        val existing = inFlight[key]
+    private suspend fun resolveLookup(
+        kind: TitleKind,
+        id: Long,
+        key: String,
+        requireExtended: Boolean,
+    ): LookupResult? {
+        val flightKey = "$key|$requireExtended"
+        val existing = inFlight[flightKey]
         if (existing != null) return existing.await()
 
         val deferred = CompletableDeferred<LookupResult?>()
-        val winner = inFlight.putIfAbsent(key, deferred)
+        val winner = inFlight.putIfAbsent(flightKey, deferred)
         if (winner != null) return winner.await()
 
         return try {
             val result = withContext(Dispatchers.IO) {
-                lookup(kind, id, key)?.also {
-                    known[key] = it.rating
-                    knownExtras[key] = ExtrasSlot(it.extras)
+                lookup(kind, id, key, requireExtended)?.also { res ->
+                    known[key] = res.rating
+                    if (res.hasExtendedSchema || knownExtras[key]?.extended != true) {
+                        knownExtras[key] = ExtrasSlot(res.extras, extended = res.hasExtendedSchema)
+                    }
                 }
             }
             deferred.complete(result)
@@ -155,31 +168,66 @@ class TitleImdbRatings internal constructor(
             deferred.completeExceptionally(t)
             throw t
         } finally {
-            inFlight.remove(key, deferred)
+            inFlight.remove(flightKey, deferred)
         }
     }
 
     /** Nota (0 = OMDb nu are notă) + datele extinse, sau null = nu se știe încă (fără cheie, fără rețea). */
-    private suspend fun lookup(kind: TitleKind, id: Long, key: String): LookupResult? {
+    private suspend fun lookup(
+        kind: TitleKind,
+        id: Long,
+        key: String,
+        requireExtended: Boolean,
+    ): LookupResult? {
         if (!tmdb.isConfigured) return null
         val imdb = resolveImdbId(kind, id, key) ?: return null
-        cached(imdb, tmdbKey = key)?.let { entry ->
-            return LookupResult(entry.rating, entry.toExtras())
+        val entry = cached(imdb, tmdbKey = key)
+        if (entry != null) {
+            if (!requireExtended || entry.hasExtendedSchema) {
+                return LookupResult(entry.rating, entry.toExtras(), entry.hasExtendedSchema)
+            }
+            val answer = fetchImdbSafe(imdb)
+            if (answer == null || !answer.answered) {
+                return LookupResult(entry.rating, entry.toExtras(), hasExtendedSchema = false)
+            }
+            val upgraded = DiskEntry(
+                rating = answer.rating ?: entry.rating.takeIf { it > 0 } ?: 0.0,
+                at = System.currentTimeMillis(),
+                tmdbKey = entry.tmdbKey?.takeIf { it.isNotBlank() } ?: key,
+                rottenTomatoes = answer.rottenTomatoes,
+                metacritic = answer.metacritic,
+                rated = answer.rated?.takeIf { it.isNotBlank() },
+                awards = answer.awards?.takeIf { it.isNotBlank() },
+                hasExtendedSchema = true,
+            )
+            putCached(imdb, upgraded, immediate = true)
+            return LookupResult(upgraded.rating, upgraded.toExtras(), hasExtendedSchema = true)
         }
-        val answer = gate.withPermit { runCatching { fetchImdbRating(imdb) }.getOrNull() } ?: return null
+        val answer = fetchImdbSafe(imdb) ?: return null
         if (!answer.answered) return null
         val rating = answer.rating ?: 0.0
-        val entry = DiskEntry(
+        val created = DiskEntry(
             rating = rating,
             at = System.currentTimeMillis(),
             tmdbKey = key,
             rottenTomatoes = answer.rottenTomatoes,
             metacritic = answer.metacritic,
-            rated = answer.rated,
-            awards = answer.awards,
+            rated = answer.rated?.takeIf { it.isNotBlank() },
+            awards = answer.awards?.takeIf { it.isNotBlank() },
+            hasExtendedSchema = true,
         )
-        putCached(imdb, entry)
-        return LookupResult(rating, entry.toExtras())
+        putCached(imdb, created, immediate = requireExtended)
+        return LookupResult(rating, created.toExtras(), hasExtendedSchema = true)
+    }
+
+    private suspend fun fetchImdbSafe(imdb: String): OmdbAnswer? = gate.withPermit {
+        try {
+            fetchImdbRating(imdb)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private suspend fun resolveImdbId(kind: TitleKind, id: Long, key: String): String? {
@@ -227,11 +275,18 @@ class TitleImdbRatings internal constructor(
         }
     }
 
-    private fun putCached(imdb: String, entry: DiskEntry) {
+    private fun putCached(imdb: String, entry: DiskEntry, immediate: Boolean = false) {
         ensureLoaded()
+        val now = System.currentTimeMillis()
         synchronized(storeLock) {
             diskCache[imdb] = entry
-            scheduleSaveLocked()
+            if (immediate) {
+                saveJob?.cancel()
+                saveJob = null
+                flushLocked(now)
+            } else {
+                scheduleSaveLocked()
+            }
         }
     }
 
@@ -262,12 +317,15 @@ class TitleImdbRatings internal constructor(
                             metacritic = parsed.metacritic,
                             rated = parsed.rated,
                             awards = parsed.awards,
+                            hasExtendedSchema = parsed.hasExtendedSchema,
                         )
                         diskCache[parsed.imdbId] = entry
                         val key = parsed.tmdbKey
                         if (!key.isNullOrBlank()) {
                             known.putIfAbsent(key, parsed.rating)
-                            knownExtras.putIfAbsent(key, ExtrasSlot(entry.toExtras()))
+                            if (entry.hasExtendedSchema) {
+                                knownExtras.putIfAbsent(key, ExtrasSlot(entry.toExtras(), extended = true))
+                            }
                             ids.putIfAbsent(key, parsed.imdbId)
                         }
                     }
@@ -318,6 +376,7 @@ class TitleImdbRatings internal constructor(
                                 metacritic = e.metacritic,
                                 rated = e.rated,
                                 awards = e.awards,
+                                hasExtendedSchema = e.hasExtendedSchema,
                             ),
                         ),
                     ).append('\n')
@@ -346,6 +405,8 @@ internal data class ImdbTsvRecord(
     val metacritic: Int? = null,
     val rated: String? = null,
     val awards: String? = null,
+    val hasExtendedSchema: Boolean =
+        rottenTomatoes != null || metacritic != null || !rated.isNullOrBlank() || !awards.isNullOrBlank(),
 )
 
 internal fun parseImdbTsvLine(
@@ -365,6 +426,7 @@ internal fun parseImdbTsvLine(
     val rated = parts.getOrNull(6)?.trim()?.takeIf { it.isNotBlank() }
     val awards = parts.getOrNull(7)?.trim()?.takeIf { it.isNotBlank() }
     val hasExtras = rottenTomatoes != null || metacritic != null || rated != null || awards != null
+    val hasExtendedSchema = parts.size >= 8
     val ttl = if (rating > 0 || hasExtras) hitTtlMs else missTtlMs
     if (now - at >= ttl) return null
     return ImdbTsvRecord(
@@ -376,6 +438,7 @@ internal fun parseImdbTsvLine(
         metacritic = metacritic,
         rated = rated,
         awards = awards,
+        hasExtendedSchema = hasExtendedSchema,
     )
 }
 
@@ -389,7 +452,7 @@ internal fun formatImdbTsvLine(record: ImdbTsvRecord): String = buildString {
         record.metacritic != null ||
         !record.rated.isNullOrBlank() ||
         !record.awards.isNullOrBlank()
-    if (!hasExtras) {
+    if (!record.hasExtendedSchema && !hasExtras) {
         if (!key.isNullOrBlank()) append('\t').append(key)
     } else {
         append('\t').append(key.orEmpty())

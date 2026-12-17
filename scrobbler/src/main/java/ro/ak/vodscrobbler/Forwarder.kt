@@ -37,7 +37,8 @@ internal object QueueCompactor {
             val prevTickIdx = out.indexOfLast { it.playId == incoming.playId }
             if (prevTickIdx >= 0 && out[prevTickIdx].reason == SendReason.TICK.wire) {
                 val prev = out[prevTickIdx]
-                val mergedFields = prev.fields + incoming.fields
+                val nonBlankIncoming = incoming.fields.filterValues { it.isNotBlank() }
+                val mergedFields = prev.fields + nonBlankIncoming
                 out.removeAt(prevTickIdx)
                 out.add(incoming.copy(fields = mergedFields))
                 return trim(out, maxSize)
@@ -68,6 +69,8 @@ class Forwarder private constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences("forwarder", Context.MODE_PRIVATE)
     private val queueLock = Any()
     private val seq = AtomicLong(0L)
+    private var queueCache: MutableList<QueuedEvent>? = null
+    private var logCache: MutableList<JSONObject>? = null
 
     fun send(o: Outgoing) {
         val wallClock = System.currentTimeMillis()
@@ -87,19 +90,22 @@ class Forwarder private constructor(private val context: Context) {
         )
         executor.execute {
             synchronized(queueLock) {
-                val current = loadQueueLocked()
-                val updated = QueueCompactor.append(current, event, MAX_PENDING)
-                saveQueueLocked(updated)
-                logLocked(event, "în coadă locală")
+                val current = ensureQueueLocked()
+                val updated = QueueCompactor.append(current, event, MAX_PENDING).toMutableList()
+                queueCache = updated
+                val log = ensureLogLocked()
+                log.add(0, buildLogEntry(event, "în coadă locală"))
+                while (log.size > MAX_LOG) log.removeAt(log.lastIndex)
+                saveQueueAndLogLocked(updated, log)
             }
         }
     }
 
-    fun pendingCount(): Int = synchronized(queueLock) { loadQueueLocked().size }
+    fun pendingCount(): Int = synchronized(queueLock) { ensureQueueLocked().size }
 
     /** Citește cele mai vechi [limit] evenimente fără a le șterge din coadă. */
     fun peekBatch(limit: Int): JSONArray = synchronized(queueLock) {
-        val list = loadQueueLocked()
+        val list = ensureQueueLocked()
         val out = JSONArray()
         for (e in list.take(limit.coerceIn(1, 100))) {
             out.put(toJson(e))
@@ -111,35 +117,38 @@ class Forwarder private constructor(private val context: Context) {
     fun ackIds(ids: Set<String>): Int {
         if (ids.isEmpty()) return 0
         synchronized(queueLock) {
-            val current = loadQueueLocked()
-            val remaining = current.filterNot { it.id in ids }
+            val current = ensureQueueLocked()
+            val remaining = current.filterNot { it.id in ids }.toMutableList()
             val removed = current.size - remaining.size
             if (removed > 0) {
-                saveQueueLocked(remaining)
-                markLogDeliveredLocked(ids)
+                queueCache = remaining
+                val log = ensureLogLocked()
+                for (o in log) {
+                    if (o.optString("id") in ids && o.optString("result") == "în coadă locală") {
+                        o.put("result", "preluat de AK VOD Unify")
+                    }
+                }
+                saveQueueAndLogLocked(remaining, log)
             }
             return removed
         }
     }
 
     fun recent(): List<SentEntry> = synchronized(queueLock) {
-        runCatching {
-            val arr = JSONArray(prefs.getString(KEY_LOG, "[]"))
-            (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                SentEntry(
-                    at = o.optLong("at"),
-                    appLabel = o.optString("app"),
-                    title = o.optString("title"),
-                    positionMs = o.optLong("position_ms"),
-                    reason = o.optString("reason"),
-                    result = o.optString("result"),
-                )
-            }
-        }.getOrDefault(emptyList())
+        ensureLogLocked().map { o ->
+            SentEntry(
+                at = o.optLong("at"),
+                appLabel = o.optString("app"),
+                title = o.optString("title"),
+                positionMs = o.optLong("position_ms"),
+                reason = o.optString("reason"),
+                result = o.optString("result"),
+            )
+        }
     }
 
-    private fun loadQueueLocked(): List<QueuedEvent> {
+    private fun ensureQueueLocked(): MutableList<QueuedEvent> {
+        queueCache?.let { return it }
         val rawV2 = prefs.getString(KEY_QUEUE_V2, null)
         val rawLegacy = prefs.getString(KEY_PENDING, null)
         val result = mutableListOf<QueuedEvent>()
@@ -165,15 +174,38 @@ class Forwarder private constructor(private val context: Context) {
             }
         }
         if (migrated) {
-            saveQueueLocked(result, clearLegacy = true)
+            saveQueueAndLogLocked(result, log = null, clearLegacy = true)
         }
+        queueCache = result
         return result
     }
 
-    private fun saveQueueLocked(list: List<QueuedEvent>, clearLegacy: Boolean = false) {
-        val arr = JSONArray()
-        list.forEach { arr.put(toJson(it)) }
-        val edit = prefs.edit().putString(KEY_QUEUE_V2, arr.toString())
+    private fun ensureLogLocked(): MutableList<JSONObject> {
+        logCache?.let { return it }
+        val list = mutableListOf<JSONObject>()
+        runCatching {
+            val arr = JSONArray(prefs.getString(KEY_LOG, "[]"))
+            for (i in 0 until minOf(arr.length(), MAX_LOG)) {
+                arr.optJSONObject(i)?.let(list::add)
+            }
+        }
+        logCache = list
+        return list
+    }
+
+    private fun saveQueueAndLogLocked(
+        queue: List<QueuedEvent>,
+        log: List<JSONObject>?,
+        clearLegacy: Boolean = false,
+    ) {
+        val queueArr = JSONArray()
+        queue.forEach { queueArr.put(toJson(it)) }
+        val edit = prefs.edit().putString(KEY_QUEUE_V2, queueArr.toString())
+        if (log != null) {
+            val logArr = JSONArray()
+            log.forEach { logArr.put(it) }
+            edit.putString(KEY_LOG, logArr.toString())
+        }
         if (clearLegacy || prefs.contains(KEY_PENDING)) edit.remove(KEY_PENDING)
         edit.commit()
     }
@@ -221,7 +253,7 @@ class Forwarder private constructor(private val context: Context) {
         )
     }
 
-    private fun logLocked(e: QueuedEvent, result: String) {
+    private fun buildLogEntry(e: QueuedEvent, result: String): JSONObject {
         val title = listOf("display_title", "title", "display_subtitle", "artist")
             .mapNotNull { k -> e.fields[k]?.takeIf { it.isNotBlank() } }
             .distinct()
@@ -231,7 +263,7 @@ class Forwarder private constructor(private val context: Context) {
                     .mapNotNull { k -> e.fields[k]?.takeIf { it.isNotBlank() }?.let { "$k:$it" } }
                     .joinToString(" · ")
             }
-        val entry = JSONObject().apply {
+        return JSONObject().apply {
             put("id", e.id)
             put("at", e.at)
             put("app", e.app)
@@ -240,23 +272,6 @@ class Forwarder private constructor(private val context: Context) {
             put("reason", e.reason)
             put("result", result)
         }
-        val arr = runCatching { JSONArray(prefs.getString(KEY_LOG, "[]")) }.getOrElse { JSONArray() }
-        val out = JSONArray().put(entry)
-        for (i in 0 until minOf(arr.length(), MAX_LOG - 1)) out.put(arr.get(i))
-        prefs.edit().putString(KEY_LOG, out.toString()).apply()
-    }
-
-    private fun markLogDeliveredLocked(ids: Set<String>) {
-        val arr = runCatching { JSONArray(prefs.getString(KEY_LOG, "[]")) }.getOrElse { return }
-        var changed = false
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            if (o.optString("id") in ids && o.optString("result") == "în coadă locală") {
-                o.put("result", "preluat de AK VOD Unify")
-                changed = true
-            }
-        }
-        if (changed) prefs.edit().putString(KEY_LOG, arr.toString()).apply()
     }
 
     companion object {

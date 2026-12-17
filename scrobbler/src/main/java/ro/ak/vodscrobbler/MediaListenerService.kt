@@ -35,6 +35,9 @@ class MediaListenerService : NotificationListenerService() {
 
     /** Ultima notificare de player, pe aplicație: rezervă pentru titlu. */
     private val mediaNotifications = mutableMapOf<String, NotificationText>()
+    private val appLabelCache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 100
+    }
 
     private data class NotificationText(val title: String?, val text: String?, val subText: String?)
 
@@ -155,6 +158,8 @@ class MediaListenerService : NotificationListenerService() {
             ScrobblerState.live = emptyList()
         }
         handler.removeCallbacksAndMessages(null)
+        appLabelCache.clear()
+        DiagLog.flushNow()
         super.onDestroy()
     }
 
@@ -686,15 +691,17 @@ class MediaListenerService : NotificationListenerService() {
         }
     }
 
-    private fun appLabel(pkg: String): String = try {
-        val pm = packageManager
-        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-    } catch (_: PackageManager.NameNotFoundException) {
-        pkg
+    private fun appLabel(pkg: String): String = appLabelCache.getOrPut(pkg) {
+        try {
+            val pm = packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        } catch (_: PackageManager.NameNotFoundException) {
+            pkg
+        }
     }
 
     companion object {
-        private var activeListener: MediaListenerService? = null
+        @Volatile private var activeListener: MediaListenerService? = null
 
         fun reconnect(context: Context) {
             if (!Access.isListenerEnabled(context) || activeListener?.refreshNow() == true) return

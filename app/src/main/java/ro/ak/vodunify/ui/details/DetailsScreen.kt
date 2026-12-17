@@ -30,18 +30,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -64,6 +68,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -97,6 +106,8 @@ import ro.ak.vodunify.core.catalog.TitleVideo
 import ro.ak.vodunify.core.connector.EpisodeNumber
 import ro.ak.vodunify.core.connector.ShowProgress
 import ro.ak.vodunify.core.db.ResumePointEntity
+import ro.ak.vodunify.core.playback.PlaybackSettings
+import ro.ak.vodunify.core.playback.StreamingService
 import ro.ak.vodunify.core.playback.WatchOptions
 import ro.ak.vodunify.core.prefs.Market
 import ro.ak.vodunify.core.tracking.TitleTrackState
@@ -131,7 +142,6 @@ import ro.ak.vodunify.ui.components.TitleHero
 import ro.ak.vodunify.ui.components.TitleRow
 import ro.ak.vodunify.ui.components.animateVerticalToWindow
 import ro.ak.vodunify.ui.components.layoutSpec
-import ro.ak.vodunify.ui.components.openUrl
 import ro.ak.vodunify.ui.components.rememberRestoringRowState
 import ro.ak.vodunify.ui.components.returningFocus
 import ro.ak.vodunify.ui.components.rowSpacing
@@ -262,6 +272,9 @@ private fun Overview(
     val message by viewModel.message.collectAsStateWithLifecycle()
     val recs by viewModel.recsPaging.collectAsStateWithLifecycle()
     val omdbExtras by viewModel.omdbExtras.collectAsStateWithLifecycle()
+    val playbackSettings by viewModel.playbackSettings.collectAsStateWithLifecycle()
+    val compact = spec.isTv
+    val btnPad = if (spec.isTv) PaddingValues(horizontal = 14.dp, vertical = 7.dp) else ButtonDefaults.ContentPadding
     val primaryFocus = remember { FocusRequester() }
     val episodesFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
@@ -287,11 +300,11 @@ private fun Overview(
     val hasCollection = collection != null
     val hasRecs = recItems.isNotEmpty()
     val hasStudios = details.studios.isNotEmpty()
-    val lowerOrder = remember(hasCast, hasCrew, hasCollection, hasRecs, hasStudios) {
+    val lowerOrder = remember(hasCollection, hasCast, hasCrew, hasRecs, hasStudios) {
         listOfNotNull(
+            "collection".takeIf { hasCollection },
             "cast".takeIf { hasCast },
             "crew".takeIf { hasCrew },
-            "collection".takeIf { hasCollection },
             "recs".takeIf { hasRecs },
             "studios".takeIf { hasStudios },
         )
@@ -353,27 +366,55 @@ private fun Overview(
                         verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 10.dp else 12.dp),
                     ) {
                         DetailsHero(details, heroHeight, omdbExtras)
-                        Header(details, watch, Modifier.padding(horizontal = spec.screenPadding)) {
-                            PrimaryActions(watch, primaryFocus, onPlay, onChoose)
+                        Header(details, watch, playbackSettings, Modifier.padding(horizontal = spec.screenPadding)) {
+                            PrimaryActions(watch, primaryFocus, compact, btnPad, onPlay, onChoose)
                             if (isTvShow) {
-                                OutlinedButton(onClick = onEpisodes, modifier = Modifier.focusRequester(episodesFocus)) { Text("Episoade") }
+                                OutlinedButton(
+                                    onClick = onEpisodes,
+                                    modifier = Modifier.focusRequester(episodesFocus),
+                                    compact = compact,
+                                    contentPadding = btnPad,
+                                ) {
+                                    Text("Episoade", maxLines = 1, softWrap = false)
+                                }
                             }
                             if (connected) {
                                 val inList = track?.inMyList == true
-                                OutlinedButton(onClick = { viewModel.toggleWatchlist(details) }, active = inList) {
-                                    Text(if (inList) "✓ În Lista mea" else "+ Lista mea")
+                                OutlinedButton(
+                                    onClick = { viewModel.toggleWatchlist(details) },
+                                    active = inList,
+                                    compact = compact,
+                                    contentPadding = btnPad,
+                                ) {
+                                    Text(
+                                        if (inList) (if (compact) "✓ Lista mea" else "✓ În Lista mea") else "+ Lista mea",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
                                 }
-                                // Starea, ca la Lista mea: „✓ Văzut” când e văzut, „Nevăzut” când nu; apăsarea o schimbă.
+                                // Starea, ca la Lista mea: „✓ Văzut” când e văzut, „Văzut” când nu; apăsarea o schimbă.
                                 if (details.item.kind == TitleKind.MOVIE) {
-                                    WatchedToggle(track?.watched == true) { viewModel.toggleWatched(details) }
+                                    WatchedToggle(
+                                        watched = track?.watched == true,
+                                        watchedLabel = "✓ Văzut",
+                                        unwatchedLabel = if (compact) "Văzut" else "Marchează văzut",
+                                        compact = compact,
+                                        contentPadding = btnPad,
+                                    ) { viewModel.toggleWatched(details) }
                                 } else if (isTvShow) {
                                     val seriesWatched = track?.resume == null && progress?.let { it.aired > 0 && it.completed >= it.aired } == true
-                                    WatchedToggle(seriesWatched, watchedLabel = "✓ Serial văzut", unwatchedLabel = "Marchează serialul văzut") {
+                                    WatchedToggle(
+                                        watched = seriesWatched,
+                                        watchedLabel = "✓ Serial văzut",
+                                        unwatchedLabel = if (compact) "Serial văzut" else "Marchează serialul văzut",
+                                        compact = compact,
+                                        contentPadding = btnPad,
+                                    ) {
                                         viewModel.toggleSeries(details, seriesWatched)
                                     }
                                 }
                             }
-                            TrailerButton(details)
+                            TrailerButton(details, compact = compact, contentPadding = btnPad)
                         }
                         if (track != null || progress != null || message != null || busy) {
                             Column(Modifier.padding(horizontal = spec.screenPadding), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -390,6 +431,18 @@ private fun Overview(
                         if (spec.isTv) AttributionNote()
                     }
                 }
+                if (collection != null) {
+                    item(key = "collection", contentType = "collection") {
+                        Box(lowerBoxMod.tvSectionFocus(spec.isTv, "collection", enterSection)) {
+                            TitleRow(
+                                "Din colecția ${collection.name}",
+                                collection.parts,
+                                compactTitle = spec.isTv,
+                                showTitleLogoOnFocus = true,
+                            )
+                        }
+                    }
+                }
                 if (hasCast) {
                     item(key = "cast", contentType = "cast") {
                         Box(lowerBoxMod.tvSectionFocus(spec.isTv, "cast", enterSection)) {
@@ -401,18 +454,6 @@ private fun Overview(
                     item(key = "crew", contentType = "crew") {
                         Box(lowerBoxMod.tvSectionFocus(spec.isTv, "crew", enterSection)) {
                             PersonRow("Echipă", details.crew, rowKey = "crew", compactTitle = spec.isTv)
-                        }
-                    }
-                }
-                if (collection != null) {
-                    item(key = "collection", contentType = "collection") {
-                        Box(lowerBoxMod.tvSectionFocus(spec.isTv, "collection", enterSection)) {
-                            TitleRow(
-                                "Din colecția ${collection.name}",
-                                collection.parts,
-                                compactTitle = spec.isTv,
-                                showTitleLogoOnFocus = true,
-                            )
                         }
                     }
                 }
@@ -450,18 +491,25 @@ private fun WatchedToggle(
     watched: Boolean,
     watchedLabel: String = "✓ Văzut",
     unwatchedLabel: String = "Marchează văzut",
+    compact: Boolean = false,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     onClick: () -> Unit,
 ) {
     OutlinedButton(
         onClick = onClick,
         active = watched,
+        compact = compact,
+        contentPadding = contentPadding,
         modifier = Modifier.semantics { stateDescription = if (watched) "Văzut" else "Nevăzut" },
-    ) { Text(if (watched) watchedLabel else unwatchedLabel) }
+    ) { Text(if (watched) watchedLabel else unwatchedLabel, maxLines = 1, softWrap = false) }
 }
 
 @Composable
-private fun TrailerButton(details: TitleDetails) {
-    val context = LocalContext.current
+private fun TrailerButton(
+    details: TitleDetails,
+    compact: Boolean = false,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+) {
     val videos = remember(details.videos, details.trailerYoutubeKey) {
         details.videos.ifEmpty {
             listOfNotNull(details.trailerYoutubeKey?.let { TitleVideo(it, "Trailer", "Trailer") })
@@ -469,36 +517,65 @@ private fun TrailerButton(details: TitleDetails) {
     }
     if (videos.isEmpty()) return
     var showDialog by remember { mutableStateOf(false) }
+    var activeVideoKey by remember { mutableStateOf<String?>(null) }
     val primaryKey = videos.first().key
     if (videos.size == 1) {
-        OutlinedButton(onClick = { context.openUrl("https://www.youtube.com/watch?v=$primaryKey") }) { Text("Trailer") }
+        OutlinedButton(
+            onClick = { activeVideoKey = primaryKey },
+            compact = compact,
+            contentPadding = contentPadding,
+        ) {
+            Text("Trailer", maxLines = 1, softWrap = false)
+        }
     } else {
         var focused by remember { mutableStateOf(false) }
-        FocusCard(
-            onClick = { context.openUrl("https://www.youtube.com/watch?v=$primaryKey") },
-            onLongClick = { showDialog = true },
-            focusScale = 1f,
-            showFocusBorder = false,
-            shape = PillShape,
-            modifier = Modifier.onFocusChanged { focused = it.isFocused },
-        ) {
-            Box(
-                Modifier
-                    .defaultMinSize(minWidth = ButtonDefaults.MinWidth, minHeight = ButtonDefaults.MinHeight)
-                    .background(if (focused) FocusFill else GlassIdle)
-                    .padding(ButtonDefaults.ContentPadding),
-                contentAlignment = Alignment.Center,
+        val renderCard: @Composable () -> Unit = {
+            FocusCard(
+                onClick = { activeVideoKey = primaryKey },
+                onLongClick = { showDialog = true },
+                focusScale = 1f,
+                showFocusBorder = false,
+                shape = PillShape,
+                modifier = Modifier
+                    .onKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyUp && event.key == Key.Menu) {
+                            showDialog = true
+                            true
+                        } else false
+                    }
+                    .onFocusChanged { focused = it.isFocused },
             ) {
-                Text(
-                    "Trailer",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (focused) OnFocusFill else Color.White,
-                    maxLines = 1,
-                )
+                Box(
+                    Modifier
+                        .let {
+                            if (compact) {
+                                it
+                            } else {
+                                it.defaultMinSize(minWidth = ButtonDefaults.MinWidth, minHeight = ButtonDefaults.MinHeight)
+                            }
+                        }
+                        .background(if (focused) FocusFill else GlassIdle)
+                        .padding(contentPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "Trailer",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (focused) OnFocusFill else Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
-        OutlinedButton(onClick = { showDialog = true }) { Text("Clipuri (${videos.size})") }
+        if (compact) {
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                renderCard()
+            }
+        } else {
+            renderCard()
+        }
     }
     if (showDialog) {
         ChoiceDialog(
@@ -515,11 +592,14 @@ private fun TrailerButton(details: TitleDetails) {
             selected = null,
             onPick = { index ->
                 videos.getOrNull(index)?.let { v ->
-                    context.openUrl("https://www.youtube.com/watch?v=${v.key}")
+                    activeVideoKey = v.key
                 }
             },
             onDismiss = { showDialog = false },
         )
+    }
+    activeVideoKey?.let { key ->
+        YoutubePlayerDialog(videoKey = key, onDismiss = { activeVideoKey = null })
     }
 }
 
@@ -534,18 +614,37 @@ private fun videoTypeLabelRo(type: String): String = when (type) {
 
 /**
  * Butonul principal pornește direct pe serviciul tău (ex. „Netflix (RO)”), altfel în playerul standard;
- * „Alege unde vezi” deschide lista cu toate variantele.
+ * „Alege unde vezi” / „Alege” deschide lista cu toate variantele.
  */
 @Composable
-private fun PrimaryActions(watch: WatchOptions?, focus: FocusRequester, onPlay: () -> Unit, onChoose: () -> Unit) {
+private fun PrimaryActions(
+    watch: WatchOptions?,
+    focus: FocusRequester,
+    compact: Boolean,
+    contentPadding: PaddingValues,
+    onPlay: () -> Unit,
+    onChoose: () -> Unit,
+) {
     val target = watch?.recommendedService?.label ?: watch?.recommendedPlayer?.displayName
-    Button(onClick = if (target == null) onChoose else onPlay, modifier = Modifier.focusRequester(focus)) {
-        Icon(Icons.Filled.PlayArrow, contentDescription = null)
-        Spacer(Modifier.width(6.dp))
-        Text(target ?: "Alege unde vezi")
+    val chooseLabel = if (compact) "Alege" else "Alege unde vezi"
+    Button(
+        onClick = if (target == null) onChoose else onPlay,
+        modifier = Modifier.focusRequester(focus),
+        compact = compact,
+        contentPadding = contentPadding,
+    ) {
+        Icon(
+            Icons.Filled.PlayArrow,
+            contentDescription = null,
+            modifier = if (compact) Modifier.size(18.dp) else Modifier,
+        )
+        Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
+        Text(target ?: chooseLabel, maxLines = 1, softWrap = false)
     }
     if (target != null) {
-        OutlinedButton(onClick = onChoose) { Text("Alege unde vezi") }
+        OutlinedButton(onClick = onChoose, compact = compact, contentPadding = contentPadding) {
+            Text(chooseLabel, maxLines = 1, softWrap = false)
+        }
     }
 }
 
@@ -640,22 +739,23 @@ private fun metacriticColor(score: Int): Color = when {
 private fun Modifier.tvSectionFocus(isTv: Boolean, name: String, onEnter: (String) -> Unit): Modifier =
     if (!isTv) this else onFocusChanged { if (it.hasFocus) onEnter(name) }.focusGroup()
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Header(
     details: TitleDetails,
     watch: WatchOptions?,
+    playbackSettings: PlaybackSettings,
     modifier: Modifier = Modifier,
     actions: @Composable () -> Unit,
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             actions()
         }
-        WhereToWatch(watch, details.availability)
+        WhereToWatch(watch, details.availability, playbackSettings)
         details.nextEpisode?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
         }
@@ -672,6 +772,7 @@ internal data class DigitalProvider(
 
 internal fun extractDigitalProviders(
     availability: List<MarketAvailability>,
+    playbackSettings: PlaybackSettings = PlaybackSettings(),
     limit: Int = 4,
 ): List<DigitalProvider> {
     if (availability.isEmpty() || limit <= 0) return emptyList()
@@ -682,6 +783,8 @@ internal fun extractDigitalProviders(
     val result = ArrayList<DigitalProvider>(limit)
     for (m in ordered) {
         for (p in m.rent + m.buy) {
+            val service = StreamingService.fromProvider(p.id, p.name)
+            if (service != null && m.market != playbackSettings.marketOf(service)) continue
             if (seenIds.add(p.id)) {
                 result += DigitalProvider(p, m.market)
                 if (result.size >= limit) return result
@@ -697,11 +800,15 @@ internal fun extractDigitalProviders(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WhereToWatch(watch: WatchOptions?, availability: List<MarketAvailability>) {
+private fun WhereToWatch(
+    watch: WatchOptions?,
+    availability: List<MarketAvailability>,
+    playbackSettings: PlaybackSettings,
+) {
     watch ?: return
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val digital = remember(availability, watch.services) {
-        if (watch.services.isEmpty()) extractDigitalProviders(availability) else emptyList()
+    val digital = remember(availability, playbackSettings) {
+        extractDigitalProviders(availability, playbackSettings)
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when {

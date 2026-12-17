@@ -32,6 +32,7 @@ import ro.ak.vodunify.core.tmdb.TmdbTitleDetails
 import ro.ak.vodunify.core.tmdb.TmdbWatchProviders
 import ro.ak.vodunify.core.tmdb.TmdbUnauthorizedException
 import ro.ak.vodunify.core.tracking.SeriesMarker
+import java.text.Normalizer
 import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -722,12 +723,13 @@ class CatalogRepository @Inject constructor(
 
     // ---------- Căutare ----------
 
-    /** Genurile combinate pentru filme și seriale (Descoperă), distincte după nume. */
+    /** Genurile combinate pentru filme și seriale (Descoperă), distincte după ID și nume normalizat. */
     suspend fun discoverGenres(settings: CatalogSettings): List<Genre> = coroutineScope {
         val m = async { genresFor(TitleKind.MOVIE, settings) }
         val t = async { genresFor(TitleKind.TV, settings) }
         (m.await() + t.await())
-            .distinctBy { it.name.lowercase() }
+            .distinctBy { it.id }
+            .distinctBy { normalizeGenreName(it.name) }
             .sortedBy { it.name }
     }
 
@@ -739,21 +741,10 @@ class CatalogRepository @Inject constructor(
         tmdb.getCached("genre/${kind.path}/list", mapOf("language" to settings.apiLanguage), TmdbGenreList.serializer(), TmdbClient.LONG_TTL)
             ?.value?.genres?.map { Genre(it.id, it.name.replaceFirstChar { c -> c.uppercase() }) }?.sortedBy { it.name }
 
-    private fun resolveGenreIdForKind(
-        genreId: Int?,
-        allGenres: Map<TitleKind, List<Genre>>,
-        targetKind: TitleKind,
-    ): Pair<Int?, Boolean> {
-        if (genreId == null) return null to true
-        val targetList = allGenres[targetKind].orEmpty()
-        if (targetList.any { it.id == genreId }) return genreId to true
-        val sourceName = allGenres.values.flatten().firstOrNull { it.id == genreId }?.name?.lowercase() ?: return genreId to false
-        val matched = targetList.firstOrNull { g ->
-            val n = g.name.lowercase()
-            n == sourceName || n.contains(sourceName) || sourceName.contains(n)
-        }
-        return if (matched != null) matched.id to true else null to false
-    }
+    private fun normalizeGenreName(name: String): String =
+        Normalizer.normalize(name.trim().lowercase(), Normalizer.Form.NFD)
+            .replace(DIACRITICS_RE, "")
+            .replace(WHITESPACE_RE, " ")
 
     /** Descoperă: răspunsul din cache-ul local (zero apeluri de rețea), pentru afișare instantanee la schimbarea filtrelor. */
     suspend fun cachedDiscoverKind(
@@ -764,33 +755,30 @@ class CatalogRepository @Inject constructor(
         knownGenres: Map<TitleKind, List<Genre>> = emptyMap(),
     ): CachedValue<SearchPage>? {
         if (filters.service.isVoyo()) return null
-        val genreIdOverride = if (filters.genreId != null) {
+        val resolved = if (filters.genreId != null) {
             val movieGenres = knownGenres[TitleKind.MOVIE]?.takeIf { it.isNotEmpty() }
-                ?: cachedGenresFor(TitleKind.MOVIE, settings)
+                ?: cachedGenresFor(TitleKind.MOVIE, settings).orEmpty()
             val tvGenres = knownGenres[TitleKind.TV]?.takeIf { it.isNotEmpty() }
-                ?: cachedGenresFor(TitleKind.TV, settings)
-            val targetList = if (kind == TitleKind.MOVIE) movieGenres else tvGenres
-            if (targetList == null) return null
-            if (targetList.any { it.id == filters.genreId }) {
-                filters.genreId
-            } else {
-                val otherList = if (kind == TitleKind.MOVIE) tvGenres else movieGenres
-                if (otherList == null) return null
-                val genreMap = mapOf(
-                    TitleKind.MOVIE to (movieGenres ?: emptyList()),
-                    TitleKind.TV to (tvGenres ?: emptyList()),
-                )
-                val (resolved, matched) = resolveGenreIdForKind(filters.genreId, genreMap, kind)
-                if (!matched) return CachedValue(SearchPage(emptyList(), page, 1), fresh = true)
-                resolved
+                ?: cachedGenresFor(TitleKind.TV, settings).orEmpty()
+            val genreMap = buildMap<TitleKind, List<Genre>> {
+                if (movieGenres.isNotEmpty()) put(TitleKind.MOVIE, movieGenres)
+                if (tvGenres.isNotEmpty()) put(TitleKind.TV, tvGenres)
             }
+            DiscoverGenreResolver.resolveForKind(kind, filters.genreId, genreMap)
         } else {
-            null
+            ResolvedGenreFilter()
         }
+        if (!resolved.supported) return CachedValue(SearchPage(emptyList(), page, 1), fresh = true)
         val cached = tmdb.getCached(
             "discover/${kind.path}",
-            DiscoverQuery.params(filters, page, settings.apiLanguage, targetKind = kind, genreIdOverride = genreIdOverride) +
-                ("include_adult" to "false"),
+            DiscoverQuery.params(
+                filters,
+                page,
+                settings.apiLanguage,
+                targetKind = kind,
+                withGenresOverride = resolved.withGenres,
+                withKeywordsOverride = resolved.withKeywords,
+            ) + ("include_adult" to "false"),
             pageSerializer,
         ) ?: return null
         val r = cached.value
@@ -803,39 +791,51 @@ class CatalogRepository @Inject constructor(
         if (filters.service.isVoyo() && filters.service?.market != Market.RO) {
             return SearchPage(emptyList(), page, 1)
         }
-        val genreIdOverride = if (filters.genreId != null) {
-            val genreMap = coroutineScope {
-                suspend fun safeGenres(tk: TitleKind): List<Genre> = try {
-                    genresFor(tk, settings)
-                } catch (e: TmdbNotConfiguredException) {
-                    throw e
-                } catch (e: TmdbUnauthorizedException) {
-                    throw e
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    emptyList()
+        val isVoyo = filters.service.isVoyo()
+        val resolved = if (filters.genreId != null) {
+            val genreMap = if (isVoyo) {
+                val m = cachedGenresFor(TitleKind.MOVIE, settings).orEmpty()
+                val t = cachedGenresFor(TitleKind.TV, settings).orEmpty()
+                buildMap<TitleKind, List<Genre>> {
+                    if (m.isNotEmpty()) put(TitleKind.MOVIE, m)
+                    if (t.isNotEmpty()) put(TitleKind.TV, t)
                 }
-                val m = async { safeGenres(TitleKind.MOVIE) }
-                val t = async { safeGenres(TitleKind.TV) }
-                mapOf(TitleKind.MOVIE to m.await(), TitleKind.TV to t.await())
-            }
-            if (genreMap.values.all { it.isEmpty() }) {
-                filters.genreId
             } else {
-                val (resolved, matched) = resolveGenreIdForKind(filters.genreId, genreMap, kind)
-                if (!matched) return SearchPage(emptyList(), page, 1)
-                resolved
+                coroutineScope {
+                    suspend fun safeGenres(tk: TitleKind): List<Genre> = try {
+                        genresFor(tk, settings)
+                    } catch (e: TmdbNotConfiguredException) {
+                        throw e
+                    } catch (e: TmdbUnauthorizedException) {
+                        throw e
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    val m = async { safeGenres(TitleKind.MOVIE) }
+                    val t = async { safeGenres(TitleKind.TV) }
+                    mapOf(TitleKind.MOVIE to m.await(), TitleKind.TV to t.await())
+                }
             }
+            DiscoverGenreResolver.resolveForKind(kind, filters.genreId, genreMap)
         } else {
-            null
+            ResolvedGenreFilter()
         }
-        if (filters.service.isVoyo()) {
-            return discoverVoyoKind(kind, filters, genreIdOverride, settings, page)
+        if (!resolved.supported) return SearchPage(emptyList(), page, 1)
+        if (isVoyo) {
+            return discoverVoyoKind(kind, filters, settings, page)
         }
         val r = list(
             "discover/${kind.path}",
-            DiscoverQuery.params(filters, page, settings.apiLanguage, targetKind = kind, genreIdOverride = genreIdOverride),
+            DiscoverQuery.params(
+                filters,
+                page,
+                settings.apiLanguage,
+                targetKind = kind,
+                withGenresOverride = resolved.withGenres,
+                withKeywordsOverride = resolved.withKeywords,
+            ),
         )
         val items = TmdbMappers.items(r.results, settings.language, kind)
         return SearchPage(items.map { SearchResult.Title(it) }, r.page, minOf(r.totalPages, 500))
@@ -844,7 +844,6 @@ class CatalogRepository @Inject constructor(
     private suspend fun discoverVoyoKind(
         kind: TitleKind,
         filters: DiscoverFilters,
-        resolvedGenreId: Int?,
         settings: CatalogSettings,
         page: Int,
     ): SearchPage {
@@ -872,7 +871,7 @@ class CatalogRepository @Inject constructor(
         }
         if (hydrated.isEmpty()) firstError.get()?.let { throw it }
         val filtered = hydrated.filter { item ->
-            if (resolvedGenreId != null && resolvedGenreId !in item.genreIds) return@filter false
+            if (!DiscoverGenreResolver.matchesGenre(filters.genreId, item.genreIds, kind)) return@filter false
             val y = item.year
             if (filters.period.from != null && (y == null || y < filters.period.from.year)) return@filter false
             if (filters.period.to != null && (y == null || y > filters.period.to.year)) return@filter false
@@ -927,13 +926,16 @@ class CatalogRepository @Inject constructor(
             if (genreId == null && year == null && minRating == null) {
                 return SearchPage(emptyList(), 1, 1)
             }
+            val resolved = DiscoverGenreResolver.resolveForKind(TitleKind.MOVIE, genreId)
+            if (!resolved.supported) return SearchPage(emptyList(), 1, 1)
             val params = mutableMapOf(
                 "language" to lang,
                 "sort_by" to "popularity.desc",
                 "page" to pageStr,
                 "vote_count.gte" to "20",
             )
-            genreId?.let { params["with_genres"] = it.toString() }
+            resolved.withGenres?.let { params["with_genres"] = it }
+            resolved.withKeywords?.let { params["with_keywords"] = it }
             yearStr?.let { params["primary_release_year"] = it }
             minRating?.let { params["vote_average.gte"] = it.toString() }
 
@@ -952,7 +954,7 @@ class CatalogRepository @Inject constructor(
         val filtered = r.results.mapNotNull { dto ->
             if (dto.adult) return@mapNotNull null
             val item = TmdbMappers.item(dto, l, TitleKind.MOVIE) ?: return@mapNotNull null
-            if (genreId != null && genreId !in item.genreIds) return@mapNotNull null
+            if (!DiscoverGenreResolver.matchesGenre(genreId, item.genreIds, TitleKind.MOVIE)) return@mapNotNull null
             if (year != null && item.year != year) return@mapNotNull null
             if (minRating != null && (item.rating == null || item.rating < minRating)) return@mapNotNull null
             SearchResult.Title(item)
@@ -979,13 +981,16 @@ class CatalogRepository @Inject constructor(
             if (genreId == null && year == null && minRating == null) {
                 return SearchPage(emptyList(), 1, 1)
             }
+            val resolved = DiscoverGenreResolver.resolveForKind(TitleKind.TV, genreId)
+            if (!resolved.supported) return SearchPage(emptyList(), 1, 1)
             val params = mutableMapOf(
                 "language" to lang,
                 "sort_by" to "popularity.desc",
                 "page" to pageStr,
                 "vote_count.gte" to "20",
             )
-            genreId?.let { params["with_genres"] = it.toString() }
+            resolved.withGenres?.let { params["with_genres"] = it }
+            resolved.withKeywords?.let { params["with_keywords"] = it }
             yearStr?.let { params["first_air_date_year"] = it }
             minRating?.let { params["vote_average.gte"] = it.toString() }
 
@@ -1004,7 +1009,7 @@ class CatalogRepository @Inject constructor(
         val filtered = r.results.mapNotNull { dto ->
             if (dto.adult) return@mapNotNull null
             val item = TmdbMappers.item(dto, l, TitleKind.TV) ?: return@mapNotNull null
-            if (genreId != null && genreId !in item.genreIds) return@mapNotNull null
+            if (!DiscoverGenreResolver.matchesGenre(genreId, item.genreIds, TitleKind.TV)) return@mapNotNull null
             if (year != null && item.year != year) return@mapNotNull null
             if (minRating != null && (item.rating == null || item.rating < minRating)) return@mapNotNull null
             SearchResult.Title(item)
@@ -1134,7 +1139,7 @@ class CatalogRepository @Inject constructor(
         } else {
             TmdbMappers.item(dto, language, fallbackKind)
                 ?.takeIf { !dto.adult }
-                ?.takeIf { filters.genreId == null || filters.genreId in it.genreIds }
+                ?.takeIf { DiscoverGenreResolver.matchesItem(filters.genreId, it.genreIds, it.kind) }
                 ?.takeIf { filters.year == null || it.year == filters.year }
                 ?.let { SearchResult.Title(it) }
         }
@@ -1144,14 +1149,41 @@ class CatalogRepository @Inject constructor(
         val base = mapOf(
             "language" to settings.apiLanguage,
             "sort_by" to "popularity.desc",
-            "with_genres" to filters.genreId?.toString(),
             "page" to page.toString(),
             "vote_count.gte" to "20",
         )
         val wantMovies = filters.type == SearchType.ALL || filters.type == SearchType.MOVIE
         val wantShows = filters.type == SearchType.ALL || filters.type == SearchType.TV
-        val m = if (wantMovies) async { list("discover/movie", base + ("primary_release_year" to filters.year?.toString())) } else null
-        val t = if (wantShows) async { list("discover/tv", base + ("first_air_date_year" to filters.year?.toString())) } else null
+        val movieResolved = DiscoverGenreResolver.resolveForKind(TitleKind.MOVIE, filters.genreId)
+        val showResolved = DiscoverGenreResolver.resolveForKind(TitleKind.TV, filters.genreId)
+        val m = if (wantMovies && movieResolved.supported) {
+            async {
+                list(
+                    "discover/movie",
+                    base + listOfNotNull(
+                        movieResolved.withGenres?.let { "with_genres" to it },
+                        movieResolved.withKeywords?.let { "with_keywords" to it },
+                        "primary_release_year" to filters.year?.toString(),
+                    ).toMap(),
+                )
+            }
+        } else {
+            null
+        }
+        val t = if (wantShows && showResolved.supported) {
+            async {
+                list(
+                    "discover/tv",
+                    base + listOfNotNull(
+                        showResolved.withGenres?.let { "with_genres" to it },
+                        showResolved.withKeywords?.let { "with_keywords" to it },
+                        "first_air_date_year" to filters.year?.toString(),
+                    ).toMap(),
+                )
+            }
+        } else {
+            null
+        }
         val mp = m?.await()
         val tp = t?.await()
         val movies = mp?.results?.let { TmdbMappers.items(it, settings.language, TitleKind.MOVIE) }.orEmpty()
@@ -1181,6 +1213,8 @@ class CatalogRepository @Inject constructor(
 
     private companion object {
         const val MAX_ROW_PAGES = 50
+        val DIACRITICS_RE = Regex("\\p{InCombiningDiacriticalMarks}+")
+        val WHITESPACE_RE = Regex("\\s+")
         val ALLOWED_VIDEO_TYPES = setOf("Trailer", "Teaser", "Clip", "Featurette", "Behind the Scenes")
 
         fun videoTypePriority(type: String): Int = when (type) {

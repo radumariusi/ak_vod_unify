@@ -17,9 +17,10 @@ object DiagLog {
     private const val PREFS = "diag"
     private const val KEY = "lines"
     private const val MAX_LINES = 2000
-    private const val SAVE_DELAY_MS = 400L
+    private const val SAVE_DELAY_MS = 8_000L
 
     private val lock = Any()
+    private val ioWriteLock = Any()
     private var lines: ArrayDeque<String>? = null
     private var appContext: Context? = null
     private val fmt = SimpleDateFormat("dd.MM HH:mm:ss", Locale.ROOT)
@@ -84,15 +85,18 @@ object DiagLog {
         ioHandler.postDelayed(saveTask, SAVE_DELAY_MS)
     }
 
-    private fun flushNow() {
-        val ctx: Context
-        val snapshot: List<String>
-        synchronized(lock) {
-            ctx = appContext ?: return
-            snapshot = lines?.toList() ?: return
+    fun flushNow() {
+        synchronized(ioWriteLock) {
+            val ctx: Context
+            val snapshot: List<String>
+            synchronized(lock) {
+                ioHandler.removeCallbacks(saveTask)
+                ctx = appContext ?: return
+                snapshot = lines?.toList() ?: return
+            }
+            val arr = JSONArray()
+            snapshot.forEach { arr.put(it) }
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
         }
-        val arr = JSONArray()
-        snapshot.forEach { arr.put(it) }
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
     }
 }
