@@ -100,7 +100,7 @@ import dagger.hilt.components.SingletonComponent
 import ro.ak.vodunify.core.calendar.android.CalendarWork
 import ro.ak.vodunify.core.calendar.android.TodayChannel
 import ro.ak.vodunify.ui.calendar.CalendarScreen
-import ro.ak.vodunify.ui.components.openUrl
+import ro.ak.vodunify.ui.details.YoutubePlayerDialog
 import ro.ak.vodunify.ui.discover.DiscoverNavigator
 import ro.ak.vodunify.ui.watch.WatchChooserHost
 import ro.ak.vodunify.ui.watch.WatchChooserViewModel
@@ -182,17 +182,11 @@ fun AppNavigation(incomingIntent: Intent? = null) {
     var homeReady by remember { mutableStateOf(false) }
 
     val watchRequest by titleMenu.watchRequest.collectAsStateWithLifecycle()
-    val trailerUrl by titleMenu.trailerUrl.collectAsStateWithLifecycle()
+    val trailerKey by titleMenu.trailerKey.collectAsStateWithLifecycle()
     LaunchedEffect(watchRequest) {
         watchRequest?.let { target ->
             chooser.open(target.request, target.availability, direct = target.direct)
             titleMenu.consumeWatchRequest()
-        }
-    }
-    LaunchedEffect(trailerUrl) {
-        trailerUrl?.let { url ->
-            context.openUrl(url)
-            titleMenu.consumeTrailerUrl()
         }
     }
 
@@ -298,6 +292,9 @@ fun AppNavigation(incomingIntent: Intent? = null) {
 
     TitleMenuHost(titleMenu, onOpen = { kind, id -> nav.navigate(Routes.title(kind, id)) })
     WatchChooserHost(chooser)
+    trailerKey?.let { key ->
+        YoutubePlayerDialog(videoKey = key, onDismiss = titleMenu::consumeTrailerKey)
+    }
 
     val badgesModel: PosterBadgesViewModel = hiltViewModel()
     val playbackState = badgesModel.playbackSettings.collectAsStateWithLifecycle(initialValue = PlaybackSettings())

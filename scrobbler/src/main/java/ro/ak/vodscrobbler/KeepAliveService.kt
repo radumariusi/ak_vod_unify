@@ -53,6 +53,7 @@ class KeepAliveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        createNotificationChannel()
         Prefs.observe(this, dotPreferences)
         ScrobblerState.observeStatus(statusChanged)
     }
@@ -83,6 +84,7 @@ class KeepAliveService : Service() {
         handler.removeCallbacksAndMessages(null)
         removeDot()
         ScrobblerState.keepAliveRunning = false
+        DiagLog.flushNow()
         super.onDestroy()
     }
 
@@ -101,7 +103,7 @@ class KeepAliveService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
-    private fun notification(): Notification {
+    private fun createNotificationChannel() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "AK Scrobbler activ", NotificationManager.IMPORTANCE_LOW).apply {
@@ -111,6 +113,9 @@ class KeepAliveService : Service() {
                 enableVibration(false)
             },
         )
+    }
+
+    private fun notification(): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,

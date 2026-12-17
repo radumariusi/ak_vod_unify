@@ -1,6 +1,7 @@
 package ro.ak.vodunify.core.scrobble
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -43,21 +44,69 @@ import javax.inject.Singleton
  * automat (alt eveniment al aceleiași vizionări sau o reîncercare).
  */
 @Singleton
-class ScrobbleRepository @Inject constructor(
-    @ApplicationContext private val context: Context,
+class ScrobbleRepository internal constructor(
+    private val prefs: SharedPreferences,
     private val matcher: ScrobbleMatcher,
-    private val publisher: PublishRepository,
     private val trackingDao: TrackingDao,
     private val serviceTitles: ServiceTitleResolver,
     private val json: Json,
-    private val launchHints: LaunchHints,
+    private val setManualPosition: suspend (
+        media: MediaRef,
+        positionMs: Long,
+        durationMs: Long?,
+        publish: Boolean,
+        appPackage: String?,
+        recordedAt: Long,
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    private val confirmLaunchHint: (ScrobbleEvent) -> ScrobbleMatch? = { null },
+    private val isScrobblerInstalledCheck: () -> Boolean = { false },
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
-    private val prefs = context.getSharedPreferences(SCROBBLE_PREFS, Context.MODE_PRIVATE)
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        matcher: ScrobbleMatcher,
+        publisher: PublishRepository,
+        trackingDao: TrackingDao,
+        serviceTitles: ServiceTitleResolver,
+        json: Json,
+        launchHints: LaunchHints,
+    ) : this(
+        prefs = context.getSharedPreferences(SCROBBLE_PREFS, Context.MODE_PRIVATE),
+        matcher = matcher,
+        trackingDao = trackingDao,
+        serviceTitles = serviceTitles,
+        json = json,
+        setManualPosition = { media, positionMs, durationMs, publish, appPackage, recordedAt ->
+            publisher.setManualPosition(
+                media,
+                positionMs,
+                durationMs,
+                publish = publish,
+                appPackage = appPackage,
+                recordedAt = recordedAt,
+            )
+        },
+        confirmLaunchHint = { event -> launchHints.confirm(event) },
+        isScrobblerInstalledCheck = {
+            try {
+                val pkg = if (BuildConfig.DEBUG) "ro.ak.vodscrobbler.debug" else "ro.ak.vodscrobbler"
+                context.packageManager.getPackageInfo(pkg, 0)
+                true
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+        },
+        nowMs = { System.currentTimeMillis() },
+    )
+
     private val mutex = Mutex()
     private val loadLock = Any()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var loaded = false
     private val logSerializer = ListSerializer(ScrobbleLogEntry.serializer())
+    private var batchingLog = false
+    private var logDirty = false
 
     private val _log = MutableStateFlow<List<ScrobbleLogEntry>>(emptyList())
     val log: StateFlow<List<ScrobbleLogEntry>> = _log.asStateFlow()
@@ -94,6 +143,8 @@ class ScrobbleRepository @Inject constructor(
     }
 
     private val correctionSerializer = MapSerializer(String.serializer(), Correction.serializer())
+    private val correctionsLock = Any()
+    @Volatile private var correctionsCache: Map<String, Correction>? = null
 
     @Volatile private var unresolvedCache: List<ScrobbleEvent>? = null
     private val unresolvedLock = Any()
@@ -110,6 +161,7 @@ class ScrobbleRepository @Inject constructor(
         if (loaded) return
         synchronized(loadLock) {
             if (loaded) return
+            pruneExpiredWatchedKeys(nowMs())
             _log.value = readLog()
             _unresolved.value = readUnresolved().size
             _netflix.value = readNetflixStatus()
@@ -118,12 +170,7 @@ class ScrobbleRepository @Inject constructor(
         }
     }
 
-    fun isScrobblerInstalled(): Boolean = try {
-        context.packageManager.getPackageInfo(scrobblerPackage, 0)
-        true
-    } catch (_: PackageManager.NameNotFoundException) {
-        false
-    }
+    fun isScrobblerInstalled(): Boolean = isScrobblerInstalledCheck()
 
     fun setEnabled(value: Boolean) {
         prefs.edit().putBoolean(KEY_ENABLED, value).apply()
@@ -142,30 +189,77 @@ class ScrobbleRepository @Inject constructor(
         _watchedPercent.value = v
     }
 
+    private data class CoalescedGroup(
+        val event: ScrobbleEvent,
+        val ids: List<String>,
+    )
+
     /** Importă cronologic un lot tras din coada locală a AK Scrobbler; întoarce ID-urile salvate durabil. */
     suspend fun importBatch(events: List<ScrobbleEvent>): List<String> = mutex.withLock {
         ensureLoaded()
         val seen = ensureProcessedIds()
         val confirmed = ArrayList<String>(events.size)
+        val seenInBatch = HashSet<String>(events.size)
+        val unseen = ArrayList<ScrobbleEvent>(events.size)
         for (event in events.sortedBy { it.at }) {
-            if (event.id.isNotBlank() && event.id in seen) {
+            if (event.id.isNotBlank() && (event.id in seen || !seenInBatch.add(event.id))) {
                 confirmed.add(event.id)
                 continue
             }
-            process(event, fromQueue = false)
-            if (event.id.isNotBlank()) {
-                seen.addLast(event.id)
-                while (seen.size > MAX_PROCESSED_IDS) seen.removeFirst()
-                confirmed.add(event.id)
+            unseen.add(event)
+        }
+        val groups = ArrayList<CoalescedGroup>(unseen.size)
+        for (event in unseen) {
+            val isActiveTick = event.reason == "tick" && event.state != "paused" && event.state != "stopped"
+            if (isActiveTick && event.playId.isNotEmpty()) {
+                val prevIdx = groups.indexOfLast { it.event.playId == event.playId }
+                if (prevIdx >= 0) {
+                    val prevEvent = groups[prevIdx].event
+                    val prevIsActiveTick = prevEvent.reason == "tick" &&
+                        prevEvent.state != "paused" &&
+                        prevEvent.state != "stopped"
+                    if (prevIsActiveTick) {
+                        val prev = groups.removeAt(prevIdx)
+                        val mergedFields = prev.event.fields + event.fields.filterValues { it.isNotBlank() }
+                        val mergedIds = if (event.id.isNotBlank()) prev.ids + event.id else prev.ids
+                        groups.add(CoalescedGroup(event.copy(fields = mergedFields), mergedIds))
+                        continue
+                    }
+                }
+            }
+            groups.add(CoalescedGroup(event, listOfNotNull(event.id.takeIf { it.isNotBlank() })))
+        }
+        batchingLog = true
+        logDirty = false
+        var processedIdsDirty = false
+        try {
+            for (group in groups) {
+                process(group.event, fromQueue = false)
+                for (id in group.ids) {
+                    if (id !in seen) {
+                        seen.addLast(id)
+                        while (seen.size > MAX_PROCESSED_IDS) seen.removeFirst()
+                        processedIdsDirty = true
+                    }
+                    confirmed.add(id)
+                }
+            }
+        } finally {
+            batchingLog = false
+            if (logDirty) {
+                logDirty = false
+                prefs.edit().putString(SCROBBLE_LOG, json.encodeToString(logSerializer, _log.value)).apply()
+            }
+            if (processedIdsDirty) {
+                saveProcessedIds(seen)
             }
         }
-        saveProcessedIds(seen)
         confirmed
     }
 
     fun hasRecentUnresolvedNetflix(): Boolean {
         ensureLoaded()
-        val now = System.currentTimeMillis()
+        val now = nowMs()
         return readUnresolved().any { NetflixActivity.isNetflix(it.pkg) && now - it.at < TimeUnit.DAYS.toMillis(2) }
     }
 
@@ -250,7 +344,7 @@ class ScrobbleRepository @Inject constructor(
         }
         if (match == null && event.playId.isNotEmpty()) match = byPlay[event.playId]
         // Playerul nu dă niciun titlu: ce a pornit Unify, doar dacă durata redării îl confirmă.
-        if (match == null && guesses.isEmpty()) match = launchHints.confirm(event)
+        if (match == null && guesses.isEmpty()) match = confirmLaunchHint(event)
         if (match == null) {
             // Nu aruncăm nimic: păstrăm vizionarea și o completăm când aflăm titlul (alt eveniment
             // al aceleiași vizionări) sau la o reîncercare în prim-plan.
@@ -280,7 +374,7 @@ class ScrobbleRepository @Inject constructor(
         }
         // Pauza / oprirea se publică (în modul automat); punctele intermediare doar se salvează.
         rememberApp(media, event.pkg)
-        publisher.setManualPosition(media, position, duration, publish = !event.isTick && !fromQueue, appPackage = event.pkg, recordedAt = event.at)
+        setManualPosition(media, position, duration, !event.isTick && !fromQueue, event.pkg, event.at)
         return done(ScrobbleResult.SAVED, media, duration, position)
     }
 
@@ -308,11 +402,21 @@ class ScrobbleRepository @Inject constructor(
         )
     }
 
-    private fun correctionKey(pkg: String, raw: String) = "$pkg|${TitleParser.normalize(raw)}"
+    internal fun stripCorrectionLogSuffixes(raw: String): String =
+        raw.replace(LOG_SUFFIX_RE, " ").trim()
 
-    private fun readCorrections(): Map<String, Correction> = runCatching {
-        prefs.getString(KEY_CORRECTIONS, null)?.let { json.decodeFromString(correctionSerializer, it) }
-    }.getOrNull().orEmpty()
+    internal fun correctionKey(pkg: String, raw: String) =
+        "$pkg|${TitleParser.normalize(stripCorrectionLogSuffixes(raw))}"
+
+    private fun readCorrections(): Map<String, Correction> {
+        correctionsCache?.let { return it }
+        synchronized(correctionsLock) {
+            correctionsCache?.let { return it }
+            return runCatching {
+                prefs.getString(KEY_CORRECTIONS, null)?.let { json.decodeFromString(correctionSerializer, it) }
+            }.getOrNull().orEmpty().also { correctionsCache = it }
+        }
+    }
 
     private fun correctionFor(pkg: String, raw: String): ScrobbleMatch? = readCorrections()[correctionKey(pkg, raw)]?.toMatch()
 
@@ -326,12 +430,16 @@ class ScrobbleRepository @Inject constructor(
 
     /** De acum, același text din aceeași aplicație înseamnă [media] (alegerea ta, nu ghicitul automat). */
     fun rememberCorrection(pkg: String, raw: String, media: MediaRef, runtimeMs: Long? = null) {
-        val map = readCorrections().toMutableMap()
-        map[correctionKey(pkg, raw)] = Correction(
-            media.type.name, media.ids.tmdb, media.ids.imdb, media.title, media.year,
-            media.season, media.episode, media.episodeTitle, runtimeMs,
-        )
-        prefs.edit().putString(KEY_CORRECTIONS, json.encodeToString(correctionSerializer, map)).apply()
+        synchronized(correctionsLock) {
+            val map = readCorrections().toMutableMap()
+            map[correctionKey(pkg, raw)] = Correction(
+                media.type.name, media.ids.tmdb, media.ids.imdb, media.title, media.year,
+                media.season, media.episode, media.episodeTitle, runtimeMs,
+            )
+            val immutable = map.toMap()
+            correctionsCache = immutable
+            prefs.edit().putString(KEY_CORRECTIONS, json.encodeToString(correctionSerializer, immutable)).apply()
+        }
         ro.ak.vodunify.core.diagnostics.AppDiagLog.add("Titlu corectat de tine: „$raw” ($pkg) → ${media.title}" +
             (if (media.type == MediaType.EPISODE) " S${media.season}E${media.episode}" else media.year?.let { " ($it)" } ?: ""))
     }
@@ -407,12 +515,41 @@ class ScrobbleRepository @Inject constructor(
     // ---------- Vizionări neidentificate încă ----------
 
     private fun readUnresolved(): List<ScrobbleEvent> {
-        unresolvedCache?.let { return it }
+        val now = nowMs()
         synchronized(unresolvedLock) {
-            unresolvedCache?.let { return it }
-            return runCatching {
+            val loadedList = unresolvedCache ?: runCatching {
                 prefs.getString(KEY_UNRESOLVED, null)?.let { json.decodeFromString(eventsSerializer, it) }
-            }.getOrNull().orEmpty().also { unresolvedCache = it }
+            }.getOrNull().orEmpty()
+            val hasExpired = loadedList.any { now - it.at > UNRESOLVED_MAX_AGE_MS }
+            val result = if (hasExpired) loadedList.filter { now - it.at <= UNRESOLVED_MAX_AGE_MS } else loadedList
+            unresolvedCache = result
+            if (hasExpired) {
+                prefs.edit().putString(KEY_UNRESOLVED, json.encodeToString(eventsSerializer, result)).apply()
+                _unresolved.value = result.size
+            }
+            return result
+        }
+    }
+
+    private fun pruneExpiredWatchedKeys(now: Long = nowMs()) {
+        val all = prefs.all
+        if (all.isEmpty()) return
+        val toRemove = ArrayList<String>()
+        for ((key, value) in all) {
+            if (key.startsWith("watched_") && key != KEY_WATCHED_PCT && !key.endsWith("_package") && value is Long) {
+                if (now - value > WATCHED_KEY_MAX_AGE_MS) {
+                    toRemove.add(key)
+                    val pkgKey = "${key}_package"
+                    if (all.containsKey(pkgKey)) {
+                        toRemove.add(pkgKey)
+                    }
+                }
+            }
+        }
+        if (toRemove.isNotEmpty()) {
+            val editor = prefs.edit()
+            toRemove.forEach { editor.remove(it) }
+            editor.apply()
         }
     }
 
@@ -446,10 +583,15 @@ class ScrobbleRepository @Inject constructor(
      * Reîncercăm, cel mult o dată la 30 de minute, vizionările păstrate care au un text de titlu
      * (TMDb poate fi fost indisponibil). Cele fără niciun titlu așteaptă alt eveniment al vizionării.
      */
-    suspend fun retryUnresolved() {
+    suspend fun retryUnresolved(force: Boolean = false) {
         if (!matcher.isConfigured) return
         ensureLoaded()
-        val now = System.currentTimeMillis()
+        val now = nowMs()
+        if (!force) {
+            val lastRetry = prefs.getLong(KEY_LAST_RETRY, 0L)
+            if (now - lastRetry < RETRY_INTERVAL_MS) return
+        }
+        pruneExpiredWatchedKeys(now)
         val list = mutex.withLock { readUnresolved() }
         var transientFailure = false
         for (e in list.sortedByDescending { it.at }) {
@@ -535,7 +677,7 @@ class ScrobbleRepository @Inject constructor(
             }
             rememberApp(media, pkg)
             if (posMs != null && duration != null) {
-                publisher.setManualPosition(media, posMs, duration, publish = false, appPackage = pkg, recordedAt = atMs)
+                setManualPosition(media, posMs, duration, false, pkg, atMs)
             } else {
                 trackingDao.upsertResumeIfNewer(
                     ResumePointEntity(
@@ -661,7 +803,11 @@ class ScrobbleRepository @Inject constructor(
 
     private fun writeLog(list: List<ScrobbleLogEntry>) {
         _log.value = list
-        prefs.edit().putString(SCROBBLE_LOG, json.encodeToString(logSerializer, list)).apply()
+        if (batchingLog) {
+            logDirty = true
+        } else {
+            prefs.edit().putString(SCROBBLE_LOG, json.encodeToString(logSerializer, list)).apply()
+        }
     }
 
     private fun rememberApp(media: MediaRef, pkg: String) {
@@ -717,6 +863,10 @@ class ScrobbleRepository @Inject constructor(
         const val MAX_UNRESOLVED = 2_000
         const val MAX_APP_HISTORY = 2_000
         const val MAX_PROCESSED_IDS = 500
+        val RETRY_INTERVAL_MS = TimeUnit.MINUTES.toMillis(30)
+        val UNRESOLVED_MAX_AGE_MS = TimeUnit.DAYS.toMillis(30)
+        val WATCHED_KEY_MAX_AGE_MS = TimeUnit.DAYS.toMillis(14)
+        val LOG_SUFFIX_RE = Regex("""\[[^\[\]]*]""")
         val eventsSerializer = ListSerializer(ScrobbleEvent.serializer())
         val claimsSerializer = MapSerializer(String.serializer(), NetflixClaim.serializer())
         const val MAX_LOG = 400

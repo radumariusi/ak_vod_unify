@@ -117,6 +117,7 @@ class ScrobbleDiagProvider : ContentProvider() {
 
     private fun buildReportCursor(ctx: android.content.Context): Cursor {
         DiagLog.init(ctx)
+        DiagLog.flushNow()
         val fmt = SimpleDateFormat("dd.MM HH:mm:ss", Locale.ROOT)
         val pkgInfo = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0) }.getOrNull()
         val version = pkgInfo?.versionName ?: "?"

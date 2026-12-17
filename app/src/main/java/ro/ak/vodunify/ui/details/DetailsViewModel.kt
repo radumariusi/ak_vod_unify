@@ -44,6 +44,7 @@ import ro.ak.vodunify.core.prefs.CatalogPreferences
 import ro.ak.vodunify.core.prefs.CatalogSettings
 import ro.ak.vodunify.core.prefs.ContentLanguage
 import ro.ak.vodunify.core.playback.PlaybackPreferences
+import ro.ak.vodunify.core.playback.PlaybackSettings
 import ro.ak.vodunify.core.playback.TargetApp
 import ro.ak.vodunify.core.playback.TargetResolver
 import ro.ak.vodunify.core.playback.WatchOptions
@@ -245,6 +246,10 @@ class DetailsViewModel private constructor(
             installed.value = apps
         }
     }
+
+    /** Setările de redare (inclusiv bibliotecile RO/US per serviciu), pentru afișarea ofertelor digitale. */
+    val playbackSettings: StateFlow<PlaybackSettings> = playbackPrefs.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlaybackSettings())
 
     /** Unde vezi titlul: serviciile tale (în biblioteca fiecăruia), altfel unde se găsește + playerele. */
     val watchOptions: StateFlow<WatchOptions?> = combine(state, playbackPrefs.settings, installed) { st, p, apps ->

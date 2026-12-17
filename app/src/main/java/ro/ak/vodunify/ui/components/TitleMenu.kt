@@ -130,6 +130,7 @@ class TitleMenuViewModel @Inject constructor(
     val message: StateFlow<String?> = controller.message
     val watchRequest: StateFlow<WatchTarget?> = controller.watchRequest
     val trailerUrl: StateFlow<String?> = controller.trailerUrl
+    val trailerKey: StateFlow<String?> = controller.trailerKey
     val confirmUnwatchSeries: StateFlow<CatalogItem?> = controller.confirmUnwatchSeries
 
     fun open(item: CatalogItem) = controller.open(item)
@@ -153,6 +154,7 @@ class TitleMenuViewModel @Inject constructor(
     fun consumeMessage() = controller.consumeMessage()
     fun consumeWatchRequest() = controller.consumeWatchRequest()
     fun consumeTrailerUrl() = controller.consumeTrailerUrl()
+    fun consumeTrailerKey() = controller.consumeTrailerKey()
 
     private suspend fun resolveDetails(kind: TitleKind, id: Long): TitleDetails {
         val settings = catalogPrefs.settings.first()
@@ -193,6 +195,9 @@ internal class TitleMenuController(
 
     private val _trailerUrl = MutableStateFlow<String?>(null)
     val trailerUrl: StateFlow<String?> = _trailerUrl.asStateFlow()
+
+    private val _trailerKey = MutableStateFlow<String?>(null)
+    val trailerKey: StateFlow<String?> = _trailerKey.asStateFlow()
 
     private val _confirmUnwatchSeries = MutableStateFlow<CatalogItem?>(null)
     val confirmUnwatchSeries: StateFlow<CatalogItem?> = _confirmUnwatchSeries.asStateFlow()
@@ -283,6 +288,7 @@ internal class TitleMenuController(
             val details = runCatching { loadDetails(i.kind, i.id) }.getOrNull()
             val key = details?.videos?.firstOrNull()?.key ?: details?.trailerYoutubeKey
             if (!key.isNullOrBlank()) {
+                _trailerKey.value = key
                 _trailerUrl.value = "https://www.youtube.com/watch?v=$key"
             } else {
                 _message.value = "Nu există trailer disponibil."
@@ -355,6 +361,11 @@ internal class TitleMenuController(
     }
 
     fun consumeTrailerUrl() {
+        _trailerUrl.value = null
+    }
+
+    fun consumeTrailerKey() {
+        _trailerKey.value = null
         _trailerUrl.value = null
     }
 

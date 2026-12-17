@@ -2,6 +2,10 @@ package ro.ak.vodscrobbler
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
@@ -24,7 +28,27 @@ class ScreenReaderService : AccessibilityService() {
     private var lastSnapshotAt = 0L
     private var nodeCount = 0
     private val classes = HashMap<String, Int>()
-    private val appLabelCache = HashMap<String, String>()
+    private val appLabelCache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 100
+    }
+    @Volatile private var screenOff = false
+    private var screenReceiverRegistered = false
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenOff = true
+                    handler.removeCallbacks(pollRunnable)
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    screenOff = false
+                    handler.removeCallbacks(pollRunnable)
+                    handler.postDelayed(pollRunnable, POLL_MS)
+                }
+            }
+        }
+    }
 
     /**
      * Playerele fără sesiune media (Nuvio, DebridStream) nu ne anunță pauza: dacă bara cu timpul
@@ -32,6 +56,7 @@ class ScreenReaderService : AccessibilityService() {
      */
     private val pollRunnable = object : Runnable {
         override fun run() {
+            if (screenOff) return
             // Nu citim ferestrele și nu sondăm ecranul cât ecranul este oprit (standby).
             val interactive = runCatching {
                 getSystemService(android.os.PowerManager::class.java)?.isInteractive != false
@@ -75,8 +100,24 @@ class ScreenReaderService : AccessibilityService() {
         isTv = tv
         // Nu pornim orbește: TV-ul repornește serviciul și când Netflix e deja în față.
         if (tv) updateReaderMode(frontApp())
+        screenOff = runCatching {
+            getSystemService(android.os.PowerManager::class.java)?.isInteractive == false
+        }.getOrDefault(false)
+        if (!screenReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(screenReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        }
         handler.removeCallbacks(pollRunnable)
-        handler.postDelayed(pollRunnable, POLL_MS)
+        if (!screenOff) handler.postDelayed(pollRunnable, POLL_MS)
         ScreenState.onReaderArm = { handler.post { updateReaderMode(frontApp()) } }
         ScreenState.onSnapshotRequest = { pkg ->
             if (isInteresting(pkg)) {
@@ -355,9 +396,16 @@ class ScreenReaderService : AccessibilityService() {
         ScreenState.serviceConnected = false
         ScreenState.onSnapshotRequest = null
         ScreenState.onReaderArm = null
+        if (screenReceiverRegistered) {
+            runCatching { unregisterReceiver(screenReceiver) }
+            screenReceiverRegistered = false
+        }
+        handler.removeCallbacks(pollRunnable)
+        handler.removeCallbacks(snapshotRunnable)
         handler.removeCallbacksAndMessages(null)
         appLabelCache.clear()
         DiagLog.add("Citirea ecranului (accesibilitate) s-a oprit")
+        DiagLog.flushNow()
         super.onDestroy()
     }
 

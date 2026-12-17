@@ -38,16 +38,20 @@ class ScrobblePuller @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pullMutex = Mutex()
+    private val netflixMutex = Mutex()
     private val eventsSerializer = ListSerializer(ScrobbleEvent.serializer())
     @Volatile private var foregroundActive = false
     @Volatile private var lastNetflixScanAt = 0L
     private val processStartedAt = android.os.SystemClock.elapsedRealtime()
+    private var immediateNetflixJob: kotlinx.coroutines.Job? = null
     private var delayedNetflixJob: kotlinx.coroutines.Job? = null
     private var startupNetflixJob: kotlinx.coroutines.Job? = null
 
     fun onForegroundChanged(active: Boolean) {
         foregroundActive = active
         if (!active) {
+            immediateNetflixJob?.cancel()
+            immediateNetflixJob = null
             delayedNetflixJob?.cancel()
             delayedNetflixJob = null
             startupNetflixJob?.cancel()
@@ -69,11 +73,11 @@ class ScrobblePuller @Inject constructor(
         }
     }
 
-    suspend fun pullInForeground(forceRetryUnresolved: Boolean = false): Int = pullMutex.withLock {
-        withContext(Dispatchers.IO) {
+    suspend fun pullInForeground(forceRetryUnresolved: Boolean = false): Int = withContext(Dispatchers.IO) {
+        val auth = "${repository.scrobblerPackage}.diag"
+        val totalAcked = pullMutex.withLock {
             val scrobblerInstalled = repository.isScrobblerInstalled()
-            val auth = "${repository.scrobblerPackage}.diag"
-            var totalAcked = 0
+            var ackedTotal = 0
             if (scrobblerInstalled) {
                 for (round in 0 until MAX_BATCHES) {
                     val batch = queryQueue(auth, BATCH_SIZE) ?: break
@@ -81,36 +85,60 @@ class ScrobblePuller @Inject constructor(
                     val confirmedIds = repository.importBatch(batch)
                     if (confirmedIds.isNotEmpty()) {
                         val acked = ackQueue(auth, confirmedIds)
-                        totalAcked += acked
+                        ackedTotal += acked
                         AppDiagLog.add("ScrobblePuller: lot ${batch.size} -> confirmate=${confirmedIds.size}, șterse din Scrobbler=$acked")
                     }
                     if (batch.size < BATCH_SIZE || confirmedIds.isEmpty()) break
                 }
             }
-            totalAcked += runCatching { debridTraktSync.sync(force = forceRetryUnresolved) }
+            ackedTotal += runCatching { debridTraktSync.sync(force = forceRetryUnresolved) }
                 .onFailure { AppDiagLog.add("ScrobblePuller Trakt (DebridStream) eroare: ${it.javaClass.simpleName}: ${it.message}") }
                 .getOrDefault(0)
             if (forceRetryUnresolved || repository.unresolved.value > 0) {
-                val now = System.currentTimeMillis()
-                if (repository.hasRecentUnresolvedNetflix() &&
-                    (forceRetryUnresolved || now - lastNetflixScanAt >= NETFLIX_SCAN_COOLDOWN_MS)
-                ) {
-                    val sinceStart = android.os.SystemClock.elapsedRealtime() - processStartedAt
-                    if (forceRetryUnresolved || sinceStart >= STARTUP_NETFLIX_GRACE_MS) {
-                        runCatching { scanNetflixInForeground(auth) }
-                            .onFailure { AppDiagLog.add("Netflix scan eroare: ${it.javaClass.simpleName}: ${it.message}") }
-                        // Dacă abia ai închis Netflix TV, serverul Netflix poate actualiza activitatea după 20–40s.
-                        if (foregroundActive && repository.hasRecentUnresolvedNetflix()) {
-                            scheduleForegroundNetflixRecheck(auth)
-                        }
-                    } else {
-                        scheduleStartupNetflixCheck(auth, STARTUP_NETFLIX_GRACE_MS - sinceStart)
-                    }
-                }
-                runCatching { repository.retryUnresolved() }
+                runCatching { repository.retryUnresolved(force = forceRetryUnresolved) }
                     .onFailure { AppDiagLog.add("retryUnresolved eroare: ${it.javaClass.simpleName}: ${it.message}") }
             }
-            totalAcked
+            ackedTotal
+        }
+        if (forceRetryUnresolved || repository.unresolved.value > 0) {
+            val now = System.currentTimeMillis()
+            if (repository.hasRecentUnresolvedNetflix() &&
+                (forceRetryUnresolved || now - lastNetflixScanAt >= NETFLIX_SCAN_COOLDOWN_MS)
+            ) {
+                val sinceStart = android.os.SystemClock.elapsedRealtime() - processStartedAt
+                if (forceRetryUnresolved) {
+                    runNetflixScanLocked(auth, force = true)
+                    // Dacă abia ai închis Netflix TV, serverul Netflix poate actualiza activitatea după 20–40s.
+                    if (foregroundActive && repository.hasRecentUnresolvedNetflix()) {
+                        scheduleForegroundNetflixRecheck(auth)
+                    }
+                } else if (sinceStart >= STARTUP_NETFLIX_GRACE_MS) {
+                    if (immediateNetflixJob?.isActive != true) {
+                        immediateNetflixJob = scope.launch {
+                            runNetflixScanLocked(auth, force = false)
+                            if (foregroundActive && repository.hasRecentUnresolvedNetflix()) {
+                                scheduleForegroundNetflixRecheck(auth)
+                            }
+                        }
+                    }
+                } else {
+                    scheduleStartupNetflixCheck(auth, STARTUP_NETFLIX_GRACE_MS - sinceStart)
+                }
+            }
+        }
+        totalAcked
+    }
+
+    private suspend fun runNetflixScanLocked(auth: String, force: Boolean) {
+        netflixMutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (!repository.hasRecentUnresolvedNetflix()) return@withContext
+                if (!force && System.currentTimeMillis() - lastNetflixScanAt < NETFLIX_SCAN_COOLDOWN_MS) {
+                    return@withContext
+                }
+                runCatching { scanNetflixInForeground(auth) }
+                    .onFailure { AppDiagLog.add("Netflix scan eroare: ${it.javaClass.simpleName}: ${it.message}") }
+            }
         }
     }
 
@@ -119,7 +147,7 @@ class ScrobblePuller @Inject constructor(
         startupNetflixJob = scope.launch {
             delay(waitMs)
             if (!foregroundActive || !repository.hasRecentUnresolvedNetflix()) return@launch
-            pullMutex.withLock {
+            netflixMutex.withLock {
                 withContext(Dispatchers.IO) {
                     if (foregroundActive && repository.hasRecentUnresolvedNetflix() &&
                         System.currentTimeMillis() - lastNetflixScanAt >= NETFLIX_SCAN_COOLDOWN_MS
@@ -140,10 +168,11 @@ class ScrobblePuller @Inject constructor(
         delayedNetflixJob = scope.launch {
             delay(30_000L)
             if (!foregroundActive || !repository.hasRecentUnresolvedNetflix()) return@launch
-            pullMutex.withLock {
+            netflixMutex.withLock {
                 withContext(Dispatchers.IO) {
                     if (foregroundActive && repository.hasRecentUnresolvedNetflix()) {
                         runCatching { scanNetflixInForeground(auth) }
+                            .onFailure { AppDiagLog.add("Netflix scan eroare: ${it.javaClass.simpleName}: ${it.message}") }
                     }
                 }
             }

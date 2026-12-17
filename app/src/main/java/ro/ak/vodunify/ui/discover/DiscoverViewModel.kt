@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.DiscoverFilters
+import ro.ak.vodunify.core.catalog.DiscoverGenreResolver
 import ro.ak.vodunify.core.catalog.DiscoverService
 import ro.ak.vodunify.core.catalog.Genre
 import ro.ak.vodunify.core.catalog.SearchResult
@@ -98,7 +99,7 @@ class DiscoverViewModel private constructor(
                 _state.update { current ->
                     if (current.filters != DiscoverFilters()) current
                     else current.copy(
-                        genres = current.genres.ifEmpty { saved.genres },
+                        genres = current.genres.ifEmpty { cleanGenres(saved.genres) },
                         movies = current.movies.ifEmptyFromSnapshot(saved.movies),
                         shows = current.shows.ifEmptyFromSnapshot(saved.shows),
                     )
@@ -148,9 +149,13 @@ class DiscoverViewModel private constructor(
             this
         }
 
+    private fun cleanGenres(genres: List<Genre>): List<Genre> =
+        genres.distinctBy { it.id }.distinctBy { it.name.trim().lowercase() }.sortedBy { it.name }
+
     private fun loadGenres() {
         viewModelScope.launch {
-            runCatching { catalog.discoverGenres(settings) }.onSuccess { g ->
+            runCatching { catalog.discoverGenres(settings) }.onSuccess { raw ->
+                val g = cleanGenres(raw)
                 snapshotStore.saveGenres(g)
                 var shouldReload = false
                 _state.update { current ->
@@ -327,6 +332,8 @@ class DiscoverViewModel private constructor(
             if (available.isEmpty()) return genre.id
             available.firstOrNull { it.id == genre.id }?.let { return it.id }
             available.firstOrNull { it.name.equals(genre.name, ignoreCase = true) }?.let { return it.id }
+            val equivalent = DiscoverGenreResolver.equivalentIds(genre.id)
+            available.firstOrNull { it.id in equivalent }?.let { return it.id }
             val lower = genre.name.lowercase()
             return available.firstOrNull {
                 val n = it.name.lowercase()
