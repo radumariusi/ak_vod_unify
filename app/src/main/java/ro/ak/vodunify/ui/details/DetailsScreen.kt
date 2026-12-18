@@ -363,7 +363,7 @@ private fun Overview(
                             .fillMaxWidth()
                             .heightIn(min = topMinHeight)
                             .tvSectionFocus(spec.isTv, "top", enterSection),
-                        verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 10.dp else 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 6.dp else 12.dp),
                     ) {
                         DetailsHero(details, heroHeight, omdbExtras)
                         Header(details, watch, playbackSettings, Modifier.padding(horizontal = spec.screenPadding)) {
@@ -747,7 +747,7 @@ private fun Header(
     modifier: Modifier = Modifier,
     actions: @Composable () -> Unit,
 ) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (layoutSpec().isTv) 6.dp else 8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -806,11 +806,13 @@ private fun WhereToWatch(
     playbackSettings: PlaybackSettings,
 ) {
     watch ?: return
+    val spec = layoutSpec()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    val digital = remember(availability, playbackSettings) {
-        extractDigitalProviders(availability, playbackSettings)
+    val limit = if (spec.isTv) 3 else 4
+    val digital = remember(availability, playbackSettings, limit) {
+        extractDigitalProviders(availability, playbackSettings, limit = limit)
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(if (spec.isTv) 4.dp else 6.dp)) {
         when {
             watch.services.isNotEmpty() -> FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -836,12 +838,29 @@ private fun WhereToWatch(
             )
         }
         if (digital.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text("Disponibil digital (închiriere / cumpărare):", style = MaterialTheme.typography.bodyMedium, color = muted, modifier = Modifier.align(Alignment.CenterVertically))
-                digital.forEach { d -> ServiceBadge(d.provider.logoUrl, "${d.provider.name} (${d.market.code})", Modifier.align(Alignment.CenterVertically)) }
+            if (spec.isTv) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Disponibil digital (închiriere / cumpărare):",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = muted,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    digital.forEach { d -> ServiceBadge(d.provider.logoUrl, "${d.provider.name} (${d.market.code})") }
+                }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("Disponibil digital (închiriere / cumpărare):", style = MaterialTheme.typography.bodyMedium, color = muted, modifier = Modifier.align(Alignment.CenterVertically))
+                    digital.forEach { d -> ServiceBadge(d.provider.logoUrl, "${d.provider.name} (${d.market.code})", Modifier.align(Alignment.CenterVertically)) }
+                }
             }
         }
     }
@@ -893,25 +912,47 @@ private fun trackSummary(isMovie: Boolean, state: TitleTrackState?, progress: Sh
 /** Regia, scenariul, creatorii, studiourile și premiile (ca „Informații” din AK VOD Hub), pe două coloane. */
 @Composable
 private fun InfoLines(details: TitleDetails, omdbExtras: OmdbExtras?, modifier: Modifier = Modifier) {
-    val lines = remember(details.crew, details.studios, omdbExtras?.awards) {
+    val isTv = layoutSpec().isTv
+    val awards = omdbExtras?.awards?.trim()?.takeIf { it.isNotBlank() }
+    val lines = remember(details.crew, details.studios) {
         val list = details.crew
             .groupBy { it.role.orEmpty() }
             .filterKeys { it.isNotBlank() }
             .map { (role, people) -> role to people.take(3).joinToString(", ") { it.name } }
             .toMutableList()
         details.studios.takeIf { it.isNotEmpty() }?.let { s -> list += "Studiouri" to s.take(3).joinToString(", ") { it.name } }
-        omdbExtras?.awards?.takeIf { it.isNotBlank() }?.let { a -> list += "Premii" to a }
         list
     }
-    if (lines.isEmpty()) return
-    Column(modifier.widthIn(max = 1000.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    if (awards == null && lines.isEmpty()) return
+    Column(modifier.widthIn(max = 1000.dp), verticalArrangement = Arrangement.spacedBy(if (isTv) 4.dp else 6.dp)) {
         Text("Informații", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        awards?.let { value ->
+            Row(Modifier.fillMaxWidth()) {
+                Text(
+                    "🏆 Premii: ",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFFF5C518),
+                )
+                Text(
+                    value,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = if (isTv) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         lines.chunked(2).forEach { pair ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 pair.forEach { (label, value) ->
                     Row(Modifier.weight(1f)) {
                         Text("$label: ", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(value, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            value,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = if (isTv) 1 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 if (pair.size == 1) Spacer(Modifier.weight(1f))

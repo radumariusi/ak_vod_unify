@@ -1,8 +1,13 @@
 package ro.ak.vodunify.ui.search
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -47,13 +53,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.core.content.ContextCompat
+import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -177,6 +189,42 @@ private val MicIcon: ImageVector by lazy {
     }.build()
 }
 
+internal object VoiceSearchHelper {
+    fun pickBestResult(matches: List<String>?): String? =
+        matches?.firstNotNullOfOrNull { it.trim().takeIf(String::isNotEmpty) }
+
+    fun errorMessageRo(errorCode: Int): String = when (errorCode) {
+        SpeechRecognizer.ERROR_NO_MATCH -> "Nu am înțeles. Încearcă din nou."
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Nu s-a auzit nimic. Apasă și vorbește aproape de telecomandă."
+        SpeechRecognizer.ERROR_AUDIO -> "Microfonul nu a putut înregistra sunetul."
+        SpeechRecognizer.ERROR_NETWORK,
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Lipsă conexiune la serviciul vocal."
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Lipsește permisiunea pentru microfon."
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Serviciul vocal este ocupat. Încearcă din nou."
+        else -> "Recunoașterea vocală nu a reușit."
+    }
+
+    fun buildRecognizerIntent(
+        packageName: String,
+        localeTag: String?,
+        prompt: String = "Spune un titlu sau un nume",
+        partialResults: Boolean = true,
+    ): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        if (partialResults) {
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        }
+        if (prompt.isNotBlank()) {
+            putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
+        }
+        localeTag?.trim()?.takeIf { it.isNotEmpty() }?.let { tag ->
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+        }
+    }
+}
+
 @Composable
 fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -188,32 +236,83 @@ fun SearchScreen(viewModel: SearchViewModel = hiltViewModel()) {
     val showsHandle = rememberFixedFocusRowHandle()
     val peopleHandle = rememberFixedFocusRowHandle()
 
-    val speechAvailable = remember(context) {
+    val hasRecognizerService = remember(context) {
+        runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+    }
+    val hasSpeechActivity = remember(context) {
         runCatching {
             context.packageManager.resolveActivity(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), 0) != null
         }.getOrDefault(false)
     }
+    val speechAvailable = hasRecognizerService || hasSpeechActivity
+    var showVoiceDialog by remember { mutableStateOf(false) }
+
     val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
-            if (!spoken.isNullOrBlank()) {
+            val spoken = VoiceSearchHelper.pickBestResult(
+                result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS),
+            )
+            if (spoken != null) {
                 viewModel.selectHistoryQuery(spoken)
             }
         }
     }
-    val onVoiceSearch: (() -> Unit)? = if (speechAvailable) {
+
+    val launchExternalVoice: (() -> Unit)? = if (hasSpeechActivity) {
         {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ro-RO")
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Spune un titlu sau un nume")
-            }
+            val localeTag = Locale.getDefault().toLanguageTag().takeIf { it.isNotBlank() }
+            val intent = VoiceSearchHelper.buildRecognizerIntent(
+                packageName = context.packageName,
+                localeTag = localeTag,
+                partialResults = false,
+            )
             runCatching { speechLauncher.launch(intent) }.onFailure {
                 Toast.makeText(context, "Căutarea vocală nu este disponibilă.", Toast.LENGTH_SHORT).show()
             }
         }
     } else {
         null
+    }
+
+    val recordAudioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && hasRecognizerService) {
+            showVoiceDialog = true
+        } else if (launchExternalVoice != null) {
+            launchExternalVoice()
+        } else {
+            Toast.makeText(context, "Permisiunea pentru microfon este necesară.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val onVoiceSearch: (() -> Unit)? = if (speechAvailable) {
+        {
+            if (hasRecognizerService) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    showVoiceDialog = true
+                } else {
+                    recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            } else {
+                launchExternalVoice?.invoke()
+            }
+        }
+    } else {
+        null
+    }
+
+    if (showVoiceDialog) {
+        VoiceListeningDialog(
+            onResult = { spoken ->
+                showVoiceDialog = false
+                viewModel.selectHistoryQuery(spoken)
+            },
+            onFallbackActivity = launchExternalVoice,
+            onDismiss = { showVoiceDialog = false },
+        )
     }
 
     if (spec.isTv) {
@@ -1184,6 +1283,217 @@ private fun SearchHistorySection(
                     compact = compact,
                 ) {
                     Text(entry, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceListeningDialog(
+    onResult: (String) -> Unit,
+    onFallbackActivity: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val c = MaterialTheme.colorScheme
+    val currentOnResult by rememberUpdatedState(onResult)
+    val currentOnFallback by rememberUpdatedState(onFallbackActivity)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
+    var attempt by remember { mutableIntStateOf(0) }
+    var listening by remember { mutableStateOf(true) }
+    var partialText by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var rmsLevel by remember { mutableFloatStateOf(0f) }
+    var readyReported by remember { mutableStateOf(false) }
+
+    val retryFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
+
+    DisposableEffect(attempt) {
+        var disposed = false
+        listening = true
+        partialText = ""
+        errorText = null
+        rmsLevel = 0f
+        readyReported = false
+
+        val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (recognizer == null) {
+            currentOnDismiss()
+            currentOnFallback?.invoke()
+            return@DisposableEffect onDispose { }
+        }
+
+        recognizer.setRecognitionListener(
+            object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    if (disposed) return
+                    readyReported = true
+                    listening = true
+                    errorText = null
+                }
+
+                override fun onBeginningOfSpeech() = Unit
+
+                override fun onRmsChanged(rmsdB: Float) {
+                    if (!disposed) {
+                        rmsLevel = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                    }
+                }
+
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+                override fun onEndOfSpeech() {
+                    if (!disposed) listening = false
+                }
+
+                override fun onError(error: Int) {
+                    if (disposed) return
+                    listening = false
+                    val shouldFallback = !readyReported &&
+                        (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) &&
+                        currentOnFallback != null
+                    if (shouldFallback) {
+                        currentOnDismiss()
+                        currentOnFallback?.invoke()
+                    } else {
+                        errorText = VoiceSearchHelper.errorMessageRo(error)
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    if (disposed) return
+                    listening = false
+                    val best = VoiceSearchHelper.pickBestResult(
+                        results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION),
+                    )
+                    if (best != null) {
+                        currentOnResult(best)
+                    } else {
+                        errorText = VoiceSearchHelper.errorMessageRo(SpeechRecognizer.ERROR_NO_MATCH)
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (disposed) return
+                    val partial = VoiceSearchHelper.pickBestResult(
+                        partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION),
+                    )
+                    if (partial != null) {
+                        partialText = partial
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            },
+        )
+
+        val localeTag = Locale.getDefault().toLanguageTag().takeIf { it.isNotBlank() }
+        val intent = VoiceSearchHelper.buildRecognizerIntent(
+            packageName = context.packageName,
+            localeTag = localeTag,
+            partialResults = true,
+        )
+        runCatching { recognizer.startListening(intent) }.onFailure {
+            if (!disposed) {
+                if (currentOnFallback != null) {
+                    currentOnDismiss()
+                    currentOnFallback?.invoke()
+                } else {
+                    listening = false
+                    errorText = VoiceSearchHelper.errorMessageRo(SpeechRecognizer.ERROR_CLIENT)
+                }
+            }
+        }
+
+        onDispose {
+            disposed = true
+            runCatching { recognizer.cancel() }
+            runCatching { recognizer.destroy() }
+        }
+    }
+
+    Dialog(onDismissRequest = { currentOnDismiss() }) {
+        LaunchedEffect(errorText) {
+            withFrameNanos { }
+            if (errorText != null) {
+                runCatching { retryFocus.requestFocus() }
+            } else {
+                runCatching { cancelFocus.requestFocus() }
+            }
+        }
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = c.surface,
+            modifier = Modifier.widthIn(max = 500.dp).fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                val micScale = if (listening) 0.25f + 0.55f * rmsLevel else 0.14f
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .background(
+                            (if (errorText != null) c.error else c.primary).copy(alpha = micScale),
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        MicIcon,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+                Text(
+                    text = when {
+                        errorText != null -> errorText.orEmpty()
+                        listening && readyReported -> "Ascult… vorbește acum"
+                        listening -> "Inițializare microfon…"
+                        else -> "Se procesează…"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                )
+                if (partialText.isNotBlank()) {
+                    Text(
+                        text = "„$partialText”",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = c.secondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                } else if (errorText == null) {
+                    Text(
+                        text = "Spune un titlu de film, serial sau numele unui actor",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (errorText != null) {
+                        Button(
+                            onClick = { attempt++ },
+                            modifier = Modifier.focusRequester(retryFocus),
+                        ) {
+                            Text("Încearcă din nou")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { currentOnDismiss() },
+                        modifier = Modifier.focusRequester(cancelFocus),
+                    ) {
+                        Text("Anulează")
+                    }
                 }
             }
         }
