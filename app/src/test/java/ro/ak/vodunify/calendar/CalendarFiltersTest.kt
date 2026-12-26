@@ -1,10 +1,13 @@
 package ro.ak.vodunify.calendar
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import ro.ak.vodunify.core.calendar.model.EpisodeEntry
 import ro.ak.vodunify.core.calendar.model.MovieReleaseKind
 import ro.ak.vodunify.core.calendar.time.RomaniaTime
+import ro.ak.vodunify.core.prefs.UiPrefs
+import ro.ak.vodunify.ui.calendar.CalendarMode
 import ro.ak.vodunify.ui.calendar.CalendarTab
 import ro.ak.vodunify.ui.calendar.CalendarUiState
 import ro.ak.vodunify.ui.calendar.toItem
@@ -86,5 +89,39 @@ class CalendarFiltersTest {
             movieKinds = setOf(MovieReleaseKind.CINEMA_RO),
         )
         assertEquals(5, allFilters.activeFilterCount)
+    }
+
+    @Test
+    fun calendarTabAndModeDefaultsAndNormalization() {
+        val defaultState = CalendarUiState()
+        assertEquals(CalendarTab.ALL, defaultState.tab)
+        assertTrue(defaultState.tab.includesMovies && defaultState.tab.includesEpisodes)
+        assertEquals(CalendarTab.ALL, CalendarTab.fromNameOrDefault(null))
+        assertEquals(CalendarTab.ALL, CalendarTab.fromNameOrDefault("UNKNOWN"))
+        assertEquals(CalendarTab.SHOWS, CalendarTab.fromNameOrDefault("SHOWS"))
+        assertEquals(CalendarTab.MOVIES, CalendarTab.fromNameOrDefault("MOVIES"))
+
+        assertEquals(CalendarMode.TODAY, CalendarMode.fromNameOrDefault(null))
+        assertEquals(CalendarMode.TODAY, CalendarMode.fromNameOrDefault("INVALID"))
+        for (mode in CalendarMode.entries) {
+            assertEquals(mode, CalendarMode.fromNameOrDefault(mode.name))
+        }
+
+        try {
+            assertEquals("ALL", UiPrefs.calendarDefaultTab.value)
+            UiPrefs.setCalendarDefaultTab("MOVIES")
+            assertEquals("MOVIES", UiPrefs.calendarDefaultTab.value)
+            UiPrefs.setCalendarDefaultTab("BAD")
+            assertEquals("ALL", UiPrefs.calendarDefaultTab.value)
+
+            assertEquals("TODAY", UiPrefs.calendarDefaultMode.value)
+            UiPrefs.setCalendarDefaultMode("MONTH")
+            assertEquals("MONTH", UiPrefs.calendarDefaultMode.value)
+            UiPrefs.setCalendarDefaultMode("BAD")
+            assertEquals("TODAY", UiPrefs.calendarDefaultMode.value)
+        } finally {
+            UiPrefs.setCalendarDefaultTab("ALL")
+            UiPrefs.setCalendarDefaultMode("TODAY")
+        }
     }
 }

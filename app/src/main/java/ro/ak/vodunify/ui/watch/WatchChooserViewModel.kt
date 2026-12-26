@@ -94,7 +94,12 @@ class WatchChooserViewModel @Inject constructor(
                     val apps = resolver.installedApps()
                     val options = WatchOptionsBuilder.build(availability, settings, apps.keys)
                     val targets = (options.services.mapNotNull { it.app } + options.players).distinct()
-                    AvailableApps(options, resolveAll(targets.mapNotNull(apps::get), request))
+                    val directUrls = options.services.mapNotNull { svc ->
+                        val app = svc.app ?: return@mapNotNull null
+                        val url = svc.provider.directUrl?.takeIf { !svc.usesPreferredPlayer && it.isNotBlank() } ?: return@mapNotNull null
+                        app to url
+                    }.toMap()
+                    AvailableApps(options, resolveAll(targets.mapNotNull(apps::get), request, directUrls))
                 }
             }
             val resumeTask = async(Dispatchers.Default) { readOrNull { resumeLookup.current(request) } }
@@ -301,8 +306,12 @@ class WatchChooserViewModel @Inject constructor(
         }
     }
 
-    private fun resolveAll(apps: Collection<InstalledApp>, request: PlaybackRequest): Map<TargetApp, ResolvedLaunch> =
-        apps.mapNotNull { a -> runCatching { resolver.resolve(a, request) }.getOrNull()?.let { a.app to it } }.toMap()
+    private fun resolveAll(
+        apps: Collection<InstalledApp>,
+        request: PlaybackRequest,
+        directUrls: Map<TargetApp, String> = emptyMap(),
+    ): Map<TargetApp, ResolvedLaunch> =
+        apps.mapNotNull { a -> runCatching { resolver.resolve(a, request, directUrls[a.app]) }.getOrNull()?.let { a.app to it } }.toMap()
 
     private fun say(text: String) {
         _message.value = text

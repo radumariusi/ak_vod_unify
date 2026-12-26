@@ -16,15 +16,17 @@ enum class StreamingService(
     val appId: String,
     val defaultMarket: Market,
     val note: String? = null,
+    val tmdbNetworkIds: Set<Int> = emptySet(),
+    val networkGlobalMarkets: Set<Market> = setOf(Market.RO, Market.US),
 ) {
-    NETFLIX("netflix", "Netflix", setOf(8, 175, 1796), "netflix", Market.RO),
-    PRIME_VIDEO("prime", "Prime Video", setOf(9, 10, 119, 2100), "primevideo", Market.RO),
-    DISNEY_PLUS("disney", "Disney+", setOf(337, 390), "disneyplus", Market.RO),
-    HBO_MAX("hbomax", "HBO Max", setOf(384, 1899, 1825), "hbomax", Market.RO),
+    NETFLIX("netflix", "Netflix", setOf(8, 175, 1796), "netflix", Market.RO, tmdbNetworkIds = setOf(213)),
+    PRIME_VIDEO("prime", "Prime Video", setOf(9, 10, 119, 2100), "primevideo", Market.RO, tmdbNetworkIds = setOf(1024)),
+    DISNEY_PLUS("disney", "Disney+", setOf(337, 390), "disneyplus", Market.RO, tmdbNetworkIds = setOf(2739)),
+    HBO_MAX("hbomax", "HBO Max", setOf(384, 1899, 1825), "hbomax", Market.RO, tmdbNetworkIds = setOf(49, 3186)),
     SKYSHOWTIME("skyshowtime", "SkyShowtime", setOf(1773), "skyshowtime", Market.RO),
-    APPLE_TV("appletv", "Apple TV", setOf(350), "appletv", Market.RO),
+    APPLE_TV("appletv", "Apple TV", setOf(350), "appletv", Market.RO, tmdbNetworkIds = setOf(2552)),
     VOYO("voyo", "VOYO", setOf(1859), "voyo", Market.RO),
-    PEACOCK("peacock", "Peacock", setOf(386, 387), "peacock", Market.US),
+    PEACOCK("peacock", "Peacock", setOf(386, 387), "peacock", Market.US, tmdbNetworkIds = setOf(3353), networkGlobalMarkets = setOf(Market.US)),
     TUBI("tubi", "Tubi", setOf(73), "tubi", Market.US),
     PLUTO("pluto", "Pluto TV", setOf(300), "pluto", Market.US),
     PLEX("plex", "Plex", setOf(538), "plex", Market.US),
@@ -54,6 +56,10 @@ enum class StreamingService(
 
     companion object {
         fun byId(id: String): StreamingService? = entries.firstOrNull { it.id == id }
+
+        /** Potrivire după id-ul rețelei originale TMDb (fallback când watch/providers e gol). */
+        fun fromNetwork(networkId: Long, market: Market): StreamingService? =
+            active.firstOrNull { networkId.toInt() in it.tmdbNetworkIds && market in it.networkGlobalMarkets }
 
         /** Serviciile din liste (fără locurile libere). */
         val active: List<StreamingService> get() = entries.filter { it.isActive }

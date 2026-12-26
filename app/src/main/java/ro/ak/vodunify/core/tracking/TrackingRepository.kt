@@ -78,6 +78,8 @@ data class TitleTrackState(
      * din Netflix / Trakt) și nu l-ai scos de mână.
      */
     val inMyList: Boolean = inWatchlist,
+    /** Ultima aplicație (pachet) în care ai urmărit acest titlu (din reluare sau ultimul episod văzut). */
+    val lastAppPackage: String? = null,
 )
 
 /**
@@ -169,17 +171,32 @@ class TrackingRepository @Inject constructor(
 
     val library: Flow<List<LibraryEntry>> = reconciled.map { it.library }
 
-    fun titleState(mediaKey: String): Flow<TitleTrackState> = combine(reconciled, hidden.all) { view, hiddenMap ->
+    fun titleState(mediaKey: String): Flow<TitleTrackState> = combine(reconciled, hidden.all, completedPlaybackApps) { view, hiddenMap, apps ->
         val entry = view.library.firstOrNull { it.titleKey == mediaKey }
         val series = view.series[mediaKey]
         val lastActivity = maxOf(entry?.lastActivityAt ?: 0L, series?.lastAt ?: 0L)
+        val resumePkg = entry?.resume?.winner?.appPackage?.takeIf { it.isNotBlank() }
+        val watchPkg = apps[mediaKey]?.appPackage?.takeIf { it.isNotBlank() }
         TitleTrackState(
             inWatchlist = entry?.statuses?.contains(LibraryStatus.WATCHLIST) == true,
             watched = entry?.currentStatus == LibraryStatus.WATCHED,
             resume = entry?.resume?.winner,
             inMyList = (entry != null || series != null) && !HiddenTitles.isHidden(hiddenMap, mediaKey, lastActivity),
+            lastAppPackage = resumePkg ?: watchPkg,
         )
     }.distinctUntilChanged()
+
+    /** Ultimul pachet în care ai redat titlul (din `resume_points` sau `watch_events`), dacă nu e văzut complet. */
+    suspend fun lastAppForPartialTitle(titleKey: String): String? {
+        val view = reconcileNow()
+        if (view.library.firstOrNull { it.titleKey == titleKey }?.currentStatus == LibraryStatus.WATCHED) return null
+        val resumePkg = view.resume
+            .filter { it.titleKey == titleKey }
+            .map { it.winner }
+            .maxByOrNull { it.updatedAt }
+            ?.appPackage?.takeIf { it.isNotBlank() }
+        return resumePkg ?: dao.latestAppForMedia(titleKey)?.takeIf { it.isNotBlank() }
+    }
 
     fun syncState(source: String): Flow<SyncStateEntity?> = dao.syncStateFlow(source)
 

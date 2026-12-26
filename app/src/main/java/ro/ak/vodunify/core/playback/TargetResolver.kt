@@ -156,7 +156,16 @@ class TargetResolver @Inject constructor(
         launcherActivities().filter { it.first != context.packageName }.sortedBy { it.second.lowercase() }
 
     /** Cea mai precisă țintă validată; null doar dacă aplicația nu mai poate fi pornită deloc. */
-    fun resolve(installed: InstalledApp, request: PlaybackRequest): ResolvedLaunch? {
+    fun resolve(installed: InstalledApp, request: PlaybackRequest, directUrl: String? = null): ResolvedLaunch? {
+        if (!directUrl.isNullOrBlank() && installed.app.role == AppRole.OFFICIAL) {
+            val directIntent = Intent(Intent.ACTION_VIEW, Uri.parse(directUrl))
+                .setPackage(installed.packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (accepts(directIntent)) {
+                val prec = if (request.type == PlaybackRequest.Type.MOVIE) LinkPrecision.TITLE else LinkPrecision.SERIES
+                return ResolvedLaunch(installed, prec, directIntent)
+            }
+        }
         for (c in LinkBuilder.candidates(installed.app, request)) {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(c.uri))
                 .setPackage(installed.packageName)

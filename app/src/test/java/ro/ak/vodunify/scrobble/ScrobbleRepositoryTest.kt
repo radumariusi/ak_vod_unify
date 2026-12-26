@@ -347,4 +347,65 @@ class ScrobbleRepositoryTest {
         threads.forEach { it.join(5000) }
         threads.forEach { assertFalse("Thread should have finished", it.isAlive) }
     }
+
+    @Test
+    fun skyShowtimeEpisodeWithoutDateDoesNotFallbackToUnrelatedMovie() = runTest {
+        val server = okhttp3.mockwebserver.MockWebServer().apply { start() }
+        try {
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                    val path = request.path.orEmpty()
+                    return when {
+                        path.contains("/search/movie") -> okhttp3.mockwebserver.MockResponse().setBody(
+                            """{"page":1,"total_pages":1,"results":[{"id":555,"title":"The Comedian","original_title":"The Comedian","release_date":"1957-02-14","adult":false}]}""",
+                        )
+                        path.endsWith("/movie/555") || path.startsWith("/movie/555?") -> okhttp3.mockwebserver.MockResponse().setBody(
+                            """{"id":555,"title":"The Comedian","runtime":55}""",
+                        )
+                        path.endsWith("/movie/555/watch/providers") -> okhttp3.mockwebserver.MockResponse().setBody(
+                            """{"id":555,"results":{}}""",
+                        )
+                        else -> okhttp3.mockwebserver.MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val prefs = FakePreferences()
+            val http = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val host = chain.request().url.host
+                    if (host.contains("wikidata.org") || host.contains("media-imdb.com")) {
+                        throw java.io.IOException("skip external")
+                    }
+                    chain.proceed(chain.request())
+                }
+                .build()
+            val client = TmdbClient(http, json, FakeCacheDao()).apply {
+                overrideForTest(server.url("/").toString(), "test_key")
+            }
+            val repo = ScrobbleRepository(
+                prefs = prefs,
+                matcher = ScrobbleMatcher(client, http, json),
+                trackingDao = createFakeTrackingDao(),
+                serviceTitles = ServiceTitleResolver(http),
+                json = json,
+            )
+            val event = ScrobbleEvent(
+                id = "sky_1",
+                pkg = "com.skyshowtime.skyshowtime.google",
+                app = "SkyShowtime",
+                reason = "tick",
+                state = "playing",
+                positionMs = 10 * 60_000L,
+                durationMs = 55 * 60_000L,
+                at = System.currentTimeMillis(),
+                playId = "p_sky",
+                estimated = false,
+                fields = mapOf("title" to "The Comedian"),
+            )
+            val res = repo.handle(event)
+            assertEquals(ro.ak.vodunify.core.scrobble.ScrobbleResult.UNMATCHED, res)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

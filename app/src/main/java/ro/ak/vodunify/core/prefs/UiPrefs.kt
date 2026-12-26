@@ -32,6 +32,12 @@ object UiPrefs {
     private val _calendarMonthRows = MutableStateFlow(3)
     val calendarMonthRows: StateFlow<Int> = _calendarMonthRows.asStateFlow()
 
+    private val _calendarDefaultTab = MutableStateFlow("ALL")
+    val calendarDefaultTab: StateFlow<String> = _calendarDefaultTab.asStateFlow()
+
+    private val _calendarDefaultMode = MutableStateFlow("TODAY")
+    val calendarDefaultMode: StateFlow<String> = _calendarDefaultMode.asStateFlow()
+
     private val _posterBadges = MutableStateFlow(PosterBadgeSettings())
     val posterBadges = _posterBadges.asStateFlow()
 
@@ -50,6 +56,8 @@ object UiPrefs {
         prefs = p
         _rowAnimation.value = p.getBoolean("row_animation_v3", true)
         _calendarMonthRows.value = p.getInt("calendar_month_rows", 3).coerceIn(2, 3)
+        _calendarDefaultTab.value = p.getString("calendar_default_tab", "ALL") ?: "ALL"
+        _calendarDefaultMode.value = p.getString("calendar_default_mode", "TODAY") ?: "TODAY"
         _posterBadges.value = PosterBadgeSettings(
             policies = PosterStage.entries.associateWith { stage ->
                 val fallback = PosterBadgePolicy.default(stage)
@@ -82,6 +90,20 @@ object UiPrefs {
         val rows = value.coerceIn(2, 3)
         _calendarMonthRows.value = rows
         prefs?.edit()?.putInt("calendar_month_rows", rows)?.apply()
+    }
+
+    fun setCalendarDefaultTab(tabName: String) {
+        val normalized = if (tabName in setOf("ALL", "SHOWS", "MOVIES")) tabName else "ALL"
+        if (_calendarDefaultTab.value == normalized) return
+        _calendarDefaultTab.value = normalized
+        prefs?.edit()?.putString("calendar_default_tab", normalized)?.apply()
+    }
+
+    fun setCalendarDefaultMode(modeName: String) {
+        val normalized = if (modeName in setOf("TODAY", "DAY", "WEEK", "MONTH", "UPCOMING")) modeName else "TODAY"
+        if (_calendarDefaultMode.value == normalized) return
+        _calendarDefaultMode.value = normalized
+        prefs?.edit()?.putString("calendar_default_mode", normalized)?.apply()
     }
 
     fun setPosterBadgeMode(stage: PosterStage, mode: PosterBadgeMode) {

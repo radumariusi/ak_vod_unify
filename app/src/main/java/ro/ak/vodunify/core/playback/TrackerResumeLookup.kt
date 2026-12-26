@@ -16,15 +16,21 @@ class TrackerResumeLookup @Inject constructor(
 ) : ResumeLookup {
 
     override suspend fun current(request: PlaybackRequest): ResumeInfo {
-        if (request.type == PlaybackRequest.Type.SHOW) return ResumeInfo.Manual
         val titleKey = if (request.type == PlaybackRequest.Type.MOVIE) "movie:tmdb:${request.tmdbId}" else "tv:tmdb:${request.tmdbId}"
+        if (request.type == PlaybackRequest.Type.SHOW) {
+            return ResumeInfo.Manual.copy(appPackage = tracking.lastAppForPartialTitle(titleKey))
+        }
         // Punctul reconciliat: cel mai recent din toate sursele, fără cele terminate între timp.
         val point = tracking.reconcileNow().resume
             .filter { it.titleKey == titleKey }
             .map { it.winner }
             .filter { request.type != PlaybackRequest.Type.EPISODE || (it.ref.season == request.season && it.ref.episode == request.episode) }
             .maxByOrNull { it.updatedAt }
-            ?: return ResumeInfo.Manual
+            ?: return if (request.type == PlaybackRequest.Type.EPISODE) {
+                ResumeInfo.Manual.copy(appPackage = tracking.lastAppForPartialTitle(titleKey))
+            } else {
+                ResumeInfo.Manual
+            }
         return ResumeEstimator.fromProgress(
             progress = point.progress,
             runtimeMinutes = request.runtimeMinutes,

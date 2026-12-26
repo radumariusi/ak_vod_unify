@@ -22,11 +22,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import ro.ak.vodunify.core.calendar.omdb.OmdbExtras
+import ro.ak.vodunify.BuildConfig
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.Episode
+import ro.ak.vodunify.core.catalog.MarketAvailability
 import ro.ak.vodunify.core.catalog.TitleCollection
 import ro.ak.vodunify.core.catalog.mediaKey
+import ro.ak.vodunify.core.catalog.mergeMarketAvailability
 import ro.ak.vodunify.core.connector.EpisodeNumber
 import ro.ak.vodunify.core.connector.ExternalIds
 import ro.ak.vodunify.core.connector.ExternalTrackers
@@ -43,6 +46,8 @@ import ro.ak.vodunify.core.catalog.TitleKind
 import ro.ak.vodunify.core.prefs.CatalogPreferences
 import ro.ak.vodunify.core.prefs.CatalogSettings
 import ro.ak.vodunify.core.prefs.ContentLanguage
+import ro.ak.vodunify.core.prefs.effectiveStreamingAvailabilityKey
+import ro.ak.vodunify.core.playback.InstalledApp
 import ro.ak.vodunify.core.playback.PlaybackPreferences
 import ro.ak.vodunify.core.playback.PlaybackSettings
 import ro.ak.vodunify.core.playback.TargetApp
@@ -128,6 +133,10 @@ class DetailsViewModel private constructor(
     private var collectionJob: Job? = null
     @Volatile private var loadingCollectionKey: String? = null
 
+    private val supplementalAvailability = MutableStateFlow<Pair<Int, List<MarketAvailability>>?>(null)
+    private var fallbackAvailabilityJob: Job? = null
+    @Volatile private var attemptedFallbackKey: String? = null
+
     private val baseState = combine(settings, reload) { s, rel -> s to rel }
         .flatMapLatest { (s, rel) ->
             currentSettings = s
@@ -182,15 +191,21 @@ class DetailsViewModel private constructor(
             }
         }
 
-    val state: StateFlow<LoadState<TitleDetails>> = combine(baseState, loadedCollection) { base, colEntry ->
+    val state: StateFlow<LoadState<TitleDetails>> = combine(baseState, loadedCollection, supplementalAvailability) { base, colEntry, supp ->
         val loadState = base.loadState
-        if (loadState is LoadState.Data &&
-            colEntry != null &&
-            colEntry.generation == base.generation &&
-            colEntry.apiLanguage == base.apiLanguage &&
-            loadState.value.collectionId == colEntry.collection.id
-        ) {
-            LoadState.Data(loadState.value.copy(collection = colEntry.collection))
+        if (loadState is LoadState.Data) {
+            var d = loadState.value
+            if (colEntry != null &&
+                colEntry.generation == base.generation &&
+                colEntry.apiLanguage == base.apiLanguage &&
+                d.collectionId == colEntry.collection.id
+            ) {
+                d = d.copy(collection = colEntry.collection)
+            }
+            if (supp != null && supp.first == base.generation && supp.second.isNotEmpty()) {
+                d = d.copy(availability = mergeMarketAvailability(d.availability, supp.second))
+            }
+            LoadState.Data(d)
         } else {
             loadState
         }
@@ -236,11 +251,11 @@ class DetailsViewModel private constructor(
     }
 
     /** Aplicațiile instalate (citite la deschiderea fișei și la revenirea în aplicație). */
-    private val installed = MutableStateFlow<Set<TargetApp>?>(cachedInstalled())
+    private val installed = MutableStateFlow<Map<TargetApp, InstalledApp>?>(cachedInstalled())
 
     fun refreshInstalled() {
         viewModelScope.launch {
-            val apps = withContext(Dispatchers.IO) { runCatching { resolver.profileApps().keys }.getOrDefault(emptySet()) }
+            val apps = withContext(Dispatchers.IO) { runCatching { resolver.profileApps() }.getOrDefault(emptyMap()) }
             lastInstalledApps = apps
             lastInstalledAt = System.currentTimeMillis()
             installed.value = apps
@@ -250,13 +265,6 @@ class DetailsViewModel private constructor(
     /** Setările de redare (inclusiv bibliotecile RO/US per serviciu), pentru afișarea ofertelor digitale. */
     val playbackSettings: StateFlow<PlaybackSettings> = playbackPrefs.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlaybackSettings())
-
-    /** Unde vezi titlul: serviciile tale (în biblioteca fiecăruia), altfel unde se găsește + playerele. */
-    val watchOptions: StateFlow<WatchOptions?> = combine(state, playbackPrefs.settings, installed) { st, p, apps ->
-        val d = (st as? LoadState.Data)?.value ?: return@combine null
-        if (apps == null) return@combine null
-        WatchOptionsBuilder.build(d.availability, p, apps)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** Sezonul selectat (null = primul sezon normal, ales automat de UI). */
     private val selectedSeason = MutableStateFlow<Int?>(null)
@@ -293,6 +301,37 @@ class DetailsViewModel private constructor(
 
     init {
         refreshInstalled()
+        viewModelScope.launch {
+            combine(state, settings, playbackPrefs.settings, installed) { st, s, pb, apps ->
+                val d = (st as? LoadState.Data)?.value ?: return@combine null
+                if (apps == null) return@combine null
+                val key = effectiveStreamingAvailabilityKey(s.streamingAvailabilityApiKey, BuildConfig.STREAMING_AVAILABILITY_API_KEY)
+                if (key.isBlank()) return@combine null
+                val options = WatchOptionsBuilder.build(d.availability, pb, apps.keys)
+                if (options.services.isNotEmpty()) return@combine null
+                val gen = reload.value
+                val attemptKey = "$gen|${d.item.kind.path}|${d.item.id}|$key"
+                Triple(attemptKey, gen, d to key)
+            }.distinctUntilChanged { a, b -> a?.first == b?.first }.collect { entry ->
+                val (attemptKey, gen, payload) = entry ?: return@collect
+                val (d, key) = payload
+                if (attemptedFallbackKey == attemptKey) return@collect
+                attemptedFallbackKey = attemptKey
+                fallbackAvailabilityJob?.cancel()
+                fallbackAvailabilityJob = viewModelScope.launch {
+                    val supp = withContext(Dispatchers.IO) {
+                        runCatching { catalog.fallbackStreamingAvailability(d.item.kind, d.item.id, key) }.getOrNull()
+                    } ?: return@launch
+                    if (supp.any { !it.isEmpty } && reload.value == gen) {
+                        supplementalAvailability.value = gen to supp
+                        val merged = mergeMarketAvailability(d.availability, supp)
+                        withContext(Dispatchers.IO) {
+                            runCatching { catalog.persistAvailability(d.item.kind, d.item.id, merged) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ---------- De văzut / Văzut (local; plus trackerii externi când sunt activi) ----------
@@ -322,6 +361,25 @@ class DetailsViewModel private constructor(
                 }
             }
         }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Unde vezi titlul: serviciile tale (în biblioteca fiecăruia), altfel unde se găsește + playerele. */
+    val watchOptions: StateFlow<WatchOptions?> = combine(state, playbackPrefs.settings, installed, trackState, showProgress) { st, p, apps, track, prog ->
+        val d = (st as? LoadState.Data)?.value ?: return@combine null
+        if (apps == null) return@combine null
+        val partiallyWatched = when (kind) {
+            TitleKind.MOVIE -> track != null && !track.watched && track.resume != null
+            TitleKind.TV -> track != null && !track.watched && (track.resume != null || prog?.watched?.isNotEmpty() == true)
+        }
+        val preferredLastApp = if (partiallyWatched) {
+            track?.lastAppPackage?.takeIf { it.isNotBlank() }?.let { pkg ->
+                apps.entries.firstOrNull { it.value.packageName == pkg }?.key
+                    ?: TargetApp.byPackage(pkg)?.takeIf { it in apps.keys }
+            }
+        } else {
+            null
+        }
+        WatchOptionsBuilder.build(d.availability, p, apps.keys, preferredLastApp = preferredLastApp)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     private val _busy = MutableStateFlow(false)
@@ -439,10 +497,10 @@ class DetailsViewModel private constructor(
 
     private companion object {
         const val INSTALLED_TTL_MS = 30_000L
-        @Volatile var lastInstalledApps: Set<TargetApp>? = null
+        @Volatile var lastInstalledApps: Map<TargetApp, InstalledApp>? = null
         @Volatile var lastInstalledAt: Long = 0L
 
-        fun cachedInstalled(): Set<TargetApp>? =
+        fun cachedInstalled(): Map<TargetApp, InstalledApp>? =
             lastInstalledApps?.takeIf { System.currentTimeMillis() - lastInstalledAt in 0 until INSTALLED_TTL_MS }
     }
 }

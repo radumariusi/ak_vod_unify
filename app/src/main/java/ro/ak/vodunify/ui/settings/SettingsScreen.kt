@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import ro.ak.vodunify.ui.components.TextInput
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -76,7 +78,7 @@ import ro.ak.vodunify.ui.components.readable
 /** Categoriile setărilor (stânga pe TV / tabletă, listă pe telefon). */
 private enum class SettingsCategory(val title: String, val subtitle: String) {
     APP("Aplicație", "Versiune, actualizări, aplicațiile AK"),
-    CATALOG("Catalog", "Limba titlurilor, note IMDb (cheie OMDb)"),
+    CATALOG("Catalog", "Limba, note IMDb (OMDb), disponibilitate extinsă"),
     INTERFACE("Interfață", "Derulare și iconițe pe postere"),
     APPS("Aplicații și servicii", "Ce citim din fiecare, biblioteci RO/US, playere"),
     PLAYBACK("Redare", "Player standard, unde se deschid serviciile"),
@@ -259,6 +261,7 @@ private fun CategoryContent(cat: SettingsCategory, viewModel: SettingsViewModel,
             SettingsCategory.APP -> AppCategory(viewModel)
             SettingsCategory.CATALOG -> {
                 OmdbKeySection()
+                StreamingAvailabilityKeyCard(viewModel)
                 CatalogCategory(viewModel)
             }
             SettingsCategory.INTERFACE -> {
@@ -302,6 +305,35 @@ private fun AppCategory(viewModel: SettingsViewModel) {
             onGrantPermission = { context.startActivity(viewModel.installPermissionIntent()) },
         )
         CompanionsPanel()
+    }
+}
+
+@Composable
+private fun StreamingAvailabilityKeyCard(viewModel: SettingsViewModel) {
+    val catalog by viewModel.catalogSettings.collectAsStateWithLifecycle()
+    var text by rememberSaveable(catalog.streamingAvailabilityApiKey) { mutableStateOf(catalog.streamingAvailabilityApiKey) }
+    SettingsCard("Disponibilitate extinsă (Streaming Availability API)") {
+        SettingHint(
+            when {
+                catalog.streamingAvailabilityApiKey.isNotBlank() ->
+                    "Cheie RapidAPI salvată: se folosește ca rezervă în Detalii (RO și US) și oferă link direct unde există."
+                viewModel.streamingAvailabilityBuiltIn ->
+                    "Cheie inclusă la build (STREAMING_AVAILABILITY_API_KEY): activă ca rezervă în Detalii."
+                else ->
+                    "Opțional: cheie gratuită RapidAPI pentru „Streaming Availability API” (Movie of the Night, ~1.000 cereri/lună). " +
+                        "Se apelează doar când TMDb nu găsește titlul pe serviciile tale."
+            },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextInput(
+                value = text,
+                onValueChange = { text = it },
+                label = "Cheie RapidAPI",
+                onDone = { viewModel.setStreamingAvailabilityApiKey(text) },
+                modifier = Modifier.widthIn(max = 360.dp),
+            )
+            OutlinedButton(onClick = { viewModel.setStreamingAvailabilityApiKey(text) }) { Text("Salvează") }
+        }
     }
 }
 

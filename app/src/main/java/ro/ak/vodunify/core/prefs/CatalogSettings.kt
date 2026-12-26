@@ -22,6 +22,8 @@ data class CatalogSettings(
     val language: ContentLanguage = ContentLanguage.ROMANIAN,
     /** Nefolosit în interfață: fiecare serviciu are biblioteca lui (Setări → Aplicații și servicii). */
     val market: Market = Market.RO,
+    /** Cheie opțională RapidAPI pentru Streaming Availability API (fallback RO/US + link direct). */
+    val streamingAvailabilityApiKey: String = "",
 ) {
     /** Parametrul `language` trimis la TMDb. */
     val apiLanguage: String get() = if (language == ContentLanguage.ROMANIAN) "ro-RO" else "en-US"
@@ -29,3 +31,7 @@ data class CatalogSettings(
     /** Limba preferată pentru sigla titlului (logo-ul TMDb). */
     val logoLanguage: String get() = if (language == ContentLanguage.ROMANIAN) "ro" else "en"
 }
+
+/** Cheia activă pentru Streaming Availability API (din Setări sau din secretul de build). */
+fun effectiveStreamingAvailabilityKey(settingsKey: String, builtIn: String): String =
+    settingsKey.trim().ifBlank { builtIn.trim() }

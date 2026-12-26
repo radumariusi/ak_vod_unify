@@ -266,4 +266,87 @@ class ScrobbleMatcherTest {
         assertEquals(88L, match?.media?.ids?.tmdb)
         assertEquals("The Office (US)", match?.media?.title)
     }
+
+    @Test
+    fun compatibleDurationTightensMismatchTolerance() {
+        val min = 60_000L
+        assertFalse(MatchRules.compatibleDuration(runtimeMs = 95 * min, reportedMs = 50 * min))
+        org.junit.Assert.assertTrue(MatchRules.compatibleDuration(runtimeMs = 22 * min, reportedMs = 28 * min))
+        org.junit.Assert.assertTrue(MatchRules.compatibleDuration(runtimeMs = 50 * min, reportedMs = 60 * min))
+    }
+
+    @Test
+    fun episodeInShowsMatchesLocalShowInEnAndRo() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/tv/700?") -> MockResponse().setBody(
+                        """{"id":700,"name":"The Twilight Zone","first_air_date":"2019-04-01","seasons":[{"season_number":1,"episode_count":10}]}""",
+                    )
+                    path.startsWith("/tv/700/season/1") && path.contains("language=en-US") -> MockResponse().setBody(
+                        """{"season_number":1,"episodes":[{"id":1,"season_number":1,"episode_number":1,"name":"The Comedian","runtime":55}]}""",
+                    )
+                    path.startsWith("/tv/700/season/1") && path.contains("language=ro-RO") -> MockResponse().setBody(
+                        """{"season_number":1,"episodes":[{"id":1,"season_number":1,"episode_number":1,"name":"Comediantul","runtime":55}]}""",
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val matcher = newMatcher()
+        val en = matcher.episodeInShows("The Comedian", 55 * 60_000L, listOf(700L), "RO")
+        assertEquals(700L, en?.media?.ids?.tmdb)
+        assertEquals(1, en?.media?.season)
+        assertEquals(1, en?.media?.episode)
+
+        val ro = matcher.episodeInShows("Comediantul", 55 * 60_000L, listOf(700L), "RO")
+        assertEquals(700L, ro?.media?.ids?.tmdb)
+    }
+
+    @Test
+    fun matchMovieOnServiceRejectsUnrelatedOldMovieAndAcceptsConfirmedServiceMovie() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("/search/movie") && path.contains("The%20Comedian") -> MockResponse().setBody(
+                        """{"page":1,"total_pages":1,"results":[{"id":555,"title":"The Comedian","original_title":"The Comedian","release_date":"1957-02-14","adult":false}]}""",
+                    )
+                    path.endsWith("/movie/555") || path.startsWith("/movie/555?") -> MockResponse().setBody(
+                        """{"id":555,"title":"The Comedian","runtime":60}""",
+                    )
+                    path.endsWith("/movie/555/watch/providers") -> MockResponse().setBody(
+                        """{"id":555,"results":{"RO":{"flatrate":[{"provider_id":8,"provider_name":"Netflix"}]}}}""",
+                    )
+                    path.contains("/search/movie") && path.contains("Sky%20Film") -> MockResponse().setBody(
+                        """{"page":1,"total_pages":1,"results":[{"id":666,"title":"Sky Film","original_title":"Sky Film","release_date":"2024-05-01","adult":false}]}""",
+                    )
+                    path.endsWith("/movie/666") || path.startsWith("/movie/666?") -> MockResponse().setBody(
+                        """{"id":666,"title":"Sky Film","runtime":100}""",
+                    )
+                    path.endsWith("/movie/666/watch/providers") -> MockResponse().setBody(
+                        """{"id":666,"results":{"RO":{"flatrate":[{"provider_id":1773,"provider_name":"SkyShowtime"}]}}}""",
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val matcher = newMatcher()
+        val rejected = matcher.matchMovieOnService(
+            listOf(TitleGuess.Movie("The Comedian", year = null)),
+            durationMs = 55 * 60_000L,
+            providerIds = setOf(1773),
+            region = "RO",
+        )
+        assertNull(rejected)
+
+        val accepted = matcher.matchMovieOnService(
+            listOf(TitleGuess.Movie("Sky Film", year = null)),
+            durationMs = 100 * 60_000L,
+            providerIds = setOf(1773),
+            region = "RO",
+        )
+        assertEquals(666L, accepted?.media?.ids?.tmdb)
+    }
 }
