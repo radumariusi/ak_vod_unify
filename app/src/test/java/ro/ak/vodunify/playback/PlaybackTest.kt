@@ -155,4 +155,29 @@ class PlaybackTest {
         assertEquals("S1 E2 · The Kingsroad", episode.label)
         assertEquals("tv:tmdb:1399:s1e2", episode.key)
     }
+
+    @Test fun preferredLastAppOverridesRecommendedPlayTargetWhileKeepingServicesList() {
+        val availability = listOf(
+            avail(Market.RO, flat = listOf(p(337, "Disney Plus"), p(1899, "Max"))),
+        )
+        val installed = setOf(TargetApp.DISNEY_PLUS, TargetApp.HBO_MAX, TargetApp.DEBRID_STREAM, TargetApp.NUVIO)
+        val settings = PlaybackSettings(Market.RO, defaultPlayer = "debridstream")
+
+        val withLastPlayer = WatchOptionsBuilder.build(availability, settings, installed, preferredLastApp = TargetApp.DEBRID_STREAM)
+        assertEquals(listOf("Disney+ (RO)", "HBO Max (RO)"), withLastPlayer.services.map { it.label })
+        assertNull(withLastPlayer.recommendedService)
+        assertEquals(TargetApp.DEBRID_STREAM, withLastPlayer.recommendedPlayer)
+
+        val withLastService = WatchOptionsBuilder.build(availability, settings, installed, preferredLastApp = TargetApp.HBO_MAX)
+        assertEquals("HBO Max (RO)", withLastService.recommendedService?.label)
+        assertNull(withLastService.recommendedPlayer)
+
+        val withMissingLast = WatchOptionsBuilder.build(availability, settings, installed, preferredLastApp = TargetApp.STREMIO)
+        assertEquals("Disney+ (RO)", withMissingLast.recommendedService?.label)
+        assertNull(withMissingLast.recommendedPlayer)
+
+        val withNoLast = WatchOptionsBuilder.build(availability, settings, installed, preferredLastApp = null)
+        assertEquals("Disney+ (RO)", withNoLast.recommendedService?.label)
+        assertNull(withNoLast.recommendedPlayer)
+    }
 }

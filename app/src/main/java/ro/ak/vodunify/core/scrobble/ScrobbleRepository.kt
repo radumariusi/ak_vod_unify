@@ -263,13 +263,47 @@ class ScrobbleRepository internal constructor(
         return readUnresolved().any { NetflixActivity.isNetflix(it.pkg) && now - it.at < TimeUnit.DAYS.toMillis(2) }
     }
 
-    /** Ca la Peacock, după dată; dar DATE e ziua apariției pe Sky, deci premiera poate fi cu până la ~un an înainte. */
-    private suspend fun skyEpisode(guesses: List<TitleGuess>, event: ScrobbleEvent, reportedDuration: Long?): ScrobbleMatch? {
+    /** ID-urile TMDb ale serialelor locale ale utilizatorului, prioritizate pentru aplicația curentă. */
+    private suspend fun localCandidateShowIds(pkg: String): List<Long> = runCatching {
+        val ids = LinkedHashSet<Long>()
+        fun addIfTv(type: String, tmdbId: Long?) {
+            if (tmdbId != null && (type == "EPISODE" || type == "SHOW")) ids += tmdbId
+        }
+        val resumes = trackingDao.readResume()
+        resumes.filter { it.appPackage == pkg }.forEach { addIfTv(it.ref.type, it.ref.tmdbId) }
+        resumes.filter { it.appPackage != pkg }.forEach { addIfTv(it.ref.type, it.ref.tmdbId) }
+        trackingDao.upNext().forEach { addIfTv(it.ref.type, it.ref.tmdbId) }
+        trackingDao.watchlist().forEach { addIfTv(it.ref.type, it.ref.tmdbId) }
+        val watches = trackingDao.latestWatches().sortedByDescending { it.watchedAt }
+        watches.filter { it.appPackage == pkg }.forEach { addIfTv(it.ref.type, it.ref.tmdbId) }
+        watches.filter { it.appPackage != pkg }.forEach { addIfTv(it.ref.type, it.ref.tmdbId) }
+        ids.take(25)
+    }.getOrDefault(emptyList())
+
+    /**
+     * Caută întâi în serialele locale, apoi după data/Wikidata pe serviciu; cade pe film doar dacă
+     * filmul e confirmat pe serviciul respectiv (sau foarte recent fără date de streaming).
+     */
+    private suspend fun episodeOnlyServiceMatch(
+        guesses: List<TitleGuess>,
+        event: ScrobbleEvent,
+        reportedDuration: Long?,
+        providerIds: Set<Int>,
+        region: String,
+        lookbackDays: Long,
+        label: String,
+    ): ScrobbleMatch? {
         val name = (guesses.first() as TitleGuess.Movie).title
-        return matcher.episodeOnly(
-            name, reportedDuration, SKYSHOWTIME_PROVIDERS, "RO",
-            airDate = MatchRules.metadataDate(event.fields["date"]), lookbackDays = SKY_LOOKBACK_DAYS,
-        ).also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("SkyShowtime episod fără serial „$name” (data ${event.fields["date"] ?: "-"}) → ${it?.media?.title ?: "negăsit"}") }
+        val localMatch = matcher.episodeInShows(name, reportedDuration, localCandidateShowIds(event.pkg), region)
+        val epMatch = localMatch ?: matcher.episodeOnly(
+            name, reportedDuration, providerIds, region,
+            airDate = MatchRules.metadataDate(event.fields["date"]),
+            lookbackDays = lookbackDays,
+        )
+        ro.ak.vodunify.core.diagnostics.AppDiagLog.add(
+            "$label episod fără serial „$name” (data ${event.fields["date"] ?: "-"}) → ${epMatch?.media?.title ?: "negăsit"}",
+        )
+        return epMatch ?: matcher.matchMovieOnService(guesses, reportedDuration, providerIds, region)
     }
 
     /** Procesează un eveniment (ex. apel direct legacy). */
@@ -315,10 +349,10 @@ class ScrobbleRepository internal constructor(
         // luat ca filmul „Daybreak (2000)” la 28.11). Întâi episodul; doar dacă nu e găsit, film.
         val peacockEpisodeName = event.pkg.startsWith("com.peacocktv.") &&
             guesses.isNotEmpty() && guesses.all { it is TitleGuess.Movie }
-        // SkyShowtime cu dată (DATE): ca la Peacock, întâi episodul. „The Bends” (The Agency S1E1) fusese
-        // luat drept filmul „The Bends” (fără an) la 29.11.
-        val skyEpisodeName = event.pkg.startsWith("com.skyshowtime.") && guesses.isNotEmpty() &&
-            guesses.all { it is TitleGuess.Movie } && MatchRules.metadataDate(event.fields["date"]) != null
+        // SkyShowtime (ca Peacock) trimite adesea doar numele episodului, cu sau fără DATE.
+        // Verificăm întâi episoadele; filmul se acceptă doar dacă există pe SkyShowtime RO.
+        val skyEpisodeName = event.pkg.startsWith("com.skyshowtime.") &&
+            guesses.isNotEmpty() && guesses.all { it is TitleGuess.Movie }
         val corrected = if (guesses.isNotEmpty()) correctionFor(event.pkg, ScrobbleRules.rawLabel(event.fields)) else null
         var match = when {
             corrected != null -> corrected.let { c ->
@@ -326,21 +360,15 @@ class ScrobbleRepository internal constructor(
                 else ScrobbleMatch(c.media, matcher.runtimeFor(c.media))
             }
             !matcher.isConfigured || guesses.isEmpty() -> null
-            peacockEpisodeName -> {
-                val name = (guesses.first() as TitleGuess.Movie).title
-                matcher.episodeOnly(name, reportedDuration, PEACOCK_PROVIDERS, "US", airDate = MatchRules.metadataDate(event.fields["date"]))
-                    .also { ro.ak.vodunify.core.diagnostics.AppDiagLog.add("Peacock episod fără serial „$name” (data ${event.fields["date"] ?: "-"}) → ${it?.media?.title ?: "negăsit"}") }
-                    ?: matcher.match(guesses, reportedDuration)
-            }
-            skyEpisodeName -> skyEpisode(guesses, event, reportedDuration) ?: matcher.match(guesses, reportedDuration)
+            peacockEpisodeName -> episodeOnlyServiceMatch(
+                guesses, event, reportedDuration, PEACOCK_PROVIDERS, "US",
+                lookbackDays = 3L, label = "Peacock",
+            )
+            skyEpisodeName -> episodeOnlyServiceMatch(
+                guesses, event, reportedDuration, SKYSHOWTIME_PROVIDERS, "RO",
+                lookbackDays = SKY_LOOKBACK_DAYS, label = "SkyShowtime",
+            )
             else -> matcher.match(guesses, reportedDuration)
-                // SkyShowtime (ca Peacock) trimite la unele episoade doar numele episodului („Piya Wiconi”):
-                // dacă nu e un film, căutăm serialul după numele episodului, printre serialele de pe SkyShowtime RO.
-                ?: if (event.pkg.startsWith("com.skyshowtime.") && guesses.isNotEmpty() && guesses.all { it is TitleGuess.Movie }) {
-                    skyEpisode(guesses, event, reportedDuration)
-                } else {
-                    null
-                }
         }
         if (match == null && event.playId.isNotEmpty()) match = byPlay[event.playId]
         // Playerul nu dă niciun titlu: ce a pornit Unify, doar dacă durata redării îl confirmă.

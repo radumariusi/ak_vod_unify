@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -44,6 +45,7 @@ import ro.ak.vodunify.core.connector.MediaRef
 import ro.ak.vodunify.core.connector.MediaType
 import ro.ak.vodunify.core.playback.PlaybackRequest
 import ro.ak.vodunify.core.prefs.CatalogPreferences
+import ro.ak.vodunify.core.prefs.UiPrefs
 import ro.ak.vodunify.core.tracking.TrackingRepository
 import ro.ak.vodunify.ui.components.toCatalogError
 import ro.ak.vodunify.ui.components.CatalogError
@@ -66,16 +68,26 @@ import ro.ak.vodunify.core.playback.TargetResolver
 data class CalendarIcons(val apps: Map<String, String> = emptyMap(), val player: String? = null)
 
 enum class CalendarTab(val label: String, val noun: String) {
-    SHOWS("Seriale", "episoade"), MOVIES("Filme", "lansări"), ALL("Filme și seriale", "lansări");
+    ALL("Filme și seriale", "lansări"), SHOWS("Seriale", "episoade"), MOVIES("Filme", "lansări");
 
     val includesMovies get() = this != SHOWS
     val includesEpisodes get() = this != MOVIES
+
+    companion object {
+        fun fromNameOrDefault(name: String?): CalendarTab =
+            entries.firstOrNull { it.name == name } ?: ALL
+    }
 }
 
 enum class CalendarMode(val label: String) {
     TODAY("Azi"), DAY("Zi"), WEEK("Săptămână"), MONTH("Lună"), UPCOMING("Următoare");
 
     val isDay get() = this == DAY || this == TODAY
+
+    companion object {
+        fun fromNameOrDefault(name: String?): CalendarMode =
+            entries.firstOrNull { it.name == name } ?: TODAY
+    }
 }
 
 /** Cât de departe se uită „Următoare” (lansările viitoare). */
@@ -91,7 +103,7 @@ data class CalendarSummary(
 )
 
 data class CalendarUiState(
-    val tab: CalendarTab = CalendarTab.SHOWS,
+    val tab: CalendarTab = CalendarTab.ALL,
     val mode: CalendarMode = CalendarMode.TODAY,
     val from: LocalDate = RomaniaTime.today(),
     val to: LocalDate = RomaniaTime.today(),
@@ -196,9 +208,13 @@ class CalendarViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.Lazily, CalendarIcons())
 
-    private val tab = MutableStateFlow(savedState.get<String>("tab")?.let(CalendarTab::valueOf) ?: CalendarTab.SHOWS)
+    private val tab = MutableStateFlow(
+        savedState.get<String>("tab")?.let(CalendarTab::fromNameOrDefault)
+            ?: CalendarTab.fromNameOrDefault(UiPrefs.calendarDefaultTab.value),
+    )
     private val position = MutableStateFlow(CalendarPosition(
-        savedState.get<String>("mode")?.let(CalendarMode::valueOf) ?: CalendarMode.TODAY,
+        savedState.get<String>("mode")?.let(CalendarMode::fromNameOrDefault)
+            ?: CalendarMode.fromNameOrDefault(UiPrefs.calendarDefaultMode.value),
         savedDate("anchor") ?: RomaniaTime.today(),
         savedDate("month"),
         savedDate("openedDay"),
@@ -274,7 +290,7 @@ class CalendarViewModel @Inject constructor(
                 hideWatched = flags.hideWatched,
                 canBackToMonth = flags.canBackToMonth,
             )
-    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Lazily, CalendarUiState())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Lazily, CalendarUiState(tab = tab.value, mode = position.value.mode))
 
     val canBackToMonth: Boolean get() = position.value.month != null
 
@@ -284,6 +300,16 @@ class CalendarViewModel @Inject constructor(
         // La deschiderea Calendarului se reface și canalul „Azi apare”.
         runCatching { CalendarWorker.refreshNow(context) }
         viewModelScope.launch { runCatching { tracking.syncIfStale() } }
+        viewModelScope.launch {
+            UiPrefs.calendarDefaultTab.drop(1).collect { name ->
+                setTab(CalendarTab.fromNameOrDefault(name))
+            }
+        }
+        viewModelScope.launch {
+            UiPrefs.calendarDefaultMode.drop(1).collect { name ->
+                updatePosition(CalendarPosition(CalendarMode.fromNameOrDefault(name), RomaniaTime.today()))
+            }
+        }
     }
 
     private fun CalendarUiState.withViewingStatus(w: WatchedSet, started: Set<String>): CalendarUiState {

@@ -252,6 +252,7 @@ class PosterBadges internal constructor(
         val services = availability.flatMap { region ->
             (region.flatrate + region.free).mapNotNull { provider ->
                 val service = StreamingService.fromProvider(provider.id, provider.name) ?: return@mapNotNull null
+                if (playback.marketOf(service) != region.market) return@mapNotNull null
                 val app = TargetApp.byId(service.appId)?.let(apps.installed::get) ?: return@mapNotNull null
                 ServiceBadge(PosterBadge(app.packageName, "${service.displayName} (${region.market.code})", service.id), region.market)
             }.distinctBy { it.serviceId }

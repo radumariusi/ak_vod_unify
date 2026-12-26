@@ -33,6 +33,7 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val tmdbConfigured: Boolean = catalog.isConfigured
+    val streamingAvailabilityBuiltIn: Boolean = ro.ak.vodunify.BuildConfig.STREAMING_AVAILABILITY_API_KEY.isNotBlank()
 
     val catalogSettings: StateFlow<CatalogSettings> = catalogPrefs.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CatalogSettings())
@@ -46,6 +47,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setMarket(market: Market) {
         viewModelScope.launch { catalogPrefs.setMarket(market) }
+    }
+
+    fun setStreamingAvailabilityApiKey(key: String) {
+        viewModelScope.launch { catalogPrefs.setStreamingAvailabilityApiKey(key) }
     }
 
     fun clearCatalogCache() {

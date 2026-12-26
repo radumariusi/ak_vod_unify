@@ -44,7 +44,15 @@ class CatalogRepository @Inject constructor(
     private val mediaDao: MediaDao,
     private val availabilityDao: AvailabilityDao,
     private val voyo: VoyoCatalogSource,
+    private val streamingAvailability: StreamingAvailabilityClient?,
 ) {
+    constructor(
+        tmdb: TmdbClient,
+        mediaDao: MediaDao,
+        availabilityDao: AvailabilityDao,
+        voyo: VoyoCatalogSource,
+    ) : this(tmdb, mediaDao, availabilityDao, voyo, null)
+
     val isConfigured: Boolean get() = tmdb.isConfigured
 
     private val pageSerializer = TmdbPage.serializer(TmdbListItem.serializer())
@@ -273,11 +281,34 @@ class CatalogRepository @Inject constructor(
         )
     }
 
-    /** Unde e titlul (RO și US), fără restul detaliilor. */
+    private fun isEmptyStreaming(wp: TmdbWatchProviders?): Boolean =
+        Market.entries.all { m ->
+            val r = wp?.results?.get(m.code)
+            r == null || (r.flatrate.isEmpty() && r.free.isEmpty() && r.ads.isEmpty())
+        }
+
+    /** Unde e titlul (RO și US), cu TTL scurt când lista de streaming e goală și fallback pe `networks` la seriale. */
     suspend fun watchAvailability(kind: TitleKind, id: Long): List<MarketAvailability> {
-        val providers = tmdb.get("${kind.path}/$id/watch/providers", emptyMap(), TmdbWatchProviders.serializer())
-        return Market.entries.map { TmdbMappers.availability(it, providers.results[it.code]) }
+        val path = "${kind.path}/$id/watch/providers"
+        val cached = tmdb.getCached(path, emptyMap(), TmdbWatchProviders.serializer(), TmdbClient.DEFAULT_TTL)
+        val ttl = if (cached != null && isEmptyStreaming(cached.value)) EMPTY_PROVIDERS_TTL else TmdbClient.DEFAULT_TTL
+        val providers = tmdb.get(path, emptyMap(), TmdbWatchProviders.serializer(), ttl)
+        val base = Market.entries.map { TmdbMappers.availability(it, providers.results[it.code]) }
+        if (kind == TitleKind.TV && base.any { it.flatrate.isEmpty() && it.free.isEmpty() }) {
+            val tvDetails = tmdb.getCached("tv/$id", mapOf("language" to "ro-RO"), TmdbTitleDetails.serializer(), TmdbClient.LONG_TTL)?.value
+                ?: tmdb.getCached("tv/$id", mapOf("language" to "en-US"), TmdbTitleDetails.serializer(), TmdbClient.LONG_TTL)?.value
+                ?: runCatching {
+                    tmdb.get("tv/$id", mapOf("language" to "en-US"), TmdbTitleDetails.serializer(), TmdbClient.DEFAULT_TTL)
+                }.getOrNull()
+            val networks = tvDetails?.networks.orEmpty()
+            if (networks.isNotEmpty()) return TmdbMappers.withNetworkFallback(base, networks)
+        }
+        return base
     }
+
+    /** Fallback opțional prin Streaming Availability API (RO & US). */
+    suspend fun fallbackStreamingAvailability(kind: TitleKind, id: Long, apiKey: String): List<MarketAvailability>? =
+        streamingAvailability?.fetch(kind, id, apiKey)
 
     /**
      * Titlurile populare pentru „În curând” și „Noutăți”: filme care apar în următoarele [movieDays] zile sau au
@@ -375,20 +406,29 @@ class CatalogRepository @Inject constructor(
 
     /** Detaliile din cache-ul local (inclusiv expirate), pentru afișare instantanee înainte de reîmprospătare. */
     suspend fun cachedDetails(kind: TitleKind, id: Long, settings: CatalogSettings): CachedValue<TitleDetails>? {
-        val cached = tmdb.getCached("${kind.path}/$id", detailsParams(settings), TmdbTitleDetails.serializer())
+        val params = detailsParams(settings)
+        val cached = tmdb.getCached("${kind.path}/$id", params, TmdbTitleDetails.serializer())
             ?: return null
         val dto = cached.value
+        val fresh = if (cached.fresh && isEmptyStreaming(dto.watchProviders)) {
+            tmdb.getCached("${kind.path}/$id", params, TmdbTitleDetails.serializer(), EMPTY_PROVIDERS_TTL)?.fresh ?: false
+        } else {
+            cached.fresh
+        }
         val overview = TmdbMappers.cleanOverview(dto.overview) ?: if (settings.language == ContentLanguage.ROMANIAN) {
             tmdb.getCached("${kind.path}/$id", mapOf("language" to "en-US"), TmdbTitleDetails.serializer())
                 ?.value?.overview?.let(TmdbMappers::cleanOverview).orEmpty()
         } else {
             ""
         }
-        return CachedValue(mapDetails(kind, dto, overview, settings), cached.fresh)
+        return CachedValue(mapDetails(kind, dto, overview, settings), fresh)
     }
 
     suspend fun details(kind: TitleKind, id: Long, settings: CatalogSettings): TitleDetails {
-        val dto = tmdb.get("${kind.path}/$id", detailsParams(settings), TmdbTitleDetails.serializer())
+        val params = detailsParams(settings)
+        val cached = tmdb.getCached("${kind.path}/$id", params, TmdbTitleDetails.serializer())
+        val ttl = if (cached != null && isEmptyStreaming(cached.value.watchProviders)) EMPTY_PROVIDERS_TTL else TmdbClient.DEFAULT_TTL
+        val dto = tmdb.get("${kind.path}/$id", params, TmdbTitleDetails.serializer(), ttl)
         // Multe titluri nu au descriere în română: cădem pe engleză.
         val overview = TmdbMappers.cleanOverview(dto.overview) ?: if (settings.language == ContentLanguage.ROMANIAN) {
             runCatching {
@@ -405,7 +445,10 @@ class CatalogRepository @Inject constructor(
 
     /** Detalii după un singur apel TMDb (descrierea de rezervă în engleză se poate aduce separat, fără a bloca ecranul). */
     suspend fun detailsFast(kind: TitleKind, id: Long, settings: CatalogSettings): TitleDetails {
-        val dto = tmdb.get("${kind.path}/$id", detailsParams(settings), TmdbTitleDetails.serializer())
+        val params = detailsParams(settings)
+        val cached = tmdb.getCached("${kind.path}/$id", params, TmdbTitleDetails.serializer())
+        val ttl = if (cached != null && isEmptyStreaming(cached.value.watchProviders)) EMPTY_PROVIDERS_TTL else TmdbClient.DEFAULT_TTL
+        val dto = tmdb.get("${kind.path}/$id", params, TmdbTitleDetails.serializer(), ttl)
         val overview = TmdbMappers.cleanOverview(dto.overview) ?: if (settings.language == ContentLanguage.ROMANIAN) {
             tmdb.getCached("${kind.path}/$id", mapOf("language" to "en-US"), TmdbTitleDetails.serializer())
                 ?.value?.overview?.let(TmdbMappers::cleanOverview).orEmpty()
@@ -554,11 +597,21 @@ class CatalogRepository @Inject constructor(
                 ),
             ),
         )
+        persistAvailability(details.item.kind, details.item.id, details.availability, now)
+    }
+
+    suspend fun persistAvailability(
+        kind: TitleKind,
+        id: Long,
+        availability: List<MarketAvailability>,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val key = mediaKey(kind, id)
         fun enc(list: List<ProviderInfo>) = list.joinToString("|") { "${it.id}:${it.name.replace("|", "/")}" }
         availabilityDao.upsert(
-            details.availability.map {
+            availability.map {
                 AvailabilityEntity(
-                    mediaKey = details.item.mediaKey,
+                    mediaKey = key,
                     market = it.market.code,
                     link = it.link,
                     flatrate = enc(it.flatrate),
@@ -1213,6 +1266,7 @@ class CatalogRepository @Inject constructor(
 
     private companion object {
         const val MAX_ROW_PAGES = 50
+        val EMPTY_PROVIDERS_TTL: Long = java.util.concurrent.TimeUnit.MINUTES.toMillis(30)
         val DIACRITICS_RE = Regex("\\p{InCombiningDiacriticalMarks}+")
         val WHITESPACE_RE = Regex("\\s+")
         val ALLOWED_VIDEO_TYPES = setOf("Trailer", "Teaser", "Clip", "Featurette", "Behind the Scenes")
@@ -1366,6 +1420,59 @@ internal fun mapPersonCreditGroups(
 internal fun totalEpisodeCount(details: TmdbTitleDetails): Int? {
     val regular = details.seasons.filter { it.seasonNumber > 0 && it.episodeCount > 0 }.sumOf { it.episodeCount }
     return if (regular > 0) regular else details.numberOfEpisodes
+}
+
+/**
+ * Combină disponibilitatea din TMDb / `networks` cu datele suplimentare (ex. Streaming Availability API):
+ * păstrează furnizorii existenți, completează `directUrl` când lipsește și adaugă furnizorii noi.
+ */
+fun mergeMarketAvailability(
+    primary: List<MarketAvailability>,
+    supplemental: List<MarketAvailability>,
+): List<MarketAvailability> {
+    if (supplemental.isEmpty()) return primary
+    val suppByMarket = supplemental.associateBy { it.market }
+    val primByMarket = primary.associateBy { it.market }
+    fun mergeList(base: List<ProviderInfo>, extra: List<ProviderInfo>): List<ProviderInfo> {
+        if (extra.isEmpty()) return base
+        val enriched = base.map { p ->
+            if (!p.directUrl.isNullOrBlank()) return@map p
+            val svc = StreamingService.fromProvider(p.id, p.name)
+            val match = extra.firstOrNull { e ->
+                (svc != null && StreamingService.fromProvider(e.id, e.name) == svc) ||
+                    e.name.equals(p.name, ignoreCase = true)
+            }
+            if (match?.directUrl != null) p.copy(directUrl = match.directUrl) else p
+        }.toMutableList()
+        val existingServices = enriched.mapNotNull { StreamingService.fromProvider(it.id, it.name) }.toMutableSet()
+        val existingNames = enriched.map { it.name.lowercase() }.toMutableSet()
+        for (e in extra) {
+            val svc = StreamingService.fromProvider(e.id, e.name)
+            val already = (svc != null && svc in existingServices) || e.name.lowercase() in existingNames
+            if (!already) {
+                enriched += e
+                if (svc != null) existingServices += svc
+                existingNames += e.name.lowercase()
+            }
+        }
+        return enriched
+    }
+    return Market.entries.mapNotNull { market ->
+        val p = primByMarket[market]
+        val s = suppByMarket[market]
+        when {
+            p == null && s == null -> null
+            p == null -> s
+            s == null -> p
+            else -> p.copy(
+                link = p.link ?: s.link,
+                flatrate = mergeList(p.flatrate, s.flatrate),
+                free = mergeList(p.free, s.free),
+                rent = mergeList(p.rent, s.rent),
+                buy = mergeList(p.buy, s.buy),
+            )
+        }
+    }
 }
 
 /** TMDb include sezoane anunțate și episoade care încă nu au apărut. */

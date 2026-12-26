@@ -109,7 +109,7 @@ data class PersonSummary(
 
 data class StudioRef(val id: Long, val kind: StudioKind, val name: String, val logoUrl: String?)
 
-data class ProviderInfo(val id: Int, val name: String, val logoUrl: String?)
+data class ProviderInfo(val id: Int, val name: String, val logoUrl: String?, val directUrl: String? = null)
 
 data class MarketAvailability(
     val market: Market,

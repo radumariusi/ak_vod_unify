@@ -20,6 +20,7 @@ class CatalogPreferences @Inject constructor(@ApplicationContext context: Contex
     private val store = context.catalogStore
     private val languageKey = stringPreferencesKey("language")
     private val marketKey = stringPreferencesKey("market")
+    private val streamingAvailabilityKey = stringPreferencesKey("streaming_availability_api_key")
 
     val settings: Flow<CatalogSettings> = store.data
         .map { prefs ->
@@ -27,6 +28,7 @@ class CatalogPreferences @Inject constructor(@ApplicationContext context: Contex
                 language = prefs[languageKey]?.let { v -> ContentLanguage.entries.firstOrNull { it.name == v } }
                     ?: ContentLanguage.ROMANIAN,
                 market = prefs[marketKey]?.let { v -> Market.entries.firstOrNull { it.name == v } } ?: Market.RO,
+                streamingAvailabilityApiKey = prefs[streamingAvailabilityKey].orEmpty(),
             )
         }
         .distinctUntilChanged()
@@ -37,5 +39,12 @@ class CatalogPreferences @Inject constructor(@ApplicationContext context: Contex
 
     suspend fun setMarket(market: Market) {
         store.edit { it[marketKey] = market.name }
+    }
+
+    suspend fun setStreamingAvailabilityApiKey(key: String) {
+        val trimmed = key.trim()
+        store.edit {
+            if (trimmed.isEmpty()) it.remove(streamingAvailabilityKey) else it[streamingAvailabilityKey] = trimmed
+        }
     }
 }

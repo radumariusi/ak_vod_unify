@@ -49,19 +49,31 @@ object WatchOptionsBuilder {
         availability: List<MarketAvailability>,
         settings: PlaybackSettings,
         installed: Set<TargetApp>,
+        preferredLastApp: TargetApp? = null,
     ): WatchOptions {
         val all = available(availability, settings, installed)
         val mine = all.filter { it.installed }
         val standard = settings.defaultPlayerApp?.takeIf { it.isPlayer && it in installed }
         val players = TargetApp.players.filter { it in installed }.sortedBy { it != standard }
-        val recommended = mine.firstOrNull { it.app != null }
+        val lastService = preferredLastApp?.let { app -> mine.firstOrNull { it.app == app } }
+        val lastPlayer = preferredLastApp?.takeIf { lastService == null && it in players }
+        val recommendedService = when {
+            lastService != null -> lastService
+            lastPlayer != null -> null
+            else -> mine.firstOrNull { it.app != null }
+        }
+        val recommendedPlayer = when {
+            lastPlayer != null -> lastPlayer
+            recommendedService == null -> players.firstOrNull()
+            else -> null
+        }
         return WatchOptions(
             services = mine,
             elsewhere = if (mine.isEmpty()) all else emptyList(),
             players = players,
             missingPlayers = TargetApp.players.filter { it !in installed },
-            recommendedService = recommended,
-            recommendedPlayer = if (recommended == null) players.firstOrNull() else null,
+            recommendedService = recommendedService,
+            recommendedPlayer = recommendedPlayer,
         )
     }
 

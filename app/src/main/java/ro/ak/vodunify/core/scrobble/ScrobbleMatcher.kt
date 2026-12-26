@@ -137,7 +137,8 @@ object MatchRules {
     fun compatibleDuration(runtimeMs: Long?, reportedMs: Long?): Boolean {
         if (runtimeMs == null || runtimeMs <= 0L || reportedMs == null || reportedMs < 3 * 60_000L) return true
         val diff = kotlin.math.abs(runtimeMs - reportedMs)
-        return diff <= (maxOf(runtimeMs, reportedMs) * 0.50).toLong()
+        val maxAllowed = maxOf((maxOf(runtimeMs, reportedMs) * 0.30).toLong(), 12 * 60_000L)
+        return diff <= maxAllowed
     }
 }
 
@@ -347,6 +348,71 @@ class ScrobbleMatcher @Inject constructor(
     }
 
     /**
+     * Caută un episod după titlu doar în serialele locale urmărite / recente ale utilizatorului
+     * (evită apelurile Wikidata / discover când utilizatorul continuă un serial cunoscut).
+     */
+    suspend fun episodeInShows(
+        episodeTitle: String,
+        durationMs: Long?,
+        showIds: List<Long>,
+        region: String,
+    ): ScrobbleMatch? {
+        val title = episodeTitle.trim()
+        val ids = showIds.distinct().take(MAX_LOCAL_SHOWS)
+        if (title.length < 2 || ids.isEmpty()) return null
+        val key = "ep-local|$region|${durationMs?.div(60_000)}|${title.lowercase()}|${ids.joinToString(",")}"
+        memo[key]?.let { return it }
+        val found = mutableListOf<ScrobbleMatch>()
+        for (id in ids) {
+            val show = runCatching {
+                val details = tmdb.get("tv/$id", mapOf("language" to "en-US"), TmdbTitleDetails.serializer(), TmdbClient.LONG_TTL)
+                TvShow(details, TmdbListItem(id = details.id, name = details.name))
+            }.getOrNull() ?: continue
+            val m = findByName(show, title) ?: continue
+            if (MatchRules.compatibleDuration(m.runtimeMs, durationMs)) found += m
+        }
+        val result = disambiguateEpisodeMatches(found, durationMs)
+        if (result != null) memo[key] = result
+        return result
+    }
+
+    /**
+     * Fallback pentru filme pe servicii care trimit și episoade fără numele serialului (SkyShowtime / Peacock):
+     * acceptă un film doar dacă e disponibil pe serviciu în regiune, sau e foarte recent (ultimii 2 ani)
+     * și TMDb nu are încă date de streaming pentru acea regiune.
+     */
+    suspend fun matchMovieOnService(
+        guesses: List<TitleGuess>,
+        durationMs: Long?,
+        providerIds: Set<Int>,
+        region: String,
+    ): ScrobbleMatch? {
+        val candidate = match(guesses, durationMs) ?: return null
+        if (candidate.media.type != MediaType.MOVIE) return candidate
+        val tmdbId = candidate.media.ids.tmdb ?: return null
+        val regionProviders = runCatching {
+            tmdb.get("movie/$tmdbId/watch/providers", emptyMap(), TmdbWatchProviders.serializer(), TmdbClient.DEFAULT_TTL)
+        }.getOrNull()?.results?.get(region)
+        val streaming = regionProviders?.let { it.flatrate + it.ads + it.free }.orEmpty()
+        if (streaming.any { it.providerId in providerIds }) return candidate
+        val currentYear = java.time.LocalDate.now().year
+        val isRecent = candidate.media.year != null && candidate.media.year >= currentYear - 1
+        if (streaming.isEmpty() && isRecent) return candidate
+        return null
+    }
+
+    private fun disambiguateEpisodeMatches(found: List<ScrobbleMatch>, durationMs: Long?): ScrobbleMatch? = when {
+        found.size <= 1 -> found.firstOrNull()
+        durationMs == null -> null
+        else -> {
+            val sorted = found.sortedBy { kotlin.math.abs((it.runtimeMs ?: Long.MAX_VALUE / 2) - durationMs) }
+            val d0 = kotlin.math.abs((sorted[0].runtimeMs ?: Long.MAX_VALUE / 2) - durationMs)
+            val d1 = kotlin.math.abs((sorted[1].runtimeMs ?: Long.MAX_VALUE / 2) - durationMs)
+            sorted[0].takeIf { d1 - d0 >= 60_000L }
+        }
+    }
+
+    /**
      * Doar numele episodului, fără serial (Peacock trimite „Growing Pains”, iar ecranul lui nu se
      * poate citi). Wikidata știe ce seriale au un episod cu numele ăsta (cu id-ul TMDb); păstrăm doar
      * serialele disponibile pe serviciul aplicației ([providerIds] în [region]), apoi episodul din
@@ -390,22 +456,15 @@ class ScrobbleMatcher @Inject constructor(
                 TvShow(details, TmdbListItem(id = details.id, name = details.name))
             }.getOrNull() ?: continue
             val m = c.season?.let { sn ->
-                season(show.id, sn, "en-US")?.episodes?.let { pickEpisodeByName(it, title) }
-                    ?.let { episodeMatch(show, sn, it.episodeNumber, it.name, it.runtime) }
+                val languages = if (region == "RO") listOf("en-US", "ro-RO") else listOf("en-US")
+                languages.firstNotNullOfOrNull { lang ->
+                    season(show.id, sn, lang)?.episodes?.let { pickEpisodeByName(it, title) }
+                        ?.let { episodeMatch(show, sn, it.episodeNumber, it.name, it.runtime) }
+                }
             } ?: findByName(show, title) ?: continue
             if (MatchRules.compatibleDuration(m.runtimeMs, durationMs)) found += m
         }
-        val result = when {
-            found.size <= 1 -> found.firstOrNull()
-            durationMs == null -> null
-            else -> {
-                // Mai multe seriale: alegem durata clar cea mai apropiată (cel puțin 1 minut diferență).
-                val sorted = found.sortedBy { kotlin.math.abs((it.runtimeMs ?: Long.MAX_VALUE / 2) - durationMs) }
-                val d0 = kotlin.math.abs((sorted[0].runtimeMs ?: Long.MAX_VALUE / 2) - durationMs)
-                val d1 = kotlin.math.abs((sorted[1].runtimeMs ?: Long.MAX_VALUE / 2) - durationMs)
-                sorted[0].takeIf { d1 - d0 >= 60_000L }
-            }
-        }
+        val result = disambiguateEpisodeMatches(found, durationMs)
         if (result != null) {
             memo[key] = result
         } else if (!tracker.hadNetworkError) {
@@ -461,8 +520,12 @@ class ScrobbleMatcher @Inject constructor(
             val nextAir = details.nextEpisodeToAir?.airDate?.let { d -> runCatching { java.time.LocalDate.parse(d) }.getOrNull() }
             if (lastAir != null && lastAir.isBefore(from) && (nextAir == null || nextAir.isAfter(to))) continue
             val show = TvShow(details, TmdbListItem(id = details.id, name = details.name))
-            // Doar sezoanele care au putut avea episoade în fereastră (ultimele două).
-            val seasons = details.seasons.filter { it.seasonNumber > 0 }.sortedByDescending { it.seasonNumber }.take(2)
+            // Doar sezoanele care au putut avea episoade până la finalul ferestrei (ultimele patru).
+            val toStr = to.toString()
+            val seasons = details.seasons
+                .filter { it.seasonNumber > 0 && (it.airDate.isNullOrBlank() || it.airDate <= toStr) }
+                .sortedByDescending { it.seasonNumber }
+                .take(4)
             // SkyShowtime RO dă numele episodului în română („Mâna destinului”): căutăm și în ro-RO.
             val languages = if (region == "RO") listOf("en-US", "ro-RO") else listOf("en-US")
             for (sn in seasons) {
@@ -991,8 +1054,9 @@ class ScrobbleMatcher @Inject constructor(
         val LANGUAGES = listOf("ro-RO", "en-US")
         val FIND_BY_NAME_LANGUAGES = listOf("en-US", "ro-RO")
         const val MAX_SEASONS_SCANNED = 50
+        const val MAX_LOCAL_SHOWS = 25
         const val MAX_EPISODE_ONLY_SHOWS = 5
-        const val MAX_AIR_DATE_SHOWS = 30
+        const val MAX_AIR_DATE_SHOWS = 60
         private const val MAX_ALTERNATIVE_SHOWS = 8
         private const val MAX_ALTERNATIVE_MOVIES = 10
         const val MISS_TTL_MS = 10 * 60_000L

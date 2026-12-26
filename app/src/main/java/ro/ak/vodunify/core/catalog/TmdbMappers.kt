@@ -1,7 +1,9 @@
 package ro.ak.vodunify.core.catalog
 
+import ro.ak.vodunify.core.playback.StreamingService
 import ro.ak.vodunify.core.prefs.ContentLanguage
 import ro.ak.vodunify.core.prefs.Market
+import ro.ak.vodunify.core.tmdb.TmdbCompany
 import ro.ak.vodunify.core.tmdb.TmdbImage
 import ro.ak.vodunify.core.tmdb.TmdbImages
 import ro.ak.vodunify.core.tmdb.TmdbListItem
@@ -82,10 +84,27 @@ object TmdbMappers {
         buy = providers(region?.buy.orEmpty()),
     )
 
+    fun withNetworkFallback(
+        availability: List<MarketAvailability>,
+        networks: List<TmdbCompany>,
+    ): List<MarketAvailability> {
+        if (networks.isEmpty()) return availability
+        return availability.map { m ->
+            if (m.flatrate.isNotEmpty() || m.free.isNotEmpty()) return@map m
+            val inferred = networks.mapNotNull { net ->
+                val service = StreamingService.fromNetwork(net.id, m.market) ?: return@mapNotNull null
+                val providerId = service.tmdbProviderIds.firstOrNull() ?: return@mapNotNull null
+                service to ProviderInfo(providerId, service.displayName, TmdbImages.logo(net.logoPath))
+            }.distinctBy { it.first }.map { it.second }
+            if (inferred.isEmpty()) m else m.copy(flatrate = inferred)
+        }
+    }
+
     /** Disponibilitatea în RO și în US (fiecare serviciu se verifică apoi în biblioteca lui). */
     fun availabilityFor(details: TmdbTitleDetails): List<MarketAvailability> {
         val results = details.watchProviders?.results.orEmpty()
-        return Market.entries.map { availability(it, results[it.code]) }
+        val base = Market.entries.map { availability(it, results[it.code]) }
+        return withNetworkFallback(base, details.networks)
     }
 
     /**

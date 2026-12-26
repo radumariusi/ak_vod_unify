@@ -1,6 +1,8 @@
 package ro.ak.vodunify.ui.settings
 
 import ro.ak.vodunify.core.prefs.UiPrefs
+import ro.ak.vodunify.ui.calendar.CalendarMode
+import ro.ak.vodunify.ui.calendar.CalendarTab
 
 import ro.ak.vodunify.ui.components.OnOffDropdown
 import ro.ak.vodunify.ui.components.Dropdown
@@ -56,6 +58,8 @@ import ro.ak.vodunify.ui.components.readable
 fun CalendarSection(viewModel: CalendarSettingsViewModel = hiltViewModel()) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val monthRows by UiPrefs.calendarMonthRows.collectAsStateWithLifecycle()
+    val defaultTabName by UiPrefs.calendarDefaultTab.collectAsStateWithLifecycle()
+    val defaultModeName by UiPrefs.calendarDefaultMode.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val tvChannelSupported by viewModel.tvChannelSupported.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -73,6 +77,36 @@ fun CalendarSection(viewModel: CalendarSettingsViewModel = hiltViewModel()) {
     ) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Calendar", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Dropdown(
+                label = "Afișare implicită în Calendar",
+                value = CalendarTab.fromNameOrDefault(defaultTabName),
+                options = CalendarTab.entries,
+                optionLabel = { it.label },
+                onSelect = { UiPrefs.setCalendarDefaultTab(it.name) },
+                optionDetail = {
+                    when (it) {
+                        CalendarTab.ALL -> "Afișează filme și seriale în Azi, Zi, Săptămână, Lună și Următoare"
+                        CalendarTab.SHOWS -> "Afișează doar episoadele serialelor la deschiderea Calendarului"
+                        CalendarTab.MOVIES -> "Afișează doar lansările de filme la deschiderea Calendarului"
+                    }
+                },
+            )
+            Dropdown(
+                label = "Vedere implicită în Calendar",
+                value = CalendarMode.fromNameOrDefault(defaultModeName),
+                options = CalendarMode.entries,
+                optionLabel = { it.label },
+                onSelect = { UiPrefs.setCalendarDefaultMode(it.name) },
+                optionDetail = {
+                    when (it) {
+                        CalendarMode.TODAY -> "Deschide direct pe ziua curentă"
+                        CalendarMode.DAY -> "Deschide pe vederea pe zi"
+                        CalendarMode.WEEK -> "Deschide pe săptămâna curentă"
+                        CalendarMode.MONTH -> "Deschide pe luna curentă"
+                        CalendarMode.UPCOMING -> "Deschide pe lansările următoare (60 de zile)"
+                    }
+                },
+            )
             Dropdown(
                 label = "Săptămâni vizibile în Lună",
                 value = monthRows,
