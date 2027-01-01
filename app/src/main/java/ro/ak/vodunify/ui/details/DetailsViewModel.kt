@@ -26,6 +26,7 @@ import ro.ak.vodunify.BuildConfig
 import ro.ak.vodunify.core.catalog.CatalogItem
 import ro.ak.vodunify.core.catalog.CatalogRepository
 import ro.ak.vodunify.core.catalog.Episode
+import ro.ak.vodunify.core.catalog.EpisodeDetails
 import ro.ak.vodunify.core.catalog.MarketAvailability
 import ro.ak.vodunify.core.catalog.TitleCollection
 import ro.ak.vodunify.core.catalog.mediaKey
@@ -224,6 +225,69 @@ class DetailsViewModel private constructor(
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Date live OMDb (inclusiv voturi IMDb și BoxOffice), partajând cache-ul de 24h al lui OmdbClient. */
+    val liveOmdbExtras: StateFlow<OmdbExtras?> = state
+        .map { (it as? LoadState.Data)?.value?.imdbId?.takeIf { id -> id.isNotBlank() } }
+        .distinctUntilChanged()
+        .flatMapLatest { imdbId ->
+            if (imdbId == null) {
+                flowOf<OmdbExtras?>(null)
+            } else {
+                flow<OmdbExtras?> {
+                    emit(withContext(Dispatchers.IO) { runCatching { calendar.titleOmdbExtras(imdbId) }.getOrNull() })
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val _episodeDetails = MutableStateFlow<Pair<Episode, LoadState<EpisodeDetails>>?>(null)
+    val episodeDetails: StateFlow<Pair<Episode, LoadState<EpisodeDetails>>?> = _episodeDetails.asStateFlow()
+    private var episodeDetailsJob: Job? = null
+
+    fun openEpisodeDetails(details: TitleDetails, episode: Episode) {
+        episodeDetailsJob?.cancel()
+        _episodeDetails.value = episode to LoadState.Loading
+        val s = currentSettings
+        episodeDetailsJob = viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                loadCatching { catalog.episodeDetails(details.item.id, episode.season, episode.number, s) }
+            }
+            if (loaded is LoadState.Data) {
+                val base = loaded.value.copy(imdbRating = episode.imdbRating)
+                _episodeDetails.value = episode to LoadState.Data(base)
+                val omdb = withContext(Dispatchers.IO) {
+                    runCatching {
+                        calendar.episodeOmdbDetails(details.imdbId, base.imdbId, episode.season, episode.number)
+                    }.getOrNull()
+                }
+                if (omdb != null) {
+                    val betterOverview = when {
+                        base.overview.isBlank() && !omdb.plot.isNullOrBlank() -> omdb.plot
+                        base.overview.length < 80 && !omdb.plot.isNullOrBlank() && omdb.plot.length > base.overview.length + 40 ->
+                            "${base.overview}\n\n${omdb.plot}"
+                        else -> base.overview
+                    }
+                    _episodeDetails.value = episode to LoadState.Data(
+                        base.copy(
+                            overview = betterOverview,
+                            imdbId = base.imdbId ?: omdb.imdbId,
+                            imdbRating = omdb.imdbRating ?: base.imdbRating,
+                            imdbVotes = if (omdb.imdbVotes > 0) omdb.imdbVotes else base.imdbVotes,
+                            rated = omdb.rated ?: base.rated,
+                        ),
+                    )
+                }
+            } else {
+                _episodeDetails.value = episode to loaded
+            }
+        }
+    }
+
+    fun closeEpisodeDetails() {
+        episodeDetailsJob?.cancel()
+        _episodeDetails.value = null
+    }
 
     fun loadMoreRecommendations() {
         val current = _recsPaging.value

@@ -179,5 +179,12 @@ class PlaybackTest {
         val withNoLast = WatchOptionsBuilder.build(availability, settings, installed, preferredLastApp = null)
         assertEquals("Disney+ (RO)", withNoLast.recommendedService?.label)
         assertNull(withNoLast.recommendedPlayer)
+
+        // Fallback după numele de pachet pentru variante ale playerului
+        val resolvedPkg = TargetApp.byPackage("com.debridstream.tv.beta")
+        assertEquals(TargetApp.DEBRID_STREAM, resolvedPkg)
+        val viaResolvedPkg = WatchOptionsBuilder.build(availability, settings, installed, preferredLastApp = resolvedPkg)
+        assertNull(viaResolvedPkg.recommendedService)
+        assertEquals(TargetApp.DEBRID_STREAM, viaResolvedPkg.recommendedPlayer)
     }
 }

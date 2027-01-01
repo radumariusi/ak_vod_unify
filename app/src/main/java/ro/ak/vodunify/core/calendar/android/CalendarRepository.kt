@@ -259,6 +259,25 @@ class CalendarRepository @Inject constructor(
     suspend fun episodeImdbRatings(seriesImdbId: String, season: Int): Map<Int, Double> =
         omdb.seasonRatings(seriesImdbId, season, omdbKey(prefs.settings.first()))
 
+    /** Datele extinse OMDb ale unui titlu (inclusiv voturi IMDb și BoxOffice), din cache-ul comun. */
+    suspend fun titleOmdbExtras(imdbId: String): ro.ak.vodunify.core.calendar.omdb.OmdbExtras? {
+        val key = omdbKey(prefs.settings.first())
+        if (key.isBlank() || imdbId.isBlank()) return null
+        return omdb.extras(imdbId, key)
+    }
+
+    /** Detaliile extinse OMDb ale unui episod (`plot=full`, voturi IMDb, rating). */
+    suspend fun episodeOmdbDetails(
+        seriesImdbId: String?,
+        episodeImdbId: String?,
+        season: Int,
+        episode: Int,
+    ): ro.ak.vodunify.core.calendar.omdb.OmdbEpisodeExtras? {
+        val key = omdbKey(prefs.settings.first())
+        if (key.isBlank()) return null
+        return omdb.episodeDetails(seriesImdbId, episodeImdbId, season, episode, key)
+    }
+
     /**
      * Nota IMDb a unui titlu („tt…”) prin OMDb, cu cheia din Setări → Calendar (sau secretul OMDB_API_KEY).
      * [answered] = OMDb a răspuns (titlul fără notă e un răspuns); false fără cheie, după limită sau fără rețea.

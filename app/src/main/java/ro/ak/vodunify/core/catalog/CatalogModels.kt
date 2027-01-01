@@ -145,6 +145,44 @@ data class Episode(
     val imdbRating: Double? = null,
 )
 
+data class EpisodeDetails(
+    val season: Int,
+    val number: Int,
+    val name: String,
+    val overview: String,
+    val stillUrl: String?,
+    val stills: List<String> = emptyList(),
+    val airDate: String? = null,
+    val runtimeMinutes: Int? = null,
+    val productionCode: String? = null,
+    val tmdbRating: Double? = null,
+    val tmdbVotes: Int? = null,
+    val imdbId: String? = null,
+    val imdbRating: Double? = null,
+    val imdbVotes: Int = 0,
+    val rated: String? = null,
+    val directors: List<PersonSummary> = emptyList(),
+    val writers: List<PersonSummary> = emptyList(),
+    val otherCrew: List<PersonSummary> = emptyList(),
+    val guestStars: List<PersonSummary> = emptyList(),
+    val cast: List<PersonSummary> = emptyList(),
+)
+
+data class PersonPhoto(
+    val thumbUrl: String,
+    val fullUrl: String,
+    val year: Int? = null,
+    val caption: String? = null,
+    val source: String = "tmdb",
+)
+
+data class PersonEnrichment(
+    val heightCm: Int? = null,
+    val nationality: String? = null,
+    val awards: List<String> = emptyList(),
+    val datedPhotos: List<PersonPhoto> = emptyList(),
+)
+
 data class Season(val number: Int, val name: String, val overview: String, val episodes: List<Episode>)
 
 data class TitleVideo(
@@ -189,6 +227,16 @@ data class TitleDetails(
     val collectionId: Long? = null,
     val collectionName: String? = null,
     val collection: TitleCollection? = null,
+    val releaseDate: String? = null,
+    val lastAirDate: String? = null,
+    val budget: Long? = null,
+    val revenue: Long? = null,
+    val productionCountries: List<String> = emptyList(),
+    val spokenLanguages: List<String> = emptyList(),
+    val originalLanguage: String? = null,
+    val showType: String? = null,
+    val keywords: List<String> = emptyList(),
+    val networkNames: List<String> = emptyList(),
 )
 
 /** Biblioteca unui serviciu, independent de aplicațiile instalate. */
@@ -247,6 +295,10 @@ data class PersonDetails(
     val credits: List<CatalogItem> = movies + shows,
     /** Filmografia separată pe categorii (Actor, Regizor, Scenarist, Producător etc.). */
     val creditGroups: List<PersonCreditGroup> = emptyList(),
+    val alsoKnownAs: List<String> = emptyList(),
+    val imdbId: String? = null,
+    val wikidataId: String? = null,
+    val photos: List<PersonPhoto> = emptyList(),
 )
 
 data class StudioDetails(

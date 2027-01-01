@@ -231,4 +231,65 @@ class LocalUpNextTest {
         assertEquals(4, item.episode)
         assertEquals("Capitolul 4", item.episodeTitle)
     }
+
+    @Test
+    fun localUpNextEmitsRewatchBadgeAndSupportsSkip() = runTest {
+        val oldBase = 1_000_000L
+        val now = oldBase + 30L * 24 * 60 * 60 * 1000L
+        val summaries = mapOf("tv:tmdb:200" to SeriesSummary("Serial 200", 200L, "tt200", 4, 1, 2, now))
+        val watches = listOf(
+            watchEvent(200L, 1, 1, oldBase),
+            watchEvent(200L, 1, 2, oldBase + 100),
+            watchEvent(200L, 2, 1, oldBase + 200),
+            watchEvent(200L, 2, 2, oldBase + 300),
+            watchEvent(200L, 1, 2, now),
+        )
+        val details = mapOf(
+            200L to showDetails(
+                200L,
+                "Serial 200",
+                listOf(
+                    SeasonSummary(1, "Sezonul 1", 2, 2020, "2020-01-01"),
+                    SeasonSummary(2, "Sezonul 2", 2, 2021, "2021-01-01"),
+                    SeasonSummary(3, "Sezonul 3", 2, 2022, "2022-01-01"),
+                ),
+                EpisodeAir(3, 1, "Unwatched", "2022-01-01"),
+            ),
+        )
+        val seasons = mapOf(
+            (200L to 2) to Season(2, "S2", "", listOf(Episode(2, 1, "Reîntoarcerea", "", null, "2021-01-01", 45))),
+            (200L to 3) to Season(3, "S3", "", listOf(Episode(3, 1, "Nou", "", null, "2022-01-01", 45))),
+        )
+
+        val rewatchItems = LocalUpNext.compute(
+            seriesSummaries = summaries,
+            latestWatches = watches,
+            activeContinueKeys = emptySet(),
+            hiddenTitles = emptyMap(),
+            today = today,
+            dispatcher = Dispatchers.Unconfined,
+            loadDetails = { details[it] },
+            loadSeason = { id, s -> seasons[id to s] },
+        )
+        assertEquals(1, rewatchItems.size)
+        assertTrue(rewatchItems[0].isRewatch)
+        assertEquals("S02E01 · Revizionare · Reîntoarcerea", rewatchItems[0].subtitle)
+        assertEquals("S03E01", rewatchItems[0].unwatchedNextCode)
+
+        val skippedItems = LocalUpNext.compute(
+            seriesSummaries = summaries,
+            latestWatches = watches,
+            activeContinueKeys = emptySet(),
+            hiddenTitles = emptyMap(),
+            today = today,
+            dispatcher = Dispatchers.Unconfined,
+            rewatchSkips = mapOf("tv:tmdb:200" to now),
+            loadDetails = { details[it] },
+            loadSeason = { id, s -> seasons[id to s] },
+        )
+        assertEquals(1, skippedItems.size)
+        assertFalse(skippedItems[0].isRewatch)
+        assertEquals("S03E01 · Nou", skippedItems[0].subtitle)
+        assertNull(skippedItems[0].unwatchedNextCode)
+    }
 }

@@ -301,7 +301,12 @@ private fun WideCard(
         showFocusBorder = showFocusBorder,
         focusRequester = focusRequester,
         // OK ținut apăsat: meniul titlului (Lista mea, văzut, scoate din Continuă vizionarea…).
-        onLongClick = { item.asCatalogItem()?.let(actions.titleMenu) },
+        onLongClick = {
+            item.asCatalogItem()?.let { catalogItem ->
+                if (item.isRewatch) actions.titleMenuForRewatch(catalogItem, item.unwatchedNextCode)
+                else actions.titleMenu(catalogItem)
+            }
+        },
         onPlay = {
             item.asCatalogItem()?.let { catalogItem ->
                 if (item.season != null && item.episode != null) {

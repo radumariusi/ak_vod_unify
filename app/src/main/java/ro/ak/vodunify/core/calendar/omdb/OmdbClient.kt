@@ -35,12 +35,21 @@ internal data class OmdbRatingEntry(
 internal data class OmdbResponse(
     @SerialName("Response") val response: String = "False",
     @SerialName("Error") val error: String? = null,
+    val imdbID: String? = null,
     val imdbRating: String? = null,
     val imdbVotes: String? = null,
     @SerialName("Ratings") val ratings: List<OmdbRatingEntry> = emptyList(),
     @SerialName("Metascore") val metascore: String? = null,
     @SerialName("Rated") val rated: String? = null,
     @SerialName("Awards") val awards: String? = null,
+    @SerialName("BoxOffice") val boxOffice: String? = null,
+    @SerialName("Country") val country: String? = null,
+    @SerialName("Language") val language: String? = null,
+    @SerialName("Released") val released: String? = null,
+    @SerialName("Plot") val plot: String? = null,
+    @SerialName("Director") val director: String? = null,
+    @SerialName("Writer") val writer: String? = null,
+    @SerialName("Actors") val actors: String? = null,
 )
 
 data class OmdbExtras(
@@ -50,6 +59,19 @@ data class OmdbExtras(
     val metacritic: Int? = null,
     val rated: String? = null,
     val awards: String? = null,
+    val boxOffice: String? = null,
+)
+
+data class OmdbEpisodeExtras(
+    val imdbId: String? = null,
+    val imdbRating: Double? = null,
+    val imdbVotes: Int = 0,
+    val rated: String? = null,
+    val plot: String? = null,
+    val director: String? = null,
+    val writer: String? = null,
+    val actors: String? = null,
+    val released: String? = null,
 )
 
 @Serializable
@@ -88,7 +110,9 @@ class OmdbClient(
     private val inFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightRating = ConcurrentHashMap<String, InFlightEntry<OmdbEntry?>>()
     private val inFlightSeason = ConcurrentHashMap<String, InFlightEntry<Map<Int, Double>>>()
+    private val inFlightEpisode = ConcurrentHashMap<String, InFlightEntry<OmdbEpisodeExtras?>>()
     private val cache = ConcurrentHashMap<String, Pair<Long, OmdbEntry?>>()
+    private val episodeCache = ConcurrentHashMap<String, Pair<Long, OmdbEpisodeExtras?>>()
     /** Cheia oprită (cheie greșită / limita zilnică) și până când; după o oră încercăm din nou. */
     @Volatile private var blockedKey: String? = null
     @Volatile private var blockedAt: Long = 0L
@@ -238,6 +262,66 @@ class OmdbClient(
         }
     }
 
+    /** Detalii stil IMDb pentru un episod anume (cu `plot=full`), prin id-ul IMDb al episodului sau sezon+număr. */
+    suspend fun episodeDetails(
+        seriesImdbId: String?,
+        episodeImdbId: String?,
+        season: Int,
+        episode: Int,
+        apiKey: String,
+    ): OmdbEpisodeExtras? {
+        if (apiKey.isBlank() || blocked(apiKey)) return null
+        val epId = episodeImdbId?.trim()?.takeIf { it.isNotBlank() }
+        val showId = seriesImdbId?.trim()?.takeIf { it.isNotBlank() }
+        if (epId == null && showId == null) return null
+        val cacheKey = epId ?: "$showId:$season:$episode"
+        episodeCache[cacheKey]?.let { (at, value) -> if (now() - at < ttlMillis) return value }
+        return coalesce(inFlightEpisode, "$apiKey|$cacheKey") {
+            if (blocked(apiKey)) return@coalesce null
+            episodeCache[cacheKey]?.let { (at, value) -> if (now() - at < ttlMillis) return@coalesce value }
+            val url = base.newBuilder().apply {
+                if (epId != null) {
+                    addQueryParameter("i", epId)
+                } else {
+                    addQueryParameter("i", showId)
+                    addQueryParameter("Season", season.toString())
+                    addQueryParameter("Episode", episode.toString())
+                }
+                addQueryParameter("plot", "full")
+                addQueryParameter("apikey", apiKey)
+            }.build()
+            val response = try {
+                http.newCall(Request.Builder().url(url).get().build()).readResponse { r ->
+                    if (r.code == 401) {
+                        block(apiKey)
+                        return@readResponse null
+                    }
+                    if (!r.isSuccessful) return@readResponse null
+                    json.decodeFromString(OmdbResponse.serializer(), r.body?.string().orEmpty())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: return@coalesce null
+            if (response.response != "True") {
+                val error = response.error.orEmpty()
+                if (error.contains("limit", ignoreCase = true) || error.contains("key", ignoreCase = true)) {
+                    block(apiKey)
+                    return@coalesce null
+                }
+                if (!error.contains("not found", ignoreCase = true) && !error.contains("incorrect", ignoreCase = true)) {
+                    return@coalesce null
+                }
+                episodeCache[cacheKey] = now() to null
+                return@coalesce null
+            }
+            val parsed = parseEpisodeExtras(response)
+            episodeCache[cacheKey] = now() to parsed
+            parsed
+        }
+    }
+
     companion object {
         internal fun parseSeason(response: OmdbSeasonResponse): Map<Int, Double> =
             response.episodes.mapNotNull { e ->
@@ -273,7 +357,8 @@ class OmdbClient(
             val mc = parseMetacritic(response)
             val rated = parseRated(response.rated)
             val awards = parseAwards(response.awards)
-            if (rating == null && rt == null && mc == null && rated == null && awards == null) return null
+            val boxOffice = cleanOmdbText(response.boxOffice)
+            if (rating == null && rt == null && mc == null && rated == null && awards == null && boxOffice == null) return null
             return OmdbExtras(
                 imdbRating = rating,
                 imdbVotes = votes,
@@ -281,8 +366,39 @@ class OmdbClient(
                 metacritic = mc,
                 rated = rated,
                 awards = awards,
+                boxOffice = boxOffice,
             )
         }
+
+        internal fun parseEpisodeExtras(response: OmdbResponse): OmdbEpisodeExtras? {
+            if (response.response != "True") return null
+            val id = cleanOmdbText(response.imdbID)
+            val rating = response.imdbRating?.toDoubleOrNull()
+            val votes = response.imdbVotes?.replace(",", "")?.toIntOrNull() ?: 0
+            val rated = parseRated(response.rated)
+            val plot = cleanOmdbText(response.plot)
+            val director = cleanOmdbText(response.director)
+            val writer = cleanOmdbText(response.writer)
+            val actors = cleanOmdbText(response.actors)
+            val released = cleanOmdbText(response.released)
+            if (id == null && rating == null && rated == null && plot == null && director == null && writer == null && actors == null) {
+                return null
+            }
+            return OmdbEpisodeExtras(
+                imdbId = id,
+                imdbRating = rating,
+                imdbVotes = votes,
+                rated = rated,
+                plot = plot,
+                director = director,
+                writer = writer,
+                actors = actors,
+                released = released,
+            )
+        }
+
+        private fun cleanOmdbText(raw: String?): String? =
+            raw?.trim()?.takeIf { it.isNotBlank() && !it.equals("N/A", ignoreCase = true) }
 
         private fun parseRottenTomatoes(response: OmdbResponse): Int? =
             response.ratings

@@ -161,6 +161,7 @@ fun AppNavigation(incomingIntent: Intent? = null) {
     val actions = remember(nav, titleMenu, discoverNavigator) {
         CatalogActions(
             titleMenu = titleMenu::open,
+            titleMenuForRewatch = titleMenu::openRewatch,
             playTitle = { item -> titleMenu.playItem(item) },
             playEpisode = { item, season, episode, episodeTitle ->
                 titleMenu.playItem(item, season, episode, episodeTitle)
@@ -185,7 +186,12 @@ fun AppNavigation(incomingIntent: Intent? = null) {
     val trailerKey by titleMenu.trailerKey.collectAsStateWithLifecycle()
     LaunchedEffect(watchRequest) {
         watchRequest?.let { target ->
-            chooser.open(target.request, target.availability, direct = target.direct)
+            chooser.open(
+                request = target.request,
+                availability = target.availability,
+                direct = target.direct,
+                preferredAppPackage = target.preferredAppPackage,
+            )
             titleMenu.consumeWatchRequest()
         }
     }

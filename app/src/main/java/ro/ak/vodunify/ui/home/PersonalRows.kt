@@ -58,6 +58,8 @@ data class PersonalItem(
     val season: Int? = null,
     val episode: Int? = null,
     val episodeTitle: String? = null,
+    val isRewatch: Boolean = false,
+    val unwatchedNextCode: String? = null,
 ) {
     /** Titlul ca element de catalog (pentru meniul rapid de la OK ținut apăsat). */
     fun asCatalogItem(): CatalogItem? = tmdbId?.let {

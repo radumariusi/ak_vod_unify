@@ -99,6 +99,10 @@ data class ShowProgress(
     val next: MediaRef?,
     val lastWatchedAt: Instant?,
     val source: String,
+    /** True dacă „Următorul episod” indică un episod deja văzut mai demult (mod revizionare). */
+    val isRewatch: Boolean = false,
+    /** Primul episod nevăzut de după ultimul vizionat, când [isRewatch] e activ. */
+    val firstUnwatchedNext: MediaRef? = null,
 )
 
 /** Contul conectat la o sursă. */

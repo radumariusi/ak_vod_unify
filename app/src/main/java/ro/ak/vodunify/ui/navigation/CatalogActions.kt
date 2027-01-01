@@ -15,6 +15,8 @@ data class CatalogActions(
     val openDiagnostics: () -> Unit = {},
     /** Meniul rapid al unui titlu (apăsare lungă pe poster): Lista mea, văzut, pagina titlului. */
     val titleMenu: (CatalogItem) -> Unit = {},
+    /** Meniul rapid pentru un card aflat în mod Revizionare (cu codul primului episod nevăzut, dacă există). */
+    val titleMenuForRewatch: (CatalogItem, String?) -> Unit = { _, _ -> },
     val playTitle: (CatalogItem) -> Unit = {},
     val playEpisode: (CatalogItem, Int, Int, String?) -> Unit = { item, _, _, _ -> playTitle(item) },
     val openWatchChooser: (CatalogItem) -> Unit = {},

@@ -65,6 +65,7 @@ class TitleMenuViewModel @Inject constructor(
         val request: PlaybackRequest,
         val availability: List<MarketAvailability>,
         val direct: Boolean,
+        val preferredAppPackage: String? = null,
     )
 
     private val controller = TitleMenuController(
@@ -75,6 +76,7 @@ class TitleMenuViewModel @Inject constructor(
         removeFromContinueWatching = { key -> tracking.removeFromContinueWatching(key) },
         markSeries = { item, watched -> seriesMarker.mark(item.id, item.title, item.year, null, watched) },
         loadDetails = { kind, id -> resolveDetails(kind, id) },
+        skipRewatch = { key -> tracking.skipRewatch(key) },
     )
 
     /** „Titlu greșit”: lista de variante cu același nume (null = închisă). */
@@ -132,8 +134,11 @@ class TitleMenuViewModel @Inject constructor(
     val trailerUrl: StateFlow<String?> = controller.trailerUrl
     val trailerKey: StateFlow<String?> = controller.trailerKey
     val confirmUnwatchSeries: StateFlow<CatalogItem?> = controller.confirmUnwatchSeries
+    internal val rewatchInfo: StateFlow<TitleMenuController.RewatchMenuInfo?> = controller.rewatchInfo
 
     fun open(item: CatalogItem) = controller.open(item)
+    fun openRewatch(item: CatalogItem, unwatchedNextCode: String?) = controller.openRewatch(item, unwatchedNextCode)
+    fun skipRewatch() = controller.skipRewatch()
     fun close() = controller.close()
     fun toggleList() = controller.toggleList()
     fun toggleWatched() = controller.toggleWatched()
@@ -179,9 +184,15 @@ internal class TitleMenuController(
     private val removeFromContinueWatching: suspend (String) -> Unit,
     private val markSeries: suspend (CatalogItem, Boolean) -> Int,
     private val loadDetails: suspend (TitleKind, Long) -> TitleDetails,
+    private val skipRewatch: (String) -> Unit = {},
 ) {
+    data class RewatchMenuInfo(val unwatchedNextCode: String?)
+
     private val _item = MutableStateFlow<CatalogItem?>(null)
     val item: StateFlow<CatalogItem?> = _item.asStateFlow()
+
+    private val _rewatchInfo = MutableStateFlow<RewatchMenuInfo?>(null)
+    val rewatchInfo: StateFlow<RewatchMenuInfo?> = _rewatchInfo.asStateFlow()
 
     val state: StateFlow<TitleTrackState?> = _item
         .flatMapLatest { it?.let { i -> titleState(i.mediaKey) } ?: flowOf(null) }
@@ -206,11 +217,31 @@ internal class TitleMenuController(
 
     fun open(item: CatalogItem) {
         _confirmUnwatchSeries.value = null
+        _rewatchInfo.value = null
         _item.value = item
+    }
+
+    fun openRewatch(item: CatalogItem, unwatchedNextCode: String?) {
+        _confirmUnwatchSeries.value = null
+        _rewatchInfo.value = RewatchMenuInfo(unwatchedNextCode)
+        _item.value = item
+    }
+
+    fun skipRewatch() {
+        val i = _item.value ?: return
+        val info = _rewatchInfo.value
+        close()
+        skipRewatch(i.mediaKey)
+        _message.value = if (!info?.unwatchedNextCode.isNullOrBlank()) {
+            "„${i.title}”: sărit la ${info?.unwatchedNextCode}"
+        } else {
+            "Revizionare oprită pentru „${i.title}”"
+        }
     }
 
     fun close() {
         _confirmUnwatchSeries.value = null
+        _rewatchInfo.value = null
         _item.value = null
     }
 
@@ -386,6 +417,7 @@ fun TitleMenuHost(viewModel: TitleMenuViewModel, onOpen: (TitleKind, Long) -> Un
     val message by viewModel.message.collectAsStateWithLifecycle()
     val fix by viewModel.fix.collectAsStateWithLifecycle()
     val confirmUnwatch by viewModel.confirmUnwatchSeries.collectAsStateWithLifecycle()
+    val rewatchInfo by viewModel.rewatchInfo.collectAsStateWithLifecycle()
     val context = LocalContext.current
     LaunchedEffect(message) {
         message?.let {
@@ -428,6 +460,15 @@ fun TitleMenuHost(viewModel: TitleMenuViewModel, onOpen: (TitleKind, Long) -> Un
                 if (state?.resume != null) {
                     OutlinedButton(onClick = viewModel::removeFromContinue, modifier = Modifier.fillMaxWidth()) {
                         Text("Scoate din Continuă vizionarea")
+                    }
+                }
+                val rewatch = rewatchInfo
+                if (i.kind == TitleKind.TV && rewatch != null) {
+                    val label = rewatch.unwatchedNextCode?.takeIf { it.isNotBlank() }
+                        ?.let { "Sari la episoadele nevăzute ($it)" }
+                        ?: "Oprește revizionarea"
+                    OutlinedButton(onClick = viewModel::skipRewatch, modifier = Modifier.fillMaxWidth()) {
+                        Text(label)
                     }
                 }
                 if (i.kind == TitleKind.MOVIE) {
