@@ -146,10 +146,87 @@ data class TmdbImage(
     @SerialName("file_path") val filePath: String,
     @SerialName("iso_639_1") val language: String? = null,
     @SerialName("vote_average") val voteAverage: Double? = null,
+    val width: Int = 0,
+    val height: Int = 0,
 )
 
 @Serializable
 data class TmdbImageList(val logos: List<TmdbImage> = emptyList())
+
+@Serializable
+data class TmdbSpokenLanguage(
+    @SerialName("iso_639_1") val code: String = "",
+    @SerialName("english_name") val englishName: String = "",
+    val name: String = "",
+)
+
+@Serializable
+data class TmdbKeyword(
+    val id: Long = 0,
+    val name: String = "",
+)
+
+@Serializable
+data class TmdbKeywordsEnvelope(
+    val keywords: List<TmdbKeyword> = emptyList(),
+    val results: List<TmdbKeyword> = emptyList(),
+)
+
+@Serializable
+data class TmdbPersonExternalIds(
+    @SerialName("imdb_id") val imdbId: String? = null,
+    @SerialName("wikidata_id") val wikidataId: String? = null,
+)
+
+@Serializable
+data class TmdbPersonImageList(
+    val profiles: List<TmdbImage> = emptyList(),
+)
+
+@Serializable
+data class TmdbTaggedImage(
+    @SerialName("file_path") val filePath: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val media: TmdbListItem? = null,
+)
+
+@Serializable
+data class TmdbTaggedImagePage(
+    val results: List<TmdbTaggedImage> = emptyList(),
+)
+
+@Serializable
+data class TmdbEpisodeCredits(
+    val cast: List<TmdbCast> = emptyList(),
+    val crew: List<TmdbCrew> = emptyList(),
+    @SerialName("guest_stars") val guestStars: List<TmdbCast> = emptyList(),
+)
+
+@Serializable
+data class TmdbEpisodeImages(
+    val stills: List<TmdbImage> = emptyList(),
+)
+
+@Serializable
+data class TmdbEpisodeDetails(
+    val id: Long,
+    @SerialName("episode_number") val episodeNumber: Int,
+    @SerialName("season_number") val seasonNumber: Int,
+    val name: String? = null,
+    val overview: String? = null,
+    @SerialName("still_path") val stillPath: String? = null,
+    @SerialName("air_date") val airDate: String? = null,
+    val runtime: Int? = null,
+    @SerialName("vote_average") val voteAverage: Double? = null,
+    @SerialName("vote_count") val voteCount: Int? = null,
+    @SerialName("production_code") val productionCode: String? = null,
+    val crew: List<TmdbCrew> = emptyList(),
+    @SerialName("guest_stars") val guestStars: List<TmdbCast> = emptyList(),
+    val credits: TmdbEpisodeCredits? = null,
+    @SerialName("external_ids") val externalIds: TmdbExternalIds? = null,
+    val images: TmdbEpisodeImages? = null,
+)
 
 @Serializable
 data class TmdbSeasonSummary(
@@ -210,6 +287,10 @@ data class TmdbTitleDetails(
     val videos: TmdbVideoList? = null,
     val images: TmdbImageList? = null,
     @SerialName("belongs_to_collection") val belongsToCollection: TmdbCollectionRef? = null,
+    val budget: Long? = null,
+    val revenue: Long? = null,
+    @SerialName("spoken_languages") val spokenLanguages: List<TmdbSpokenLanguage> = emptyList(),
+    val keywords: TmdbKeywordsEnvelope? = null,
 )
 
 @Serializable
@@ -263,6 +344,9 @@ data class TmdbPersonDetails(
     @SerialName("profile_path") val profilePath: String? = null,
     @SerialName("known_for_department") val knownForDepartment: String? = null,
     @SerialName("combined_credits") val combinedCredits: TmdbCombinedCredits? = null,
+    @SerialName("also_known_as") val alsoKnownAs: List<String> = emptyList(),
+    @SerialName("external_ids") val externalIds: TmdbPersonExternalIds? = null,
+    val images: TmdbPersonImageList? = null,
 )
 
 @Serializable

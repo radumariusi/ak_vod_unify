@@ -17,6 +17,7 @@ import ro.ak.vodunify.core.prefs.ContentLanguage
 import ro.ak.vodunify.core.tmdb.CachedValue
 import ro.ak.vodunify.core.tmdb.TmdbClient
 import ro.ak.vodunify.core.tmdb.TmdbCollectionDetails
+import ro.ak.vodunify.core.tmdb.TmdbEpisodeDetails
 import ro.ak.vodunify.core.tmdb.TmdbGenreList
 import ro.ak.vodunify.core.tmdb.TmdbImages
 import ro.ak.vodunify.core.tmdb.TmdbListItem
@@ -28,12 +29,14 @@ import ro.ak.vodunify.core.tmdb.TmdbImageList
 import ro.ak.vodunify.core.prefs.Market
 import ro.ak.vodunify.core.tmdb.TmdbSeasonDetails
 import ro.ak.vodunify.core.tmdb.TmdbStudioDetails
+import ro.ak.vodunify.core.tmdb.TmdbTaggedImagePage
 import ro.ak.vodunify.core.tmdb.TmdbTitleDetails
 import ro.ak.vodunify.core.tmdb.TmdbWatchProviders
 import ro.ak.vodunify.core.tmdb.TmdbUnauthorizedException
 import ro.ak.vodunify.core.tracking.SeriesMarker
 import java.text.Normalizer
 import java.time.LocalDate
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -394,7 +397,7 @@ class CatalogRepository @Inject constructor(
 
     private fun detailsParams(settings: CatalogSettings): Map<String, String?> {
         val append = buildList {
-            add("credits"); add("watch/providers"); add("recommendations"); add("external_ids"); add("videos"); add("images")
+            add("credits"); add("watch/providers"); add("recommendations"); add("external_ids"); add("videos"); add("images"); add("keywords")
         }.joinToString(",")
         return mapOf(
             "language" to settings.apiLanguage,
@@ -537,6 +540,16 @@ class CatalogRepository @Inject constructor(
             videos = videos,
             collectionId = dto.belongsToCollection?.id,
             collectionName = dto.belongsToCollection?.name,
+            releaseDate = (if (isMovie) dto.releaseDate else dto.firstAirDate)?.takeIf { it.isNotBlank() },
+            lastAirDate = dto.lastAirDate?.takeIf { it.isNotBlank() },
+            budget = dto.budget?.takeIf { it > 0L },
+            revenue = dto.revenue?.takeIf { it > 0L },
+            productionCountries = mapProductionCountries(dto),
+            spokenLanguages = mapSpokenLanguages(dto),
+            originalLanguage = dto.originalLanguage?.takeIf { it.isNotBlank() }?.let(::roLanguageName),
+            showType = dto.type?.takeIf { it.isNotBlank() },
+            keywords = mapKeywords(dto),
+            networkNames = dto.networks.map { it.name }.filter { it.isNotBlank() }.distinct(),
         )
     }
 
@@ -645,10 +658,36 @@ class CatalogRepository @Inject constructor(
         )
     }
 
+    /** Detalii complete despre un episod (distribuție, guest stars, echipă, cadre, id IMDb). */
+    suspend fun episodeDetails(tvId: Long, season: Int, episode: Int, settings: CatalogSettings): EpisodeDetails {
+        val dto = tmdb.get(
+            "tv/$tvId/season/$season/episode/$episode",
+            mapOf(
+                "language" to settings.apiLanguage,
+                "append_to_response" to "credits,external_ids,images",
+            ),
+            TmdbEpisodeDetails.serializer(),
+            TmdbClient.LONG_TTL,
+        )
+        val overview = TmdbMappers.cleanOverview(dto.overview) ?: if (settings.language == ContentLanguage.ROMANIAN) {
+            runCatching {
+                tmdb.get(
+                    "tv/$tvId/season/$season/episode/$episode",
+                    mapOf("language" to "en-US"),
+                    TmdbEpisodeDetails.serializer(),
+                    TmdbClient.LONG_TTL,
+                ).overview.let(TmdbMappers::cleanOverview)
+            }.getOrNull().orEmpty()
+        } else {
+            ""
+        }
+        return mapEpisodeDetails(dto, overview)
+    }
+
     // ---------- Persoane și studiouri ----------
 
     private fun personParams(settings: CatalogSettings): Map<String, String?> =
-        mapOf("language" to settings.apiLanguage, "append_to_response" to "combined_credits")
+        mapOf("language" to settings.apiLanguage, "append_to_response" to "combined_credits,images,external_ids")
 
     private fun mapPersonDetails(dto: TmdbPersonDetails, bio: String, settings: CatalogSettings): PersonDetails {
         val credits = dto.combinedCredits
@@ -661,6 +700,24 @@ class CatalogRepository @Inject constructor(
         val all = (credits?.cast.orEmpty() + credits?.crew.orEmpty())
             .sortedByDescending { it.popularity ?: 0.0 }
         val items = TmdbMappers.items(all, settings.language).distinctBy { it.mediaKey }
+        val alsoKnownAs = dto.alsoKnownAs
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals(dto.name, ignoreCase = true) && isLatinText(it) }
+            .distinct()
+            .take(4)
+        val profilePaths = buildList {
+            dto.profilePath?.takeIf { it.isNotBlank() }?.let(::add)
+            dto.images?.profiles.orEmpty()
+                .sortedByDescending { it.voteAverage ?: 0.0 }
+                .map { it.filePath }
+                .filter { it.isNotBlank() }
+                .forEach(::add)
+        }.distinct().take(20)
+        val photos = profilePaths.mapNotNull { path ->
+            val thumb = TmdbImages.profileLarge(path) ?: return@mapNotNull null
+            val full = TmdbImages.url("original", path) ?: thumb
+            PersonPhoto(thumbUrl = thumb, fullUrl = full, year = null, caption = "Portret", source = "tmdb")
+        }
         return PersonDetails(
             id = dto.id,
             name = dto.name,
@@ -674,7 +731,22 @@ class CatalogRepository @Inject constructor(
             shows = items.filter { it.kind == TitleKind.TV },
             credits = items,
             creditGroups = groups,
+            alsoKnownAs = alsoKnownAs,
+            imdbId = dto.externalIds?.imdbId?.takeIf { it.isNotBlank() },
+            wikidataId = dto.externalIds?.wikidataId?.takeIf { it.isNotBlank() },
+            photos = photos,
         )
+    }
+
+    /** Cadre din filme și seriale în care apare persoana (cu anul și titlul producției). */
+    suspend fun personTaggedPhotos(personId: Long): List<PersonPhoto> {
+        val page = tmdb.get(
+            "person/$personId/tagged_images",
+            emptyMap(),
+            TmdbTaggedImagePage.serializer(),
+            TmdbClient.LONG_TTL,
+        )
+        return mapTaggedPersonPhotos(page.results)
     }
 
     /** Detaliile persoanei din cache-ul local (inclusiv expirate), pentru afișare instantanee. */
@@ -1494,3 +1566,130 @@ private fun TmdbTitleDetails.seasonSummaries() = seasons.filter { it.episodeCoun
             season.airDate,
         )
     }
+
+private val RO_DISPLAY_LOCALE = Locale("ro", "RO")
+
+internal fun roCountryName(code: String): String {
+    val clean = code.trim().uppercase(Locale.US)
+    if (clean.length != 2) return code.trim()
+    val display = runCatching { Locale("", clean).getDisplayCountry(RO_DISPLAY_LOCALE) }.getOrNull()
+    return display?.takeIf { it.isNotBlank() && !it.equals(clean, ignoreCase = true) } ?: clean
+}
+
+internal fun roLanguageName(code: String): String {
+    val clean = code.trim().lowercase(Locale.US)
+    if (clean.isBlank()) return ""
+    val display = runCatching { Locale(clean).getDisplayLanguage(RO_DISPLAY_LOCALE) }.getOrNull()
+    return display?.takeIf { it.isNotBlank() && !it.equals(clean, ignoreCase = true) }
+        ?.replaceFirstChar { it.titlecase(RO_DISPLAY_LOCALE) }
+        ?: clean.uppercase(Locale.US)
+}
+
+internal fun mapProductionCountries(dto: TmdbTitleDetails): List<String> {
+    val codes = dto.productionCountries.map { it.code }.ifEmpty { dto.originCountry }
+    return codes.map(::roCountryName).filter { it.isNotBlank() }.distinct().take(6)
+}
+
+internal fun mapSpokenLanguages(dto: TmdbTitleDetails): List<String> =
+    dto.spokenLanguages.mapNotNull { lang ->
+        val code = lang.code.trim()
+        when {
+            code.isNotBlank() -> roLanguageName(code)
+            lang.englishName.isNotBlank() -> lang.englishName
+            else -> lang.name.takeIf { it.isNotBlank() }
+        }
+    }.filter { it.isNotBlank() }.distinct().take(6)
+
+internal fun mapKeywords(dto: TmdbTitleDetails): List<String> {
+    val env = dto.keywords ?: return emptyList()
+    return (env.keywords + env.results)
+        .map { it.name.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .take(12)
+}
+
+internal fun isLatinText(text: String): Boolean =
+    text.any { it.isLetter() } && text.all { ch ->
+        ch.code <= 0x024F || ch.isWhitespace() || !ch.isLetter()
+    }
+
+internal fun mapEpisodeDetails(dto: TmdbEpisodeDetails, overview: String): EpisodeDetails {
+    val allCrew = (dto.credits?.crew.orEmpty() + dto.crew)
+        .distinctBy { Triple(it.id, it.name, it.job) }
+    val directors = allCrew
+        .filter { it.job.equals("Director", ignoreCase = true) }
+        .map { PersonSummary(it.id, it.name, TmdbImages.profile(it.profilePath), "Regie") }
+        .take(8)
+    val writerJobs = setOf("writer", "teleplay", "story", "screenplay")
+    val writers = allCrew
+        .filter { it.job?.lowercase(Locale.US) in writerJobs }
+        .map { PersonSummary(it.id, it.name, TmdbImages.profile(it.profilePath), translateCrewJob(it.job)) }
+        .take(10)
+    val otherCrewJobs = setOf("director of photography", "editor", "original music composer", "music", "production design")
+    val otherCrew = allCrew
+        .filter { it.job?.lowercase(Locale.US) in otherCrewJobs }
+        .map { PersonSummary(it.id, it.name, TmdbImages.profile(it.profilePath), translateCrewJob(it.job)) }
+        .take(6)
+    val guestStars = (dto.credits?.guestStars.orEmpty() + dto.guestStars)
+        .distinctBy { Triple(it.id, it.name, it.character) }
+        .sortedBy { it.order }
+        .take(30)
+        .map { PersonSummary(it.id, it.name, TmdbImages.profile(it.profilePath), it.character) }
+    val cast = dto.credits?.cast.orEmpty()
+        .distinctBy { Triple(it.id, it.name, it.character) }
+        .sortedBy { it.order }
+        .take(30)
+        .map { PersonSummary(it.id, it.name, TmdbImages.profile(it.profilePath), it.character) }
+    val stills = buildList {
+        dto.stillPath?.takeIf { it.isNotBlank() }?.let(::add)
+        dto.images?.stills.orEmpty().map { it.filePath }.filter { it.isNotBlank() }.forEach(::add)
+    }.distinct().take(10).mapNotNull { TmdbImages.url("w780", it) }
+
+    return EpisodeDetails(
+        season = dto.seasonNumber,
+        number = dto.episodeNumber,
+        name = dto.name?.takeIf { it.isNotBlank() } ?: "Episodul ${dto.episodeNumber}",
+        overview = overview,
+        stillUrl = dto.stillPath?.let { TmdbImages.url("w780", it) } ?: stills.firstOrNull(),
+        stills = stills,
+        airDate = dto.airDate?.takeIf { it.isNotBlank() },
+        runtimeMinutes = dto.runtime?.takeIf { it > 0 },
+        productionCode = dto.productionCode?.takeIf { it.isNotBlank() },
+        tmdbRating = dto.voteAverage?.takeIf { it > 0 },
+        tmdbVotes = dto.voteCount?.takeIf { it > 0 },
+        imdbId = dto.externalIds?.imdbId?.takeIf { it.isNotBlank() },
+        directors = directors,
+        writers = writers,
+        otherCrew = otherCrew,
+        guestStars = guestStars,
+        cast = cast,
+    )
+}
+
+private fun translateCrewJob(job: String?): String = when (job?.lowercase(Locale.US)) {
+    "director" -> "Regie"
+    "writer" -> "Scenariu"
+    "teleplay" -> "Scenariu TV"
+    "story" -> "Poveste"
+    "screenplay" -> "Scenariu"
+    "director of photography" -> "Imagine"
+    "editor" -> "Montaj"
+    "original music composer", "music" -> "Muzică"
+    "production design" -> "Scenografie"
+    else -> job.orEmpty()
+}
+
+internal fun mapTaggedPersonPhotos(items: List<ro.ak.vodunify.core.tmdb.TmdbTaggedImage>): List<PersonPhoto> =
+    items.mapNotNull { img ->
+        val path = img.filePath.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val media = img.media
+        val year = TmdbMappers.year(media?.releaseDate ?: media?.firstAirDate)
+        val title = (media?.title ?: media?.name)?.takeIf { it.isNotBlank() }
+        val thumb = TmdbImages.url("w500", path) ?: return@mapNotNull null
+        val full = TmdbImages.url("original", path) ?: thumb
+        PersonPhoto(thumbUrl = thumb, fullUrl = full, year = year, caption = title, source = "tmdb_tagged")
+    }
+        .distinctBy { it.thumbUrl }
+        .sortedWith(compareByDescending<PersonPhoto> { it.year ?: Int.MIN_VALUE })
+        .take(16)

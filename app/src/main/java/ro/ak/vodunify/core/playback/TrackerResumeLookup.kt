@@ -21,7 +21,7 @@ class TrackerResumeLookup @Inject constructor(
             return ResumeInfo.Manual.copy(appPackage = tracking.lastAppForPartialTitle(titleKey))
         }
         // Punctul reconciliat: cel mai recent din toate sursele, fără cele terminate între timp.
-        val point = tracking.reconcileNow().resume
+        val point = tracking.cachedOrReconcileNow().resume
             .filter { it.titleKey == titleKey }
             .map { it.winner }
             .filter { request.type != PlaybackRequest.Type.EPISODE || (it.ref.season == request.season && it.ref.episode == request.episode) }
@@ -31,6 +31,8 @@ class TrackerResumeLookup @Inject constructor(
             } else {
                 ResumeInfo.Manual
             }
+        val appPackage = point.appPackage?.takeIf { it.isNotBlank() }
+            ?: tracking.lastAppForPartialTitle(titleKey)
         return ResumeEstimator.fromProgress(
             progress = point.progress,
             runtimeMinutes = request.runtimeMinutes,
@@ -39,7 +41,7 @@ class TrackerResumeLookup @Inject constructor(
             // Poziția setată de tine e exactă: nu mai e estimată din procent.
             exactPositionMs = point.positionMs?.takeIf { point.source == LOCAL_SOURCE },
             local = point.source == LOCAL_SOURCE,
-        ).copy(appPackage = point.appPackage)
+        ).copy(appPackage = appPackage)
     }
 
     override suspend fun sync(request: PlaybackRequest): ResumeInfo {

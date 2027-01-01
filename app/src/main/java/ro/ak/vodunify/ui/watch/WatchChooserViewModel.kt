@@ -79,12 +79,27 @@ class WatchChooserViewModel @Inject constructor(
 
     private var loadJob: Job? = null
 
-    private data class AvailableApps(val options: WatchOptions, val launches: Map<TargetApp, ResolvedLaunch>)
-
     /** Pornește direct pe serviciul tău (sau playerul standard); lista apare doar dacă nu se poate. */
-    fun play(request: PlaybackRequest, availability: List<MarketAvailability>) = open(request, availability, direct = true)
+    fun play(
+        request: PlaybackRequest,
+        availability: List<MarketAvailability>,
+        preferredApp: TargetApp? = null,
+        preferredAppPackage: String? = null,
+    ) = open(
+        request = request,
+        availability = availability,
+        direct = true,
+        preferredApp = preferredApp,
+        preferredAppPackage = preferredAppPackage,
+    )
 
-    fun open(request: PlaybackRequest, availability: List<MarketAvailability>, direct: Boolean = false) {
+    fun open(
+        request: PlaybackRequest,
+        availability: List<MarketAvailability>,
+        direct: Boolean = false,
+        preferredApp: TargetApp? = null,
+        preferredAppPackage: String? = null,
+    ) {
         loadJob?.cancel()
         _state.value = ChooserState(request, direct = direct)
         loadJob = viewModelScope.launch {
@@ -92,22 +107,28 @@ class WatchChooserViewModel @Inject constructor(
                 readOrNull {
                     val settings = withTimeoutOrNull(750) { readOrNull { prefs.settings.first() } } ?: PlaybackSettings()
                     val apps = resolver.installedApps()
-                    val options = WatchOptionsBuilder.build(availability, settings, apps.keys)
+                    val explicitPreferred = preferredApp?.takeIf { it in apps.keys }
+                        ?: preferredAppPackage?.takeIf { it.isNotBlank() }?.let { pkg ->
+                            apps.entries.firstOrNull { it.value.packageName == pkg }?.key
+                                ?: TargetApp.byPackage(pkg)?.takeIf { it in apps.keys }
+                        }
+                    val options = WatchOptionsBuilder.build(availability, settings, apps.keys, preferredLastApp = explicitPreferred)
                     val targets = (options.services.mapNotNull { it.app } + options.players).distinct()
                     val directUrls = options.services.mapNotNull { svc ->
                         val app = svc.app ?: return@mapNotNull null
                         val url = svc.provider.directUrl?.takeIf { !svc.usesPreferredPlayer && it.isNotBlank() } ?: return@mapNotNull null
                         app to url
                     }.toMap()
-                    AvailableApps(options, resolveAll(targets.mapNotNull(apps::get), request, directUrls))
+                    Triple(options, resolveAll(targets.mapNotNull(apps::get), request, directUrls), explicitPreferred)
                 }
             }
             val resumeTask = async(Dispatchers.Default) { readOrNull { resumeLookup.current(request) } }
             val modeTask = async { readOrNull { publisher.settings.first().active.mode } }
 
-            val apps = appsTask.awaitFor(2_500)
-            val options = apps?.options ?: WatchOptionsBuilder.build(emptyList(), PlaybackSettings(), emptySet())
-            val launches = apps?.launches.orEmpty()
+            val appsBundle = appsTask.awaitFor(2_500)
+            val options = appsBundle?.first ?: WatchOptionsBuilder.build(emptyList(), PlaybackSettings(), emptySet())
+            val launches = appsBundle?.second.orEmpty()
+            val explicitPreferred = appsBundle?.third
             // Lista este gata imediat ce știm aplicațiile; minutul și profilul se completează separat.
             val initialResume = if (direct) resumeTask.awaitFor(750) ?: ResumeInfo.Manual else ResumeInfo.Manual
             _state.update {
@@ -116,16 +137,17 @@ class WatchChooserViewModel @Inject constructor(
                     options = options,
                     launches = launches,
                     resume = initialResume,
-                    appsUnavailable = apps == null,
+                    appsUnavailable = appsBundle == null,
                 )
             }
             if (direct) {
                 val service = options.recommendedService
                 val serviceApp = service?.app
                 val player = options.recommendedPlayer
-                // Continui standard în aplicația în care ai văzut ultima dată (dacă e printre variante).
-                val last = initialResume.appPackage?.let { pkg ->
+                // Continui standard în aplicația afișată pe buton sau în ultima în care ai văzut.
+                val last = explicitPreferred ?: initialResume.appPackage?.let { pkg ->
                     launches.entries.firstOrNull { it.value.installed.packageName == pkg }?.key
+                        ?: TargetApp.byPackage(pkg)?.takeIf { it in launches.keys }
                 }
                 val lastService = last?.let { app -> options.services.firstOrNull { it.app == app && it.installed } }
                 when {

@@ -196,6 +196,8 @@ private fun DetailsContent(
     val progress by viewModel.showProgress.collectAsStateWithLifecycle()
     val watch by viewModel.watchOptions.collectAsStateWithLifecycle()
     val track by viewModel.trackState.collectAsStateWithLifecycle()
+    val episodeDetailsState by viewModel.episodeDetails.collectAsStateWithLifecycle()
+    val actions = LocalCatalogActions.current
     val watchedEpisodes = if (connected) progress?.watched.orEmpty() else emptySet()
     var showingEpisodes by rememberSaveable(details.item.mediaKey) { mutableStateOf(false) }
     var backFromEpisodes by rememberSaveable(details.item.mediaKey) { mutableStateOf(false) }
@@ -228,7 +230,14 @@ private fun DetailsContent(
                 onToggle = { ep -> viewModel.toggleEpisode(details, ep) },
                 onMarkUpTo = { ep -> viewModel.markUpToEpisode(details, ep) },
                 onToggleSeason = { n, seen -> viewModel.toggleSeason(details, n, seen) },
-                onPlay = { ep -> chooser.play(details.playbackRequest(ep), details.availability) },
+                onPlay = { ep ->
+                    chooser.play(
+                        details.playbackRequest(ep),
+                        details.availability,
+                        preferredApp = watch?.recommendedService?.app ?: watch?.recommendedPlayer,
+                    )
+                },
+                onEpisodeDetails = { ep -> viewModel.openEpisodeDetails(details, ep) },
                 message = viewModel.message.collectAsStateWithLifecycle().value,
                 onBack = {
                     showingEpisodes = false
@@ -245,11 +254,40 @@ private fun DetailsContent(
                 progress = progress,
                 focusEpisodes = backFromEpisodes,
                 onFocused = { backFromEpisodes = false },
-                onPlay = { chooser.play(details.playbackRequest(), details.availability) },
+                onPlay = {
+                    chooser.play(
+                        details.playbackRequest(),
+                        details.availability,
+                        preferredApp = watch?.recommendedService?.app ?: watch?.recommendedPlayer,
+                    )
+                },
                 onChoose = { chooser.open(details.playbackRequest(), details.availability) },
                 onEpisodes = { showingEpisodes = true },
             )
         }
+    }
+    episodeDetailsState?.let { (ep, loadState) ->
+        EpisodeDetailsDialog(
+            showTitle = details.item.title,
+            episode = ep,
+            loadState = loadState,
+            watched = EpisodeNumber(ep.season, ep.number) in watchedEpisodes,
+            canMark = connected,
+            onPlay = {
+                viewModel.closeEpisodeDetails()
+                chooser.play(
+                    details.playbackRequest(ep),
+                    details.availability,
+                    preferredApp = watch?.recommendedService?.app ?: watch?.recommendedPlayer,
+                )
+            },
+            onToggleWatched = { viewModel.toggleEpisode(details, ep) },
+            onOpenPerson = { personId ->
+                viewModel.closeEpisodeDetails()
+                actions.openPerson(personId)
+            },
+            onDismiss = viewModel::closeEpisodeDetails,
+        )
     }
 }
 
@@ -272,7 +310,9 @@ private fun Overview(
     val message by viewModel.message.collectAsStateWithLifecycle()
     val recs by viewModel.recsPaging.collectAsStateWithLifecycle()
     val omdbExtras by viewModel.omdbExtras.collectAsStateWithLifecycle()
+    val liveOmdbExtras by viewModel.liveOmdbExtras.collectAsStateWithLifecycle()
     val playbackSettings by viewModel.playbackSettings.collectAsStateWithLifecycle()
+    var showingMoreDetails by rememberSaveable(details.item.mediaKey) { mutableStateOf(false) }
     val compact = spec.isTv
     val btnPad = if (spec.isTv) PaddingValues(horizontal = 14.dp, vertical = 7.dp) else ButtonDefaults.ContentPadding
     val primaryFocus = remember { FocusRequester() }
@@ -415,6 +455,13 @@ private fun Overview(
                                 }
                             }
                             TrailerButton(details, compact = compact, contentPadding = btnPad)
+                            OutlinedButton(
+                                onClick = { showingMoreDetails = true },
+                                compact = compact,
+                                contentPadding = btnPad,
+                            ) {
+                                Text(if (compact) "Mai multe" else "Mai multe detalii", maxLines = 1, softWrap = false)
+                            }
                         }
                         if (track != null || progress != null || message != null || busy) {
                             Column(Modifier.padding(horizontal = spec.screenPadding), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -427,7 +474,7 @@ private fun Overview(
                                 if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                             }
                         }
-                        InfoLines(details, omdbExtras, Modifier.padding(horizontal = spec.screenPadding))
+                        InfoLines(details, omdbExtras, liveOmdbExtras, Modifier.padding(horizontal = spec.screenPadding))
                         if (spec.isTv) AttributionNote()
                     }
                 }
@@ -482,6 +529,14 @@ private fun Overview(
                 if (!spec.isTv) item(key = "attribution", contentType = "attribution") { AttributionNote() }
             }
         }
+    }
+    if (showingMoreDetails) {
+        TitleMoreDetailsDialog(
+            details = details,
+            omdbExtras = omdbExtras,
+            liveOmdbExtras = liveOmdbExtras,
+            onDismiss = { showingMoreDetails = false },
+        )
     }
 }
 
@@ -885,11 +940,17 @@ private fun ServiceBadge(logo: String?, label: String, modifier: Modifier = Modi
     }
 }
 
-private fun metaLine(d: TitleDetails): String = listOfNotNull(
-    d.item.year?.toString(),
+internal fun metaLine(d: TitleDetails): String = listOfNotNull(
+    if (d.item.kind == TitleKind.TV) {
+        formatYearRange(d.releaseDate, d.lastAirDate, d.status) ?: d.item.year?.toString()
+    } else {
+        d.item.year?.toString()
+    },
     d.item.kind.label,
     d.runtimeMinutes?.takeIf { it > 0 }?.let { m -> if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m" },
     d.seasonCount?.let { if (it == 1) "1 sezon" else "$it sezoane" },
+    if (d.item.kind == TitleKind.TV) d.episodeCount?.takeIf { it > 0 }?.let { "$it ep." } else null,
+    if (d.item.kind == TitleKind.TV) translateShowStatus(d.status) else null,
 ).joinToString(" · ")
 
 private fun trackSummary(isMovie: Boolean, state: TitleTrackState?, progress: ShowProgress?): String? {
@@ -904,23 +965,45 @@ private fun trackSummary(isMovie: Boolean, state: TitleTrackState?, progress: Sh
     }
     if (!isMovie && progress != null && progress.aired > 0) {
         parts += "Văzute ${progress.completed} din ${progress.aired} episoade"
-        progress.next?.let { n -> parts += "Urmează S%02dE%02d".format(n.season, n.episode) }
+        progress.next?.let { n ->
+            val nextLabel = "Urmează S%02dE%02d".format(java.util.Locale.US, n.season, n.episode)
+            parts += if (progress.isRewatch) "$nextLabel (Revizionare)" else nextLabel
+        }
     }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 
-/** Regia, scenariul, creatorii, studiourile și premiile (ca „Informații” din AK VOD Hub), pe două coloane. */
+/** Regia, scenariul, creatorii, studiourile, premiile și datele esențiale de producție, pe două coloane. */
 @Composable
-private fun InfoLines(details: TitleDetails, omdbExtras: OmdbExtras?, modifier: Modifier = Modifier) {
+private fun InfoLines(
+    details: TitleDetails,
+    omdbExtras: OmdbExtras?,
+    liveOmdbExtras: OmdbExtras? = null,
+    modifier: Modifier = Modifier,
+) {
     val isTv = layoutSpec().isTv
-    val awards = omdbExtras?.awards?.trim()?.takeIf { it.isNotBlank() }
-    val lines = remember(details.crew, details.studios) {
+    val awards = (liveOmdbExtras?.awards ?: omdbExtras?.awards)?.trim()?.takeIf { it.isNotBlank() }
+    val lines = remember(details.crew, details.studios, details.productionCountries, details.budget, details.revenue, details.networkNames, liveOmdbExtras?.boxOffice) {
         val list = details.crew
             .groupBy { it.role.orEmpty() }
             .filterKeys { it.isNotBlank() }
             .map { (role, people) -> role to people.take(3).joinToString(", ") { it.name } }
             .toMutableList()
         details.studios.takeIf { it.isNotEmpty() }?.let { s -> list += "Studiouri" to s.take(3).joinToString(", ") { it.name } }
+        details.productionCountries.takeIf { it.isNotEmpty() }?.let { c ->
+            list += "Țară" to c.take(2).joinToString(", ")
+        }
+        if (details.item.kind == TitleKind.MOVIE) {
+            val budget = formatMoneyShort(details.budget)
+            val rev = formatMoneyShort(details.revenue) ?: liveOmdbExtras?.boxOffice
+            if (budget != null || rev != null) {
+                val label = if (budget != null && rev != null) "Buget / Încasări" else if (budget != null) "Buget" else "Încasări"
+                val value = listOfNotNull(budget, rev).joinToString(" / ")
+                list += label to value
+            }
+        } else if (details.networkNames.isNotEmpty()) {
+            list += "Rețea" to details.networkNames.take(2).joinToString(", ")
+        }
         list
     }
     if (awards == null && lines.isEmpty()) return
@@ -977,6 +1060,7 @@ private fun EpisodesPane(
     onMarkUpTo: (Episode) -> Unit,
     onToggleSeason: (Int, Boolean) -> Unit,
     onPlay: (Episode) -> Unit,
+    onEpisodeDetails: (Episode) -> Unit,
     message: String?,
     onBack: () -> Unit,
 ) {
@@ -1002,7 +1086,7 @@ private fun EpisodesPane(
         Column(Modifier.fillMaxSize().padding(horizontal = spec.screenPadding, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onBack) { Text("Înapoi la fișă") }
             Dropdown("Sezonul", current, seasons, ::seasonLabel, { onSelectSeason(it.number) })
-            SeasonEpisodes(current, episodes, watched, next, resume, canMark, onToggle, onMarkUpTo, onToggleSeason, onPlay, message, Modifier.weight(1f))
+            SeasonEpisodes(current, episodes, watched, next, resume, canMark, onToggle, onMarkUpTo, onToggleSeason, onPlay, onEpisodeDetails, message, Modifier.weight(1f))
         }
         return
     }
@@ -1035,7 +1119,7 @@ private fun EpisodesPane(
                 }
             }
         }
-        SeasonEpisodes(current, episodes, watched, next, resume, canMark, onToggle, onMarkUpTo, onToggleSeason, onPlay, message, Modifier.weight(0.72f))
+        SeasonEpisodes(current, episodes, watched, next, resume, canMark, onToggle, onMarkUpTo, onToggleSeason, onPlay, onEpisodeDetails, message, Modifier.weight(0.72f))
     }
 }
 
@@ -1077,6 +1161,7 @@ private fun SeasonEpisodes(
     onMarkUpTo: (Episode) -> Unit,
     onToggleSeason: (Int, Boolean) -> Unit,
     onPlay: (Episode) -> Unit,
+    onEpisodeDetails: (Episode) -> Unit,
     message: String?,
     modifier: Modifier,
 ) {
@@ -1106,7 +1191,7 @@ private fun SeasonEpisodes(
                 Text("Nu există episoade listate pentru acest sezon.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 key(episodes.value.number) {
-                    EpisodeList(episodes.value.episodes, watched, next, resume, canMark, onToggle, onMarkUpTo, onPlay)
+                    EpisodeList(episodes.value.episodes, watched, next, resume, canMark, onToggle, onMarkUpTo, onPlay, onEpisodeDetails)
                 }
             }
         }
@@ -1143,6 +1228,7 @@ private fun EpisodeList(
     onToggle: (Episode) -> Unit,
     onMarkUpTo: (Episode) -> Unit,
     onPlay: (Episode) -> Unit,
+    onEpisodeDetails: (Episode) -> Unit,
 ) {
     val spec = layoutSpec()
     // Focusul intră pe următorul episod de văzut (sau pe primul).
@@ -1184,6 +1270,7 @@ private fun EpisodeList(
         val isWatched = EpisodeNumber(ep.season, ep.number) in watched
         val options = buildList {
             add(ChoiceOption("Redă"))
+            add(ChoiceOption("Detalii episod"))
             if (canMark) {
                 add(ChoiceOption(if (isWatched) "Marchează nevăzut" else "Marchează văzut"))
                 add(ChoiceOption("Marchează văzut până la E%02d".format(ep.number)))
@@ -1196,8 +1283,9 @@ private fun EpisodeList(
             onPick = { index ->
                 when (index) {
                     0 -> onPlay(ep)
-                    1 -> onToggle(ep)
-                    2 -> onMarkUpTo(ep)
+                    1 -> onEpisodeDetails(ep)
+                    2 -> onToggle(ep)
+                    3 -> onMarkUpTo(ep)
                 }
             },
             onDismiss = { menuEpisode = null },

@@ -649,9 +649,9 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             initialSnapshot.join()
             _resumeHydrated.first { it }
-            combine(tracking.reconciled, tracking.hiddenTitles, prefs.settings, reload) { view, hidden, settings, r ->
-                UpNextInput(view, hidden, settings, r)
-            }.distinctUntilChanged().collectLatest { (view, hidden, settings, _) ->
+            combine(tracking.reconciled, tracking.hiddenTitles, tracking.rewatchSkips, prefs.settings, reload) { view, hidden, skips, settings, r ->
+                UpNextInput(view, hidden, skips, settings, r)
+            }.distinctUntilChanged().collectLatest { (view, hidden, skips, settings, _) ->
                 if (!catalog.isConfigured) return@collectLatest
                 val activeContinueKeys = buildSet {
                     view.localContinueWatching.forEach { add(it.ref.mediaKey) }
@@ -666,6 +666,7 @@ class HomeViewModel @Inject constructor(
                     latestWatches = view.latestWatches,
                     activeContinueKeys = activeContinueKeys,
                     hiddenTitles = hidden,
+                    rewatchSkips = skips,
                     loadDetails = { tmdbId ->
                         val key = "$tmdbId:${settings.apiLanguage}"
                         upNextDetailsCache[key] ?: runCatching {
@@ -754,6 +755,7 @@ class HomeViewModel @Inject constructor(
     private data class UpNextInput(
         val view: ReconciledView,
         val hidden: Map<String, Long>,
+        val rewatchSkips: Map<String, Long>,
         val settings: CatalogSettings,
         val reloadCount: Int,
     )

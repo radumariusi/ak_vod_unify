@@ -42,6 +42,7 @@ object LocalUpNext {
         hiddenTitles: Map<String, Long>,
         today: LocalDate = LocalDate.now(),
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        rewatchSkips: Map<String, Long> = emptyMap(),
         loadDetails: suspend (Long) -> TitleDetails?,
         loadSeason: suspend (Long, Int) -> Season?,
     ): List<PersonalItem> = computeWithCompleted(
@@ -51,6 +52,7 @@ object LocalUpNext {
         hiddenTitles = hiddenTitles,
         today = today,
         dispatcher = dispatcher,
+        rewatchSkips = rewatchSkips,
         loadDetails = loadDetails,
         loadSeason = loadSeason,
     ).items
@@ -62,6 +64,7 @@ object LocalUpNext {
         hiddenTitles: Map<String, Long>,
         today: LocalDate = LocalDate.now(),
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        rewatchSkips: Map<String, Long> = emptyMap(),
         loadDetails: suspend (Long) -> TitleDetails?,
         loadSeason: suspend (Long, Int) -> Season?,
     ): Result = withContext(dispatcher) {
@@ -109,7 +112,8 @@ object LocalUpNext {
                                     if (e.ref.mediaKey == showRef.titleKey) e
                                     else e.copy(ref = e.ref.copy(mediaKey = showRef.titleKey))
                                 }
-                            val progress = LocalProgress.show(showRef, showWatches, airedCounts, LOCAL_SOURCE)
+                            val skippedAt = listOfNotNull(rewatchSkips[key], rewatchSkips[mediaKey]).maxOrNull()
+                            val progress = LocalProgress.show(showRef, showWatches, airedCounts, LOCAL_SOURCE, rewatchSkippedAt = skippedAt)
                             val next = progress.next
                             if (next == null) {
                                 if (progress.aired > 0 && progress.completed >= progress.aired) {
@@ -125,12 +129,20 @@ object LocalUpNext {
                             if (!isAired(ep.airDate, today)) return@withPermit null
 
                             val code = "S%02dE%02d".format(s, e)
+                            val unwatchedNextCode = progress.firstUnwatchedNext?.let { u ->
+                                if (u.season != null && u.episode != null) "S%02dE%02d".format(u.season, u.episode) else null
+                            }
+                            val subtitle = if (progress.isRewatch) {
+                                listOfNotNull(code, "Revizionare", ep.name.takeIf { it.isNotBlank() }).joinToString(" · ")
+                            } else {
+                                listOfNotNull(code, ep.name.takeIf { it.isNotBlank() }).joinToString(" · ")
+                            }
                             PersonalItem(
                                 key = "upnext:$mediaKey:s${s}e${e}",
                                 kind = TitleKind.TV,
                                 tmdbId = tmdbId,
                                 title = details.item.title,
-                                subtitle = listOfNotNull(code, ep.name.takeIf { it.isNotBlank() }).joinToString(" · "),
+                                subtitle = subtitle,
                                 backdropUrl = ep.stillUrl ?: details.item.backdropUrl,
                                 posterUrl = details.item.posterUrl,
                                 progress = null,
@@ -144,6 +156,8 @@ object LocalUpNext {
                                 season = s,
                                 episode = e,
                                 episodeTitle = ep.name,
+                                isRewatch = progress.isRewatch,
+                                unwatchedNextCode = unwatchedNextCode,
                             )
                         }
                     } catch (e: CancellationException) {

@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flowOn
@@ -91,11 +92,17 @@ class TrackingRepository @Inject constructor(
     private val registry: ConnectorRegistry,
     private val dao: TrackingDao,
     private val hidden: HiddenTitles,
+    private val rewatchSkipsStore: RewatchSkips,
     private val db: VodDatabase,
     private val tombstones: SyncTombstoneStore,
 ) {
     /** Titlurile scoase de mână din Lista mea (vezi [HiddenTitles]). */
     val hiddenTitles: StateFlow<Map<String, Long>> get() = hidden.all
+
+    /** Serialele pentru care utilizatorul a sărit revizionarea (vezi [RewatchSkips]). */
+    val rewatchSkips: StateFlow<Map<String, Long>> get() = rewatchSkipsStore.all
+
+    fun skipRewatch(mediaKey: String) = rewatchSkipsStore.skip(mediaKey)
 
     /** Sursele ale căror date nu se arată (și nu se șterg): Trakt/SIMKL cât timp sunt ascunse. */
     private val protectedSources: List<String>
@@ -116,7 +123,7 @@ class TrackingRepository @Inject constructor(
 
     /** Tot ce știu sursele, reconciliat (vezi [Reconciler]). Calculat o dată, partajat (cu debounce scurt la rafale). */
     @OptIn(FlowPreview::class)
-    val reconciled: Flow<ReconciledView> = run {
+    val reconciled: SharedFlow<ReconciledView> = run {
         var firstEmission = true
         db.invalidationTrackerFlow(
             "resume_points", "watch_events", "watched_titles", "watchlist", "up_next", "own_writes",
@@ -186,9 +193,13 @@ class TrackingRepository @Inject constructor(
         )
     }.distinctUntilChanged()
 
+    /** Reconcilierea din cache-ul live (instant) sau calculată acum din Room dacă nu e încă populată. */
+    suspend fun cachedOrReconcileNow(): ReconciledView =
+        reconciled.replayCache.firstOrNull() ?: reconcileNow()
+
     /** Ultimul pachet în care ai redat titlul (din `resume_points` sau `watch_events`), dacă nu e văzut complet. */
     suspend fun lastAppForPartialTitle(titleKey: String): String? {
-        val view = reconcileNow()
+        val view = cachedOrReconcileNow()
         if (view.library.firstOrNull { it.titleKey == titleKey }?.currentStatus == LibraryStatus.WATCHED) return null
         val resumePkg = view.resume
             .filter { it.titleKey == titleKey }
@@ -324,13 +335,13 @@ class TrackingRepository @Inject constructor(
 
     /** Progresul pe serial din istoricul local. [seasonCounts]: sezon → episoade (din TMDb). */
     fun localShowProgress(show: MediaRef, seasonCounts: Map<Int, Int>): Flow<ShowProgress> =
-        reconciled.map { view ->
+        combine(reconciled, rewatchSkips) { view, skips ->
             val active = view.library.firstOrNull { it.titleKey == show.titleKey }?.resume?.winner?.ref
             val history = view.latestWatches.filter { event ->
                 event.ref.mediaKey == show.titleKey && (active == null ||
                     event.ref.season != active.season || event.ref.episode != active.episode)
             }
-            LocalProgress.show(show, history, seasonCounts, LOCAL_SOURCE)
+            LocalProgress.show(show, history, seasonCounts, LOCAL_SOURCE, rewatchSkippedAt = skips[show.titleKey])
         }.distinctUntilChanged()
 
     /** Progresul pe serial din prima sursă conectată care îl știe. */
